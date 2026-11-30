@@ -399,7 +399,9 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       # nothing else.
       Click-At $px $py
       foreach ($keys in '{F5}', '^r', '^p', '^f', '^u', '^{ADD}', '^{ADD}', '%{LEFT}') { Press $keys 700 }
-      Click-At ([int]($area.Left + $width * 0.5)) ($area.Bottom - 22) -Right
+      # On the empty part of the bar at the top. The line at the bottom of
+      # the window can lie below the edge of a small screen.
+      Click-At ([int]($area.Left + $width * 0.5)) ($area.Top + 56) -Right
       Start-Sleep -Seconds 2
       Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '7-after-browser-keys-and-a-right-click-off-the-tiles.png')
       if ($app.HasExited) { throw 'Lightfolder closed by itself while the browser keys were pressed.' }
