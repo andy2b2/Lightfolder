@@ -23,6 +23,11 @@ export interface FakeCore {
    */
   thumbStateOf: (item: FakeItem) => ThumbState;
   /**
+   * Whether the core says an item is a moving picture that can play in
+   * its tile. To begin with, none is.
+   */
+  animatedOf: (item: FakeItem) => boolean;
+  /**
    * How long the core says a video lasts, for its tile's badge. To begin
    * with it does not know, as before the file has been read.
    */
@@ -163,6 +168,7 @@ export function fakeCore(library: Library): FakeCore {
       core.lastSeq += 1;
       return core.lastSeq;
     },
+    animatedOf: () => false,
     delayThumbnailAnswer: null,
     calls: [],
     items: () => currentItems(),
@@ -239,7 +245,8 @@ export function fakeCore(library: Library): FakeCore {
             if (!item) return [];
             const state = core.thumbStateOf(item);
             const made = state === "ready" || state === "readyCloud";
-            return [{ id, state, version: made ? 1 : 0, seq }];
+            const animated = state === "ready" && core.animatedOf(item);
+            return [{ id, state, version: made ? 1 : 0, animated, seq }];
           });
           return core.delayThumbnailAnswer
             ? core.delayThumbnailAnswer.then(() => answer)

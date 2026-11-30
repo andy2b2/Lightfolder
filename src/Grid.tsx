@@ -10,7 +10,9 @@ import {
   type MouseEvent,
 } from "react";
 import { flushSync } from "react-dom";
+import { usePlaying } from "./animations";
 import {
+  animationUrl,
   openVideo,
   saveCopy,
   showInFolder,
@@ -302,6 +304,13 @@ export default function Grid({
         lengthMs={details?.durationMs ?? null}
         thumbState={thumb?.state}
         thumbVersion={thumb?.version ?? 0}
+        // A moving picture plays only while its tile is in the window,
+        // not in the rows kept ready above and below.
+        mayPlay={
+          thumb?.animated === true &&
+          index >= visible.first &&
+          index < visible.end
+        }
         selected={selection.ids.has(id)}
         cursor={selection.cursor === id}
       />,
@@ -400,8 +409,25 @@ interface TileProps {
   /** Missing until the core has said what the tile should show. */
   thumbState: ThumbState | undefined;
   thumbVersion: number;
+  /** The file is a moving picture, and the tile is on screen. */
+  mayPlay: boolean;
   selected: boolean;
   cursor: boolean;
+}
+
+/**
+ * Where a picture of this width and height lies in a tile's square, fitted
+ * inside it and centred, as the thumbnail under it is.
+ */
+function fittedInSquare(width: number, height: number): CSSProperties {
+  const across = width >= height ? 100 : (width / height) * 100;
+  const down = width >= height ? (height / width) * 100 : 100;
+  return {
+    width: `${across}%`,
+    height: `${down}%`,
+    left: `${(100 - across) / 2}%`,
+    top: `${(100 - down) / 2}%`,
+  };
 }
 
 /**
@@ -412,7 +438,9 @@ interface TileProps {
  * A file that went online only after its thumbnail was made keeps the
  * thumbnail and carries a small cloud in another corner. A file that
  * cannot be read as a picture, or is too large to open on this computer,
- * shows a crossed-out frame, and says which when pointed at.
+ * shows a crossed-out frame, and says which when pointed at. A moving
+ * picture (an animated GIF, WebP or PNG) plays over its thumbnail while
+ * the tile is on screen; see `animations.ts`.
  */
 const Tile = memo(function Tile({
   index,
@@ -425,6 +453,7 @@ const Tile = memo(function Tile({
   lengthMs,
   thumbState,
   thumbVersion,
+  mayPlay,
   selected,
   cursor,
 }: TileProps) {
@@ -436,6 +465,14 @@ const Tile = memo(function Tile({
   // Which address has finished loading, and which failed to.
   const [shown, setShown] = useState<string | null>(null);
   const [broken, setBroken] = useState<string | null>(null);
+  // The moving picture, laid over the thumbnail once it has loaded. Until
+  // then, and if it fails to, the still thumbnail is what shows.
+  const playing = usePlaying(mayPlay && thumbState === "ready");
+  const moving = playing ? animationUrl(id, thumbVersion) : null;
+  const [movingPlace, setMovingPlace] = useState<{
+    src: string;
+    place: CSSProperties;
+  } | null>(null);
   const cloud = thumbState === "cloud";
   const tooLarge = thumbState === "tooLarge";
   const unreadable =
@@ -494,6 +531,30 @@ const Tile = memo(function Tile({
             decoding="async"
             onLoad={() => setShown(src)}
             onError={() => setBroken(src)}
+          />
+        )}
+        {moving !== null && src !== null && !unreadable && (
+          <img
+            ref={releaseWhenGone}
+            className={
+              movingPlace?.src === moving
+                ? "tile-animation playing"
+                : "tile-animation"
+            }
+            style={movingPlace?.src === moving ? movingPlace.place : undefined}
+            src={moving}
+            alt=""
+            draggable={false}
+            decoding="async"
+            onLoad={(event) => {
+              const { naturalWidth, naturalHeight } = event.currentTarget;
+              if (naturalWidth > 0 && naturalHeight > 0) {
+                setMovingPlace({
+                  src: moving,
+                  place: fittedInSquare(naturalWidth, naturalHeight),
+                });
+              }
+            }}
           />
         )}
         {cloud && (

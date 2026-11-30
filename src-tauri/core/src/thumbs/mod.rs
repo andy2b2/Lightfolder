@@ -10,6 +10,7 @@
 //! Videos are worked through in the same order but in a line of their own,
 //! two at a time, so that slow ones never hold up the photos (see `video`).
 
+pub mod animation;
 pub mod cache;
 mod giant;
 pub mod picture;
@@ -17,6 +18,7 @@ mod quick_jpeg;
 pub mod video;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufReader, Read, Seek};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,6 +90,10 @@ pub struct ThumbInfo {
     /// Different for each thumbnail an item has had, so the window can tell
     /// a remade thumbnail from the old one. 0 unless `state` is `Ready`.
     pub version: u64,
+    /// Whether the file is a moving picture (an animated GIF, WebP or
+    /// PNG) small enough for the grid to play in its tile, from
+    /// `Thumbnailer::animation`. Only ever true when `state` is `Ready`.
+    pub animated: bool,
     /// Goes up with every answer and every piece of news. An answer to
     /// `request` and the news that a thumbnail has finished travel to the
     /// window by different routes and can arrive in either order; of two
@@ -305,7 +311,11 @@ enum Next {
 enum Outcome {
     /// The item has left the index.
     Gone,
-    Ready(u64),
+    Ready {
+        version: u64,
+        /// A moving picture small enough to play in its tile.
+        animated: bool,
+    },
     /// The thumbnail is there, and the file is now online only.
     ReadyCloud(u64),
     Failed,
@@ -335,6 +345,28 @@ struct ItemFile {
     path: PathBuf,
 }
 
+/// Thumbnails made by versions before this one do not say whether their
+/// file is a moving picture. Those of the kinds of file that can be one
+/// are dropped, once, and made again in the background.
+fn remake_possible_animations_once(library: &Library, cache: &ThumbCache) -> Result<()> {
+    const NOTE: &str = "animations_looked_for";
+    if cache.has_noted(NOTE)? {
+        return Ok(());
+    }
+    let ids: Vec<u32> = library.index.read(|connection| {
+        connection
+            .prepare(
+                "SELECT id FROM items
+                 WHERE kind = 0 AND (name LIKE '%.gif' OR name LIKE '%.webp'
+                     OR name LIKE '%.png' OR name LIKE '%.apng')",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    })?;
+    cache.forget(ids)?;
+    cache.note(NOTE)
+}
+
 impl Thumbnailer {
     /// Opens the thumbnail cache at `cache_path` and starts the worker
     /// threads.
@@ -345,6 +377,7 @@ impl Thumbnailer {
         options: ThumbnailerOptions,
     ) -> Result<Arc<Thumbnailer>> {
         let cache = ThumbCache::open(cache_path, &library.index_id()?)?;
+        remake_possible_animations_once(&library, &cache)?;
         let now = Instant::now();
         let thumbnailer = Arc::new(Thumbnailer {
             library,
@@ -487,6 +520,8 @@ impl Thumbnailer {
             let up_to_date = made[position]
                 .filter(|made| made.size == *size && made.modified_ns == *modified_ns);
 
+            let animated = up_to_date.is_some_and(|made| made.ok && made.animated)
+                && !state.cloud.contains(&id);
             let (thumb_state, version, needs_work) = if !self.can_have_thumbnail(name, *kind) {
                 // Nothing to make, but the file may be cloud-only, which
                 // the tile shows.
@@ -535,6 +570,7 @@ impl Thumbnailer {
                 id,
                 state: thumb_state,
                 version,
+                animated: animated && thumb_state == ThumbState::Ready,
                 seq,
             };
             state.shown.insert(id, info);
@@ -560,6 +596,45 @@ impl Thumbnailer {
     /// An item's thumbnail as JPEG bytes, if it has one.
     pub fn picture(&self, id: u32) -> Result<Option<Vec<u8>>> {
         self.cache.picture(id)
+    }
+
+    /// The file of a moving picture, for the grid to play in its tile:
+    /// its bytes, and what kind of picture the web engine is to be told
+    /// it is. `None` unless the item's thumbnail is up to date and was
+    /// found to be a moving picture small enough to play, and the file is
+    /// on this computer: an online-only file is never opened.
+    pub fn animation(&self, id: u32) -> Result<Option<(Vec<u8>, &'static str)>> {
+        let Some(item) = self.item_file(id)? else {
+            return Ok(None);
+        };
+        let plays = self.cache.lookup(&[id])?[0].is_some_and(|made| {
+            made.ok
+                && made.animated
+                && made.size == item.size
+                && made.modified_ns == item.modified_ns
+        });
+        if !plays || item.kind != MediaKind::Photo {
+            return Ok(None);
+        }
+        // On a Mac, reading an online-only file on this thread now fails
+        // instead of downloading it: a second lock behind the check in
+        // `open`.
+        disk::forbid_downloads_on_this_thread();
+        let Ok(Opened::File(file)) = self.options.disk.open(&item.path) else {
+            return Ok(None);
+        };
+        // Never more than a playable picture is long, whatever has become
+        // of the file since it was looked at.
+        let mut bytes = Vec::new();
+        if file
+            .take(animation::MOST_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.len() as u64 > animation::MOST_BYTES
+        {
+            return Ok(None);
+        }
+        Ok(animation::content_type(&bytes).map(|kind| (bytes, kind)))
     }
 
     /// Must be called whenever the library changes: folders added or
@@ -790,7 +865,7 @@ impl Thumbnailer {
 
         let told = match outcome {
             Outcome::Gone => None,
-            Outcome::Ready(version) => Some((ThumbState::Ready, version)),
+            Outcome::Ready { version, .. } => Some((ThumbState::Ready, version)),
             Outcome::ReadyCloud(version) => Some((ThumbState::ReadyCloud, version)),
             Outcome::Failed | Outcome::Unreadable => Some((ThumbState::Failed, 0)),
             Outcome::TooLarge => Some((ThumbState::TooLarge, 0)),
@@ -802,7 +877,7 @@ impl Thumbnailer {
                 state.cloud.insert(id);
                 state.checked.insert(id, now);
             }
-            Outcome::Ready(_) => {
+            Outcome::Ready { .. } => {
                 state.cloud.remove(&id);
                 state.checked.insert(id, now);
             }
@@ -828,6 +903,7 @@ impl Thumbnailer {
                 id,
                 state: thumb_state,
                 version,
+                animated: matches!(outcome, Outcome::Ready { animated: true, .. }),
                 seq: state.told,
             };
             state.shown.insert(id, info);
@@ -893,7 +969,10 @@ impl Thumbnailer {
                 // Only the file's marks are read for this, never the file.
                 Outcome::ReadyCloud(made.made_at_ms as u64)
             } else {
-                Outcome::Ready(made.made_at_ms as u64)
+                Outcome::Ready {
+                    version: made.made_at_ms as u64,
+                    animated: made.animated,
+                }
             };
         }
 
@@ -904,6 +983,18 @@ impl Thumbnailer {
             Err(_) => return Outcome::Unreadable,
         };
         note_step(&self.step_times.opening, &mut since);
+        // Whether the grid can play it: found from the start of the file,
+        // while it is open anyway.
+        let mut animated = false;
+        if item.kind == MediaKind::Photo && animation::may_be_animated(&item.name) {
+            animated = u64::try_from(item.size).is_ok_and(|size| {
+                animation::plays_cheaply(&mut BufReader::new(&file), size).unwrap_or(false)
+            });
+            // Back to the start, for the thumbnail to be made from.
+            if (&file).rewind().is_err() {
+                return Outcome::Unreadable;
+            }
+        }
         let mut helper_missing = false;
         // A damaged file must not be able to take the app down with it.
         let made = panic::catch_unwind(AssertUnwindSafe(|| match video {
@@ -956,10 +1047,19 @@ impl Thumbnailer {
             }
         };
         let ok = jpeg.is_some();
-        let saved = self.cache.save(id, item.size, item.modified_ns, jpeg);
+        let saved = match jpeg {
+            Some(jpeg) if animated => {
+                self.cache
+                    .save_animated(id, item.size, item.modified_ns, jpeg)
+            }
+            jpeg => self.cache.save(id, item.size, item.modified_ns, jpeg),
+        };
         note_step(&self.step_times.saving, &mut since);
         match saved {
-            Ok(made_at_ms) if ok => Outcome::Ready(made_at_ms as u64),
+            Ok(made_at_ms) if ok => Outcome::Ready {
+                version: made_at_ms as u64,
+                animated,
+            },
             Ok(_) => Outcome::Failed,
             Err(_) => Outcome::Unreadable,
         }

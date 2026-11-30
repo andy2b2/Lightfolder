@@ -497,6 +497,19 @@ button[aria-pressed="true"] {
   background-color: transparent;
 }
 
+/* A moving picture, playing over its thumbnail: placed exactly where the
+   thumbnail is, and on white as the thumbnail is, once it has loaded. */
+.tile-animation {
+  position: absolute;
+  border-radius: 3px;
+  background-color: #fff;
+  visibility: hidden;
+}
+
+.tile-animation.playing {
+  visibility: visible;
+}
+
 .tile-picture.has-image .tile-image {
   opacity: 1;
 }

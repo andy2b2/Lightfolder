@@ -26,6 +26,9 @@ const DETAILS_PROGRESS: &str = "details-progress";
 /// The window loads each thumbnail from an address that starts with this
 /// name, and `serve_thumbnail` answers (v1 plan, section 8).
 const THUMBNAIL_SCHEME: &str = "thumb";
+/// A moving picture (an animated GIF, WebP or PNG) plays in its tile from
+/// an address that starts with this name, and `serve_animation` answers.
+const ANIMATION_SCHEME: &str = "anim";
 
 pub struct AppState {
     /// The library, or why it could not be opened.
@@ -58,6 +61,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(THUMBNAIL_SCHEME, serve_thumbnail)
+        .register_asynchronous_uri_scheme_protocol(ANIMATION_SCHEME, serve_animation)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::get_library,
@@ -219,6 +223,46 @@ fn serve_thumbnail(
                 // engine is told not to keep a second one.
                 .header(header::CACHE_CONTROL, "no-store")
                 .body(jpeg),
+            None => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Vec::new()),
+        };
+        if let Ok(response) = response {
+            responder.respond(response);
+        }
+    });
+}
+
+/// Answers the window's request for a moving picture to play in a tile:
+/// the file itself, as it is on disk. The address ends in the item's
+/// number, as in `anim://localhost/1234`. Only a file the thumbnail maker
+/// found to be a small moving picture is handed over, and never one that
+/// is online only.
+fn serve_animation(
+    context: UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let id = thumbnail_id(request.uri().path());
+    let thumbnailer = context
+        .app_handle()
+        .try_state::<AppState>()
+        .and_then(|state| state.thumbnailer.clone().ok());
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = match (id, thumbnailer) {
+            (Some(id), Some(thumbnailer)) => thumbnailer.animation(id).ok().flatten(),
+            _ => None,
+        };
+        let response = match file {
+            Some((bytes, kind)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, kind)
+                // The web engine is told what it is and not to guess, and
+                // not to keep a copy.
+                .header("X-Content-Type-Options", "nosniff")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(bytes),
             None => Response::builder()
                 .status(StatusCode::NOT_FOUND)
                 .header(header::CACHE_CONTROL, "no-store")

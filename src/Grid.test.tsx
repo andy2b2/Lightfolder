@@ -11,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import { MOST_PLAYING, WAIT_BEFORE_PLAYING_MS } from "./animations";
 import App from "./App";
 import type { Library } from "./core";
 import { callsTo, fakeCore, type FakeCore } from "./testing/fakeCore";
@@ -678,6 +679,193 @@ test("a picture too large to open on this computer is marked and says why", asyn
     "title",
     expect.stringContaining("too large to open with the memory"),
   );
+});
+
+const playingTiles = () =>
+  tiles().filter((tile) => tile.querySelector(".tile-animation") !== null);
+const positionsPlaying = () =>
+  playingTiles().map((tile) => Number(tile.getAttribute("aria-posinset")));
+const movingImageOf = (tile: HTMLElement) =>
+  tile.querySelector<HTMLImageElement>(".tile-animation");
+/** Lets this much time pass, and the window catch up with it. */
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+test("a moving picture plays in its tile once it has been on screen a moment, over its still thumbnail", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await openSkiing((core) => {
+      core.animatedOf = (item) => item.id === 4;
+    });
+    const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
+    await waitFor(() =>
+      expect(imageOf(gif)).toHaveAttribute("src", "thumb://localhost/4?v=1"),
+    );
+    // It starts as a still thumbnail like any other, and a moment later
+    // (see animations.test.ts) the moving picture is asked for.
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    const moving = movingImageOf(gif)!;
+    // The file itself is asked for, from the core.
+    expect(moving).toHaveAttribute("src", "anim://localhost/4?v=1");
+    expect(moving).toHaveAttribute("alt", "");
+    // The still thumbnail stays underneath, and shows until the moving
+    // picture has loaded.
+    expect(imageOf(gif)).toHaveAttribute("src", "thumb://localhost/4?v=1");
+    expect(moving).not.toHaveClass("playing");
+
+    // A picture twice as wide as it is tall: it is laid exactly over the
+    // thumbnail, across the middle of the square.
+    Object.defineProperty(moving, "naturalWidth", { value: 400 });
+    Object.defineProperty(moving, "naturalHeight", { value: 200 });
+    fireEvent.load(moving);
+    expect(moving).toHaveClass("playing");
+    expect(moving).toHaveStyle({
+      width: "100%",
+      height: "50%",
+      left: "0%",
+      top: "25%",
+    });
+
+    // No other tile plays anything.
+    expect(playingTiles()).toEqual([gif]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a moving picture that fails to load leaves its still thumbnail showing", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await openSkiing((core) => {
+      core.animatedOf = (item) => item.id === 4;
+    });
+    const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
+    await waitFor(() => expect(imageOf(gif)).not.toBeNull());
+    fireEvent.load(imageOf(gif)!);
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    const moving = movingImageOf(gif)!;
+
+    fireEvent.error(moving);
+
+    expect(moving).not.toHaveClass("playing");
+    expect(gif.querySelector(".tile-picture")).toHaveClass("has-image");
+    expect(gif).toHaveAttribute("data-thumb", "ready");
+    expect(gif).toHaveAttribute("aria-label", "IMG_0004.jpg");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("only so many moving pictures play at once, and one that scrolls away gives its place to one that was waiting", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = fakeCore(bigLibrary);
+    core.animatedOf = () => true;
+    render(<App />);
+    const grid = await screen.findByRole("listbox");
+    await waitForNames();
+    await waitFor(() => expect(imageOf(tile(16))).not.toBeNull());
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+
+    // 16 tiles are on screen and 12 more are ready below. Twelve play.
+    expect(MOST_PLAYING).toBe(12);
+    expect(positionsPlaying()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+    // One row down: the top row leaves, and a new row comes in.
+    scrollTo(grid, 190 + 8);
+    await waitFor(() => expect(imageOf(tile(20))).not.toBeNull());
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+
+    // The row that was waiting plays now; the new row waits in its turn.
+    expect(positionsPlaying()).toEqual([
+      5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    ]);
+
+    // Far away, where nothing was playing: the places are all free again.
+    scrollTo(grid, 190 * 1000 + 8);
+    await waitFor(() => expect(imageOf(tile(4_001))).not.toBeNull());
+    expect(playingTiles()).toHaveLength(0);
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    expect(positionsPlaying()).toEqual([
+      4_001, 4_002, 4_003, 4_004, 4_005, 4_006, 4_007, 4_008, 4_009, 4_010,
+      4_011, 4_012,
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a moving picture in the rows kept ready off screen does not play until it scrolls in", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const moving = new Set<number>();
+    const core = fakeCore(bigLibrary);
+    core.animatedOf = (item) => moving.has(item.id);
+    render(<App />);
+    const grid = await screen.findByRole("listbox");
+    await waitForNames();
+    // The row just below the window holds four moving pictures.
+    const below = [17, 18, 19, 20].map((position) =>
+      Number(tile(position).id.replace("tile-", "")),
+    );
+    for (const id of below) moving.add(id);
+    await emit(
+      "thumbnails-changed",
+      below.map((id) => ({
+        id,
+        state: "ready",
+        version: 1,
+        animated: true,
+        seq: core.newsSeq(),
+      })),
+    );
+    await waitFor(() => expect(imageOf(tile(17))).not.toBeNull());
+
+    await pass(WAIT_BEFORE_PLAYING_MS * 3);
+    expect(playingTiles()).toHaveLength(0);
+
+    scrollTo(grid, 190 + 8);
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    expect(positionsPlaying()).toEqual([17, 18, 19, 20]);
+
+    // And stops when it scrolls out again.
+    scrollTo(grid, 0);
+    await waitFor(() => expect(playingTiles()).toHaveLength(0));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a moving picture that goes online only stops playing and keeps its still thumbnail", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = await openSkiing((core) => {
+      core.animatedOf = (item) => item.id === 4;
+    });
+    const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
+    await waitFor(() => expect(imageOf(gif)).not.toBeNull());
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    expect(movingImageOf(gif)).not.toBeNull();
+
+    core.thumbStateOf = (item) => (item.id === 4 ? "readyCloud" : "ready");
+    await emit("thumbnails-changed", [
+      {
+        id: 4,
+        state: "readyCloud",
+        version: 1,
+        animated: false,
+        seq: core.newsSeq(),
+      },
+    ]);
+
+    const online = await screen.findByRole("option", {
+      name: "IMG_0004.jpg, online only",
+    });
+    // Nothing asks the core for the file any more.
+    expect(movingImageOf(online)).toBeNull();
+    expect(imageOf(online)).toHaveAttribute("src", "thumb://localhost/4?v=1");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("the status bar says how far the thumbnails have got, and stops when they are done", async () => {

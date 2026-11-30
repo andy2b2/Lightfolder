@@ -109,6 +109,12 @@ export interface ThumbInfo {
    */
   version: number;
   /**
+   * The file is a moving picture (an animated GIF, WebP or PNG) small
+   * enough to play in its tile, from `animationUrl`. Only ever true when
+   * `ready`.
+   */
+  animated: boolean;
+  /**
    * Goes up with everything the core says about thumbnails. An answer to
    * `requestThumbnails` and the news from `onThumbnailsChanged` can arrive
    * in either order; of two things said about one item, the one with the
@@ -340,6 +346,15 @@ export function onDetailsProgress(
  */
 export function thumbnailUrl(id: number, version: number): string {
   return `${convertFileSrc(String(id), "thumb")}?v=${version}`;
+}
+
+/**
+ * The address a moving picture plays from in its tile: the file itself,
+ * handed over by the core. Only for an item whose thumbnail says
+ * `animated`.
+ */
+export function animationUrl(id: number, version: number): string {
+  return `${convertFileSrc(String(id), "anim")}?v=${version}`;
 }
 
 /** Calls `onChange` with the tiles on screen that have something new to show. */

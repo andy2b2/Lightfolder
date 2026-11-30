@@ -506,6 +506,134 @@ fn a_giant_png_gets_its_thumbnail_without_being_opened_whole() {
 }
 
 #[test]
+fn a_moving_picture_is_told_apart_and_its_file_handed_over_to_be_played() {
+    let moving = animation::testing::gif_of(120, 90, 4);
+    let fixture = Fixture::new(&[
+        ("moving.gif", moving.clone()),
+        ("still.gif", animation::testing::gif_of(120, 90, 1)),
+        (
+            "moving.png",
+            animation::testing::png_saying_it_is_animated(6),
+        ),
+        ("photo.jpg", picture(400, 300, [200, 30, 30])),
+    ]);
+    let ids = ["moving.gif", "still.gif", "moving.png", "photo.jpg"].map(|name| fixture.id(name));
+    let [gif, still, png, photo] = ids;
+    let thumbnailer = fixture.thumbnailer(2, false);
+
+    thumbnailer.request(&ids, &[], None).unwrap();
+    let told = fixture.told_about(4);
+    assert!(told.iter().all(|tile| tile.state == ThumbState::Ready));
+    let animated = |told: &[ThumbInfo]| -> Vec<u32> {
+        let mut ids: Vec<u32> = told
+            .iter()
+            .filter(|tile| tile.animated)
+            .map(|tile| tile.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let mut moving_ids = vec![gif, png];
+    moving_ids.sort_unstable();
+    assert_eq!(animated(&told), moving_ids);
+
+    // Asked again, the answer comes from the cache and says the same.
+    let answer = thumbnailer.request(&ids, &[], None).unwrap();
+    assert_eq!(animated(&answer), moving_ids);
+
+    // Every one of them has a still thumbnail as before.
+    for id in ids {
+        let jpeg = thumbnailer.picture(id).unwrap().expect("a thumbnail");
+        assert_eq!(&jpeg[..2], [0xFF, 0xD8]);
+    }
+    // The moving ones are handed over whole, as the files they are.
+    assert_eq!(
+        thumbnailer.animation(gif).unwrap(),
+        Some((moving, "image/gif"))
+    );
+    assert_eq!(
+        thumbnailer.animation(png).unwrap().map(|(_, kind)| kind),
+        Some("image/png")
+    );
+    // The others are not handed over at all.
+    assert_eq!(thumbnailer.animation(still).unwrap(), None);
+    assert_eq!(thumbnailer.animation(photo).unwrap(), None);
+    assert_eq!(thumbnailer.animation(9_999).unwrap(), None);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_moving_picture_that_went_online_only_is_not_opened_to_be_played() {
+    let fixture = Fixture::new(&[("moving.gif", animation::testing::gif_of(120, 90, 4))]);
+    let gif = fixture.id("moving.gif");
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&[gif], &[], None).unwrap();
+    assert!(fixture.told_about(1)[0].animated);
+    assert_eq!(fixture.disk.opened(), ["moving.gif"]);
+
+    // OneDrive or iCloud frees up space.
+    fixture.disk.mark_cloud_only("moving.gif");
+
+    assert_eq!(thumbnailer.animation(gif).unwrap(), None);
+    assert_eq!(fixture.disk.opened(), ["moving.gif"], "it was opened again");
+    // Once the marks have been looked at, the tile is told to keep still.
+    thumbnailer.request(&[gif], &[], None).unwrap();
+    let told = fixture.told_about(1);
+    assert_eq!(states(&told), [(gif, ThumbState::ReadyCloud)]);
+    assert!(!told[0].animated);
+    let answer = thumbnailer.request(&[gif], &[], None).unwrap();
+    assert_eq!(states(&answer), [(gif, ThumbState::ReadyCloud)]);
+    assert!(!answer[0].animated);
+    assert_eq!(fixture.disk.opened(), ["moving.gif"], "it was opened again");
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn thumbnails_from_before_moving_pictures_were_looked_for_are_made_again_once() {
+    let fixture = Fixture::new(&[
+        ("moving.gif", animation::testing::gif_of(120, 90, 4)),
+        ("photo.jpg", picture(400, 300, [200, 30, 30])),
+    ]);
+    let (gif, photo) = (fixture.id("moving.gif"), fixture.id("photo.jpg"));
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    let before = thumbnailer.request(&[gif, photo], &[], None).unwrap();
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+    // The cache as an earlier version left it: nothing said about moving
+    // pictures, and no note that they have been looked for.
+    let cache = rusqlite::Connection::open(fixture.folder.path().join("thumbs.db")).unwrap();
+    cache
+        .execute_batch(
+            "UPDATE thumbs SET animated = 0;
+             DELETE FROM about WHERE key = 'animations_looked_for';",
+        )
+        .unwrap();
+    drop(cache);
+
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    let after = thumbnailer.request(&[gif, photo], &[], None).unwrap();
+    let of = |tiles: &[ThumbInfo], id: u32| *tiles.iter().find(|tile| tile.id == id).unwrap();
+    assert!(of(&after, gif).animated);
+    // The photo's thumbnail is the one it had.
+    assert_eq!(of(&after, photo).version, of(&before, photo).version);
+    // Of the two files opened the first time, only the GIF was opened again.
+    let mut opened = fixture.disk.opened();
+    assert_eq!(opened.pop().as_deref(), Some("moving.gif"));
+    opened.sort();
+    assert_eq!(opened, ["moving.gif", "photo.jpg"]);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // And only once: started again, nothing is opened.
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.disk.opened().len(), 3);
+    thumbnailer.shutdown();
+}
+
+#[test]
 fn a_cloud_only_file_is_never_opened_and_gets_its_thumbnail_once_downloaded() {
     let fixture = Fixture::new(&[
         ("here.jpg", picture(400, 300, [200, 30, 30])),
