@@ -23,14 +23,16 @@ const TINY_JPEG: &[u8] = include_bytes!("../../assets/tiny.jpg");
 const PLACEHOLDER: &[u8] = b"Lightfolder generated placeholder\n";
 
 /// Width and height of the JPEG scenes, in turn: landscape, portrait,
-/// squarer, square and wide, as a real library mixes them.
+/// squarer, square and wide, as a real library mixes them. The long side
+/// is that of a thumbnail, so that the thumbnails the app makes of them
+/// are as large as those of real photos and take as much memory to show.
 const JPEG_SHAPES: &[(u32, u32)] = &[
-    (240, 160),
-    (240, 160),
-    (160, 240),
-    (240, 180),
-    (200, 200),
-    (256, 144),
+    (320, 213),
+    (320, 213),
+    (213, 320),
+    (320, 240),
+    (320, 320),
+    (320, 180),
 ];
 const JPEG_SCENES: u32 = 96;
 /// The formats that store every pixel get fewer and smaller scenes, to keep

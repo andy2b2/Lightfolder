@@ -256,6 +256,17 @@ const CLOUD_NOTE =
   "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer.";
 const UNREADABLE_NOTE = "Lightfolder could not read this file as a picture.";
 
+/**
+ * Lets go of a thumbnail's picture as soon as its tile leaves the grid.
+ * Without this the web engine keeps the picture, opened out in memory,
+ * until it next tidies up, and scrolling far makes that hundreds of
+ * megabytes.
+ */
+function releaseWhenGone(image: HTMLImageElement | null) {
+  if (image === null) return;
+  return () => image.removeAttribute("src");
+}
+
 interface TileProps {
   index: number;
   id: number;
@@ -327,6 +338,7 @@ const Tile = memo(function Tile({
       >
         {src !== null && !unreadable && (
           <img
+            ref={releaseWhenGone}
             className="tile-image"
             src={src}
             alt=""

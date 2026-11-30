@@ -536,7 +536,7 @@ fn library(
     let seconds = started.elapsed().as_secs_f64();
     let progress = thumbnailer.progress();
     println!(
-        "  {} thumbnails of tiny pictures in {seconds:.1} s ({:.0} per second); this measures the queue and the cache, not reading large photos",
+        "  {} thumbnails of small pictures in {seconds:.1} s ({:.0} per second); this measures the queue and the cache, not reading large photos",
         progress.done,
         progress.done as f64 / seconds
     );
@@ -569,7 +569,7 @@ fn library(
         &mut passed,
         slowest_screenful.as_secs_f64() <= SCREENFUL_NEW_SECONDS,
         format!(
-            "while busy, the slowest screenful of tiny pictures was ready in {:.0} ms against a target of {:.0} ms",
+            "while busy, the slowest screenful of small pictures was ready in {:.0} ms against a target of {:.0} ms",
             slowest_screenful.as_secs_f64() * 1000.0,
             SCREENFUL_NEW_SECONDS * 1000.0
         ),
@@ -594,7 +594,7 @@ fn library(
 
     let megabytes = cache_megabytes(scratch);
     println!(
-        "  The cache holds {megabytes:.1} MB for {} thumbnails of tiny pictures",
+        "  The cache holds {megabytes:.1} MB for {} thumbnails of small pictures",
         progress.total
     );
     report_memory();

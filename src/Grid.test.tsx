@@ -439,6 +439,24 @@ test("the core is told which tiles are on screen, which are near, and the open f
   await waitFor(() => expect(thumbnailRequests(core).at(-1)!.folderId).toBe(11));
 });
 
+test("a tile that scrolls out of the grid lets go of its picture", async () => {
+  const { grid } = await openApp();
+  await waitFor(() =>
+    expect(grid.querySelector("img")).toHaveAttribute(
+      "src",
+      expect.stringContaining("thumb://"),
+    ),
+  );
+  const image = grid.querySelector("img")!;
+
+  scrollTo(grid, 190 * 1000 + 8);
+
+  // The old tile is gone from the window, and no longer holds a picture
+  // for the web engine to keep in memory.
+  await waitFor(() => expect(image.isConnected).toBe(false));
+  expect(image).not.toHaveAttribute("src");
+});
+
 test("a thumbnail still being made appears when the core says it is ready", async () => {
   await openSkiing((core) => {
     core.thumbStateOf = () => "pending";

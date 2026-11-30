@@ -219,7 +219,7 @@ npm run generate-library -- C:\Temp\test-library
 npm run scan-benchmark -- C:\Temp\test-library --expect 50000
 ```
 
-The first command creates a new folder holding 50,000 small photos and videos (about 300 MB on disk) spread over 250 folders, plus a few files that must not be counted. The JPEG, PNG, TIFF and WebP files are real pictures, about a hundred different simple landscapes, so the grid has something to show; one JPEG in 400 is damaged on purpose. It refuses to write into a folder that already has anything in it. Add `--files 200000` for a library of the size every speed target must hold at (about 1.2 GB).
+The first command creates a new folder holding 50,000 small photos and videos (about 350 MB on disk) spread over 250 folders, plus a few files that must not be counted. The JPEG, PNG, TIFF and WebP files are real pictures, about a hundred different simple landscapes the size of a thumbnail, so the grid has something to show; one JPEG in 400 is damaged on purpose. It refuses to write into a folder that already has anything in it. Add `--files 200000` for a library of the size every speed target must hold at (about 1.4 GB).
 
 The second command scans that folder three times, each time into a fresh throwaway index, and prints how long each scan took. It ends with `PASS` or `FAIL` against the 10-second target and checks that exactly the expected number of files was found. It never touches the index the real app uses.
 
