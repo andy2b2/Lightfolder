@@ -1,0 +1,22 @@
+# Downloaded UI libraries (restored by "npm install")
+node_modules/
+
+# Built UI (recreated by "npm run build")
+dist/
+
+# Built core and installers (recreated by "npm run tauri build")
+src-tauri/target/
+
+# Files Tauri generates while building
+src-tauri/gen/schemas/
+
+# Logs
+*.log
+
+# Editor and operating system leftovers
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db
+*.swp

@@ -1,0 +1,130 @@
+# Runs on GitHub's computers every time code changes. It checks the code, then
+# builds the Windows and Mac installers and proves each one installs and opens.
+# The installers can be downloaded from the bottom of the run's Summary page.
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks (code style and tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install the libraries Tauri needs on Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Install Rust (the version named in rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install UI libraries
+        run: npm ci
+
+      - name: Check UI code style
+        run: npm run lint
+
+      - name: Check UI types
+        run: npm run typecheck
+
+      - name: Test the UI
+        run: npm run test
+
+      - name: Check core code style
+        run: npm run core:lint
+
+      - name: Test the core
+        run: npm run core:test
+
+  installer:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows installer
+            os: windows-latest
+            build-args: ""
+            installer: src-tauri/target/release/bundle/nsis/Lightfolder_*_x64-setup.exe
+            smoke-test: pwsh scripts/ci/smoke-test-windows.ps1
+            screenshot: Lightfolder-on-Windows.png
+          - name: Mac installer
+            os: macos-latest
+            # One download for both kinds of Mac: Apple Silicon and Intel.
+            rust-targets: aarch64-apple-darwin x86_64-apple-darwin
+            build-args: --target universal-apple-darwin
+            installer: src-tauri/target/universal-apple-darwin/release/bundle/dmg/Lightfolder_*_universal.dmg
+            smoke-test: bash scripts/ci/smoke-test-mac.sh
+            screenshot: Lightfolder-on-Mac.png
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Rust (the version named in rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Add Rust support for both kinds of Mac
+        if: matrix.rust-targets
+        run: rustup target add ${{ matrix.rust-targets }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install UI libraries
+        run: npm ci
+
+      - name: Test the core on this system
+        run: npm run core:test
+
+      - name: Build the installer
+        run: npm run tauri build -- ${{ matrix.build-args }}
+
+      - name: Install the app, open it, and check that a window appears
+        run: ${{ matrix.smoke-test }}
+        env:
+          SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.screenshot }}
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ matrix.installer }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload a screenshot of the installed app
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/${{ matrix.screenshot }}
+          archive: false
+          if-no-files-found: warn

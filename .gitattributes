@@ -1,0 +1,2 @@
+# Keep line endings the same on Windows and Mac, so checks give the same result everywhere.
+* text=auto eol=lf
