@@ -147,6 +147,20 @@ input[type="range"] {
   list-style: none;
 }
 
+/* Rows of folders. Only the rows in view are in the page; the list is given
+   the height of all of them, and its top is padded past the rows above. So
+   every row has to be exactly this tall, which FolderList.tsx also knows. */
+.folder-list .folder-rows {
+  box-sizing: border-box;
+}
+
+.folder-rows > li,
+.folder-rows .folder,
+.tree-row {
+  box-sizing: border-box;
+  height: 27px;
+}
+
 .library-folder,
 .folder {
   display: flex;
@@ -176,6 +190,78 @@ input[type="range"] {
 .folder.all-photos {
   padding: 8px 12px 4px;
   font-weight: 600;
+}
+
+.folder-listings {
+  display: flex;
+  padding: 4px 12px 6px;
+}
+
+.folder-listings button {
+  flex: 1;
+  padding: 2px 8px;
+  border-radius: 0;
+  font-size: 12px;
+}
+
+.folder-listings button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+.folder-listings button:last-child {
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+}
+
+/* By date, the library folders are a few lines at the top, not headings
+   that stay in place over what belongs to them. */
+.by-date .library-folder {
+  position: static;
+}
+
+.year-heading {
+  position: sticky;
+  top: 0;
+  margin: 0;
+  padding: 6px 12px 2px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tree-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.tree-row .folder {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  padding-left: 4px;
+}
+
+.tree-arrow {
+  flex-shrink: 0;
+  width: 16px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.tree-branch {
+  gap: 4px;
+  padding: 3px 12px 3px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
 }
 
 .folder[aria-current] {

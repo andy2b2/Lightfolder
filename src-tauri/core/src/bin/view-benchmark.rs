@@ -161,6 +161,21 @@ fn ask(
             Box::new(|| view(in_biggest, by_name(false))),
         ),
         (
+            "The folder list, with each folder's date".into(),
+            Box::new(|| {
+                library
+                    .snapshot()
+                    .map(|snapshot| {
+                        snapshot
+                            .library_folders
+                            .iter()
+                            .map(|library_folder| library_folder.folders.len())
+                            .sum()
+                    })
+                    .map_err(|error| error.to_string())
+            }),
+        ),
+        (
             format!("Details for {} tiles", screenful.len()),
             Box::new(|| {
                 library

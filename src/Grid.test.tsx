@@ -15,6 +15,9 @@ import App from "./App";
 import type { Library } from "./core";
 import { callsTo, fakeCore, type FakeCore } from "./testing/fakeCore";
 
+/** A date in the given year, for the folder list to group by. */
+const during = (year: number) => Date.UTC(year, 2, 12, 14);
+
 /** 50,000 items, in a folder of 12 and a folder of 49,988. */
 const bigLibrary: Library = {
   totalItems: 50_000,
@@ -26,8 +29,18 @@ const bigLibrary: Library = {
       itemCount: 50_000,
       scan: { state: "done" },
       folders: [
-        { id: 11, relPath: "2018/Skiing", itemCount: 12 },
-        { id: 12, relPath: "2019/Lisbon", itemCount: 49_988 },
+        {
+          id: 11,
+          relPath: "2018/Skiing",
+          itemCount: 12,
+          dateMs: during(2018),
+        },
+        {
+          id: 12,
+          relPath: "2019/Lisbon",
+          itemCount: 49_988,
+          dateMs: during(2019),
+        },
       ],
     },
   ],
@@ -288,7 +301,7 @@ test("clicking a folder shows just that folder and starts a fresh selection", as
   const { core } = await openApp();
   fireEvent.mouseDown(tile(1));
 
-  fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Skiing/ }));
 
   expect(await screen.findByText("12 items")).toBeInTheDocument();
   await waitForNames();
@@ -296,7 +309,7 @@ test("clicking a folder shows just that folder and starts a fresh selection", as
   expect(tileNames().slice(-2)).toEqual(["IMG_0012.jpg", "MOV_0010.mp4"]);
   expect(screen.queryByText(/selected$/)).toBeNull();
   expect(
-    screen.getByRole("button", { name: /^2018 \/ Skiing/ }),
+    screen.getByRole("button", { name: /^Skiing/ }),
   ).toHaveAttribute("aria-current", "true");
   expect(callsTo(core, "get_view_items").at(-1)).toEqual([
     "get_view_items",
@@ -312,7 +325,7 @@ test("clicking a folder shows just that folder and starts a fresh selection", as
 
 test("videos are marked, so they can be told from photos before thumbnails exist", async () => {
   await openApp();
-  fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Skiing/ }));
   await screen.findByText("12 items");
   await waitForNames();
 
@@ -330,7 +343,14 @@ test("the grid follows a scan: new items appear and the selection stays", async 
         ...bigLibrary.libraryFolders[0],
         itemCount: 12,
         scan: { state: "scanning", filesFound: 12 },
-        folders: [{ id: 11, relPath: "2018/Skiing", itemCount: 12 }],
+        folders: [
+          {
+            id: 11,
+            relPath: "2018/Skiing",
+            itemCount: 12,
+            dateMs: during(2018),
+          },
+        ],
       },
     ],
   });
@@ -346,7 +366,7 @@ test("the grid follows a scan: new items appear and the selection stays", async 
 
 test("when the open folder is removed from the library, All photos takes its place", async () => {
   const { core } = await openApp();
-  fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Skiing/ }));
   await screen.findByText("12 items");
   await waitForNames();
   fireEvent.mouseDown(tile(1));
@@ -357,7 +377,14 @@ test("when the open folder is removed from the library, All photos takes its pla
       {
         ...bigLibrary.libraryFolders[0],
         itemCount: 49_988,
-        folders: [{ id: 12, relPath: "2019/Lisbon", itemCount: 49_988 }],
+        folders: [
+          {
+            id: 12,
+            relPath: "2019/Lisbon",
+            itemCount: 49_988,
+            dateMs: during(2019),
+          },
+        ],
       },
     ],
   };
@@ -399,7 +426,7 @@ async function openSkiing(prepare?: (core: FakeCore) => void) {
   prepare?.(core);
   render(<App />);
   fireEvent.click(
-    await screen.findByRole("button", { name: /^2018 \/ Skiing/ }),
+    await screen.findByRole("button", { name: /^Skiing/ }),
   );
   await screen.findByText("12 items");
   await waitForNames();
@@ -454,7 +481,7 @@ test("the core is told which tiles are on screen, which are near, and the open f
   expect(latest.nearby).toHaveLength(32);
   expect(latest.visible.some((id) => first.visible.includes(id))).toBe(false);
 
-  fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Skiing/ }));
   await waitFor(() =>
     expect(thumbnailRequests(core).at(-1)!.folderId).toBe(11),
   );

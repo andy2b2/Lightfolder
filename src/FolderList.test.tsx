@@ -1,0 +1,463 @@
+import { emit } from "@tauri-apps/api/event";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import App from "./App";
+import type { Folder, Library } from "./core";
+import { callsTo, fakeCore } from "./testing/fakeCore";
+
+const folder = (
+  id: number,
+  relPath: string,
+  itemCount: number,
+  year: number | null,
+): Folder => ({
+  id,
+  relPath,
+  itemCount,
+  dateMs: year === null ? null : Date.UTC(year, 6, 1, 12),
+});
+
+/** Two library folders, one of them on a drive of its own. */
+const library: Library = {
+  totalItems: 1_370,
+  libraryFolders: [
+    {
+      id: 1,
+      path: "/Users/me/Pictures",
+      name: "Pictures",
+      itemCount: 1_360,
+      scan: { state: "done" },
+      folders: [
+        folder(10, "", 4, 2021),
+        folder(11, "Trips/2018 Skiing", 205, 2018),
+        folder(12, "Trips/2019 Lisbon", 1_100, 2019),
+        folder(13, "Trips/2019 Lisbon/Day 2", 40, 2019),
+        folder(14, "Family", 11, 2021),
+      ],
+    },
+    {
+      id: 2,
+      path: "/Volumes/Old disk/Scans",
+      name: "Scans",
+      itemCount: 10,
+      scan: { state: "done" },
+      folders: [folder(20, "Grandparents", 10, 2018)],
+    },
+  ],
+};
+
+async function folderList() {
+  return screen.findByRole("navigation", { name: "Folders" });
+}
+
+/** What each group of the list shows: its name, then its rows. */
+function groups(list: HTMLElement): [string | null, string[]][] {
+  return within(list)
+    .getAllByRole("region")
+    .map((group) => [
+      group.getAttribute("aria-label"),
+      within(group)
+        .queryAllByRole("listitem")
+        .map((row) => row.textContent ?? ""),
+    ]);
+}
+
+function listing(list: HTMLElement, name: "By date" | "Tree") {
+  return within(list).getByRole("button", { name });
+}
+
+test("to begin with, folders are listed by date: grouped by year, newest first", async () => {
+  fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+
+  expect(listing(list, "By date")).toHaveAttribute("aria-pressed", "true");
+  expect(listing(list, "Tree")).toHaveAttribute("aria-pressed", "false");
+  expect(groups(list)).toEqual([
+    ["Library folders", []],
+    // Folders of both library folders, by their own names.
+    ["2021", ["Family11", "Pictures4"]],
+    ["2019", ["2019 Lisbon1,100", "Day 240"]],
+    ["2018", ["2018 Skiing205", "Grandparents10"]],
+  ]);
+  // Where a folder is on disk shows when the pointer rests on it.
+  expect(
+    within(list).getByTitle("/Users/me/Pictures/Trips/2019 Lisbon/Day 2"),
+  ).toHaveTextContent("Day 2");
+  expect(
+    within(list).getByRole("button", { name: /^All photos/ }),
+  ).toHaveTextContent("All photos1,370");
+});
+
+test("by date, each library folder is still there to be removed", async () => {
+  fakeCore({
+    ...library,
+    libraryFolders: [
+      library.libraryFolders[0],
+      {
+        ...library.libraryFolders[1],
+        scan: { state: "scanning", filesFound: 10 },
+      },
+    ],
+  });
+  render(<App />);
+  const list = await folderList();
+
+  const libraryFolders = within(list).getByRole("region", {
+    name: "Library folders",
+  });
+  expect(libraryFolders).toHaveTextContent("Pictures1,360");
+  expect(libraryFolders).toHaveTextContent("Scans10");
+  expect(libraryFolders).toHaveTextContent("Scanning… 10 files found");
+
+  fireEvent.click(
+    within(libraryFolders).getByRole("button", {
+      name: "Remove Scans from library",
+    }),
+  );
+
+  expect(
+    screen.getByRole("dialog", { name: "Remove “Scans” from Lightfolder?" }),
+  ).toBeInTheDocument();
+});
+
+test("“Tree” lists folders inside one another, as they are on disk", async () => {
+  fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+
+  fireEvent.click(listing(list, "Tree"));
+
+  expect(listing(list, "Tree")).toHaveAttribute("aria-pressed", "true");
+  expect(listing(list, "By date")).toHaveAttribute("aria-pressed", "false");
+  // How deep each row is nested.
+  expect(
+    within(within(list).getByRole("region", { name: "Pictures" }))
+      .getAllByRole("listitem")
+      .map((row) => row.getAttribute("aria-level")),
+  ).toEqual(["1", "1", "1", "2", "2", "3"]);
+  expect(groups(list)).toEqual([
+    [
+      "Pictures",
+      [
+        // Photos directly in the library folder.
+        "Pictures4",
+        "Family11",
+        // Holds folders, and no photos of its own: no count.
+        "▾Trips",
+        "2018 Skiing205",
+        "▾2019 Lisbon1,100",
+        "Day 240",
+      ],
+    ],
+    ["Scans", ["Grandparents10"]],
+  ]);
+  const pictures = within(list).getByRole("region", { name: "Pictures" });
+  expect(pictures).toHaveTextContent("Pictures1,360");
+  expect(
+    within(pictures).getByRole("button", {
+      name: "Remove Pictures from library",
+    }),
+  ).toBeInTheDocument();
+});
+
+test("a folder of the tree can be closed and opened again, and stays as it was left", async () => {
+  fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  fireEvent.click(listing(list, "Tree"));
+  const rows = () => groups(list)[0][1];
+
+  // A folder with photos of its own has an arrow beside it for this.
+  const lisbon = within(list).getByRole("button", {
+    name: "Folders inside 2019 Lisbon",
+  });
+  expect(lisbon).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(lisbon);
+
+  expect(lisbon).toHaveAttribute("aria-expanded", "false");
+  expect(rows()).toEqual([
+    "Pictures4",
+    "Family11",
+    "▾Trips",
+    "2018 Skiing205",
+    "▸2019 Lisbon1,100",
+  ]);
+
+  // A folder that only holds other folders is clicked itself.
+  const trips = within(list).getByRole("button", { name: /Trips$/ });
+  fireEvent.click(trips);
+
+  expect(trips).toHaveAttribute("aria-expanded", "false");
+  expect(rows()).toEqual(["Pictures4", "Family11", "▸Trips"]);
+
+  // Looking at the other listing and coming back changes nothing.
+  fireEvent.click(listing(list, "By date"));
+  fireEvent.click(listing(list, "Tree"));
+  expect(rows()).toEqual(["Pictures4", "Family11", "▸Trips"]);
+
+  fireEvent.click(within(list).getByRole("button", { name: /Trips$/ }));
+  expect(rows()).toEqual([
+    "Pictures4",
+    "Family11",
+    "▾Trips",
+    "2018 Skiing205",
+    "▸2019 Lisbon1,100",
+  ]);
+});
+
+test("a folder opens from either listing, and stays marked in both", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  await screen.findByText("1,370 items");
+  const marked = () =>
+    within(list)
+      .getAllByRole("button", { current: true })
+      .map((button) => button.textContent);
+  expect(marked()).toEqual(["All photos1,370"]);
+
+  fireEvent.click(within(list).getByRole("button", { name: /^Day 2/ }));
+
+  expect(await screen.findByText("40 items")).toBeInTheDocument();
+  expect(marked()).toEqual(["Day 240"]);
+
+  fireEvent.click(listing(list, "Tree"));
+
+  expect(marked()).toEqual(["Day 240"]);
+  expect(screen.getByText("40 items")).toBeInTheDocument();
+
+  fireEvent.click(within(list).getByRole("button", { name: /^Family/ }));
+
+  expect(await screen.findByText("11 items")).toBeInTheDocument();
+  expect(marked()).toEqual(["Family11"]);
+  expect(
+    callsTo(core, "get_view_items").map(
+      ([, asked]) => (asked as { view: unknown }).view,
+    ),
+  ).toEqual([
+    { kind: "all" },
+    { kind: "folder", folderId: 13 },
+    { kind: "folder", folderId: 14 },
+  ]);
+
+  fireEvent.click(listing(list, "By date"));
+  expect(marked()).toEqual(["Family11"]);
+});
+
+test("folders move to their year as the core reads when their photos were taken", async () => {
+  // Before any file has been read, a folder copied from an old computer
+  // last year looks as new as the copying.
+  const core = fakeCore({
+    totalItems: 215,
+    libraryFolders: [
+      {
+        ...library.libraryFolders[0],
+        itemCount: 215,
+        folders: [
+          folder(11, "Trips/2018 Skiing", 205, 2025),
+          folder(14, "Family", 10, 2025),
+        ],
+      },
+    ],
+  });
+  render(<App />);
+  const list = await folderList();
+  await screen.findByText("215 items");
+  expect(groups(list).slice(1)).toEqual([
+    ["2025", ["2018 Skiing205", "Family10"]],
+  ]);
+  const asked = callsTo(core, "get_library").length;
+
+  core.library = {
+    ...core.library,
+    libraryFolders: [
+      {
+        ...core.library.libraryFolders[0],
+        folders: [
+          folder(11, "Trips/2018 Skiing", 205, 2018),
+          folder(14, "Family", 10, 2025),
+        ],
+      },
+    ],
+  };
+  // The library itself has not changed, so the core does not say it has.
+  // The reading of details reaching its end is what brings the news.
+  await act(() => emit("details-progress", { done: 215, total: 215 }));
+
+  await waitFor(() =>
+    expect(groups(list).slice(1)).toEqual([
+      ["2025", ["Family10"]],
+      ["2018", ["2018 Skiing205"]],
+    ]),
+  );
+  expect(callsTo(core, "get_library")).toHaveLength(asked + 1);
+});
+
+test("a view in name order is not fetched again just because folder dates were", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  await folderList();
+  await screen.findByText("1,370 items");
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
+    target: { value: "name-a-z" },
+  });
+  await waitFor(() => expect(callsTo(core, "get_view_items")).toHaveLength(2));
+  const asked = callsTo(core, "get_library").length;
+
+  await act(() => emit("details-progress", { done: 1370, total: 1370 }));
+  await waitFor(() =>
+    expect(callsTo(core, "get_library")).toHaveLength(asked + 1),
+  );
+  // Give a needless request the chance to be made.
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+  expect(callsTo(core, "get_view_items")).toHaveLength(2);
+
+  // News that the library changed does fetch it again.
+  await act(() => emit("library-changed"));
+  await waitFor(() => expect(callsTo(core, "get_view_items")).toHaveLength(3));
+});
+
+test("a folder with no date at all is listed last", async () => {
+  fakeCore({
+    totalItems: 15,
+    libraryFolders: [
+      {
+        ...library.libraryFolders[0],
+        itemCount: 15,
+        folders: [folder(11, "Odd", 5, null), folder(14, "Family", 10, 2021)],
+      },
+    ],
+  });
+  render(<App />);
+  const list = await folderList();
+
+  expect(groups(list).slice(1)).toEqual([
+    ["2021", ["Family10"]],
+    ["No date", ["Odd5"]],
+  ]);
+});
+
+/** A library folder with this many folders, "Folder 0" being the newest. */
+function manyFolders(count: number): Library {
+  return {
+    totalItems: count,
+    libraryFolders: [
+      {
+        id: 1,
+        path: "/Users/me/Pictures",
+        name: "Pictures",
+        itemCount: count,
+        scan: { state: "done" },
+        folders: Array.from({ length: count }, (_, index) => ({
+          id: 100 + index,
+          relPath: `Folder ${index}`,
+          itemCount: 1,
+          dateMs: Date.UTC(2020, 11, 31) - index * 60_000,
+        })),
+      },
+    ],
+  };
+}
+
+const ROW_HEIGHT = 27;
+let style: HTMLStyleElement | null = null;
+
+/**
+ * Stands in for the layout the test browser does not do: the sidebar shows
+ * `height` pixels and scrolls, and the rows of folders start `rowsStart`
+ * pixels down inside it.
+ */
+function layOutSidebar(height: number, rowsStart: number) {
+  style = document.createElement("style");
+  style.textContent = ".sidebar { overflow-y: auto; }";
+  document.head.append(style);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      const sidebar = this.closest(".sidebar");
+      const top = this === sidebar ? 0 : rowsStart - (sidebar?.scrollTop ?? 0);
+      return new DOMRect(0, top, 280, this === sidebar ? height : 0);
+    },
+  );
+}
+
+afterEach(() => {
+  style?.remove();
+  style = null;
+  vi.restoreAllMocks();
+});
+
+function rowNames(list: HTMLElement): string[] {
+  return within(list)
+    .queryAllByRole("listitem")
+    .map((row) => row.textContent ?? "");
+}
+
+test("of a long list, only the folders in view and some either side are drawn", async () => {
+  layOutSidebar(600, 100);
+  fakeCore(manyFolders(3_000));
+  render(<App />);
+  const list = await folderList();
+  const sidebar = list.closest<HTMLElement>(".sidebar")!;
+  const rows = within(list).getByRole("region", { name: "2020" })
+    .lastElementChild as HTMLElement;
+
+  // 500 pixels of the rows are in view: 19 rows, and 20 to spare.
+  expect(rowNames(list)).toHaveLength(40);
+  expect(rowNames(list)[0]).toBe("Folder 01");
+  // The list is as tall as all 3,000 rows, so the scroll bar is right.
+  expect(rows).toHaveStyle({ height: `${3_000 * ROW_HEIGHT}px` });
+
+  // Scroll down to row 1,000.
+  sidebar.scrollTop = 100 + 1_000 * ROW_HEIGHT;
+  fireEvent.scroll(sidebar);
+
+  expect(rowNames(list)).toHaveLength(70);
+  expect(rowNames(list)[0]).toBe("Folder 9801");
+  expect(rowNames(list)[69]).toBe("Folder 10491");
+  // The rows drawn sit where they would if every row above were drawn.
+  expect(rows).toHaveStyle({ paddingTop: `${980 * ROW_HEIGHT}px` });
+
+  // The tree is drawn the same way, and from where the list now is.
+  fireEvent.click(listing(list, "Tree"));
+  expect(rowNames(list)).toHaveLength(70);
+  expect(rowNames(list)[0]).toBe("Folder 9801");
+});
+
+test("closing a folder of a long tree keeps the rows below it in step", async () => {
+  layOutSidebar(600, 100);
+  const library = manyFolders(400);
+  const [pictures] = library.libraryFolders;
+  // Folders 0 to 199 go inside "Early", the rest stay at the top level.
+  pictures.folders = pictures.folders.map((folder, index) =>
+    index < 200 ? { ...folder, relPath: `Early/${folder.relPath}` } : folder,
+  );
+  fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  fireEvent.click(listing(list, "Tree"));
+
+  expect(rowNames(list).slice(0, 3)).toEqual([
+    "▾Early",
+    "Folder 01",
+    "Folder 11",
+  ]);
+  expect(rowNames(list)).toHaveLength(40);
+
+  fireEvent.click(within(list).getByRole("button", { name: /Early/ }));
+
+  expect(rowNames(list).slice(0, 3)).toEqual([
+    "▸Early",
+    "Folder 2001",
+    "Folder 2011",
+  ]);
+  expect(rowNames(list)).toHaveLength(40);
+});

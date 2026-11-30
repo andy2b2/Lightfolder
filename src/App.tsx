@@ -58,14 +58,18 @@ const SORTS: { key: string; label: string; sort: Sort }[] = [
   },
 ];
 
+/** The one empty list, so that what the folder list is given stays the same. */
+const NO_FOLDERS: LibraryFolder[] = [];
+
 /** Thumbnail sizes the slider offers, in pixels. */
 const TILE_SIZE = { smallest: 96, largest: 320, step: 8, initial: 160 };
 
 export default function App() {
   const appInfo = useAppInfo();
-  const { library, error } = useLibrary();
-  const thumbnailProgress = useThumbnailProgress();
   const details = useDetailsProgress();
+  // Folders are listed by date, and dates change as files are read.
+  const { library, error, changes } = useLibrary(details.version);
+  const thumbnailProgress = useThumbnailProgress();
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
@@ -75,7 +79,7 @@ export default function App() {
   const [tileSize, setTileSize] = useState(TILE_SIZE.initial);
   const [selection, setSelection] = useState<Selection>(NO_SELECTION);
 
-  const libraryFolders = library?.libraryFolders ?? [];
+  const libraryFolders = library?.libraryFolders ?? NO_FOLDERS;
   // A folder that has just been removed from the library cannot stay open.
   const view =
     openedView.kind === "folder" &&
@@ -88,7 +92,7 @@ export default function App() {
   const { loaded, error: viewError } = useView(
     view,
     sort,
-    library,
+    library === null ? null : changes,
     // Dates change as files are read, and with them the order by date.
     sort.by === "date" ? details.version : 0,
   );

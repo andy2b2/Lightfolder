@@ -83,6 +83,12 @@ pub struct FolderSnapshot {
     pub id: i64,
     pub rel_path: String,
     pub item_count: u64,
+    /// The date the folder is listed under in the "By date" list, as
+    /// wall-clock milliseconds: the date of its middle item when they are
+    /// put in date order. Half the folder is from then or earlier and half
+    /// from then or later, so one stray file with a wrong date does not
+    /// move the folder to another year.
+    pub date_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -227,23 +233,34 @@ impl Library {
     /// Everything the window shows about the library right now.
     pub fn snapshot(&self) -> Result<LibrarySnapshot> {
         type FolderRow = (i64, i64, String, i64);
-        let (library_rows, folder_rows): (Vec<(i64, String)>, Vec<FolderRow>) =
-            self.index.read(|connection| {
-                let library_rows = connection
-                    .prepare("SELECT id, path FROM library_folders ORDER BY path COLLATE NOCASE")?
-                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                    .collect::<rusqlite::Result<_>>()?;
-                let folder_rows = connection
-                    .prepare(
-                        "SELECT library_folder_id, id, rel_path, item_count FROM folders
+        type Rows = (Vec<(i64, String)>, Vec<FolderRow>, HashMap<i64, Vec<i64>>);
+        let (library_rows, folder_rows, mut dates): Rows = self.index.read(|connection| {
+            let library_rows = connection
+                .prepare("SELECT id, path FROM library_folders ORDER BY path COLLATE NOCASE")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let folder_rows = connection
+                .prepare(
+                    "SELECT library_folder_id, id, rel_path, item_count FROM folders
                          WHERE item_count > 0 ORDER BY rel_path COLLATE NOCASE",
-                    )?
-                    .query_map([], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                    })?
-                    .collect::<rusqlite::Result<_>>()?;
-                Ok((library_rows, folder_rows))
-            })?;
+                )?
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            // Every item's date, folder by folder. Two numbers per
+            // item, so this stays quick for a large library.
+            let mut dates: HashMap<i64, Vec<i64>> = HashMap::new();
+            let mut find = connection.prepare(&format!(
+                "SELECT folder_id, {} FROM items",
+                crate::views::item_date_sql()
+            ))?;
+            let mut rows = find.query([])?;
+            while let Some(row) = rows.next()? {
+                dates.entry(row.get(0)?).or_default().push(row.get(1)?);
+            }
+            Ok((library_rows, folder_rows, dates))
+        })?;
 
         let mut folders_by_library: HashMap<i64, Vec<FolderSnapshot>> = HashMap::new();
         for (library_folder_id, id, rel_path, item_count) in folder_rows {
@@ -254,6 +271,7 @@ impl Library {
                     id,
                     rel_path,
                     item_count: item_count.max(0) as u64,
+                    date_ms: dates.get_mut(&id).and_then(|dates| middle_of(dates)),
                 });
         }
 
@@ -466,6 +484,16 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// The value in the middle when `dates` are put in order, or the later of
+/// the middle two.
+fn middle_of(dates: &mut [i64]) -> Option<i64> {
+    if dates.is_empty() {
+        return None;
+    }
+    let middle = dates.len() / 2;
+    Some(*dates.select_nth_unstable(middle).1)
 }
 
 fn display_name(path: &str) -> String {
@@ -837,6 +865,20 @@ mod tests {
     }
 
     #[test]
+    fn the_middle_date_is_not_moved_by_one_stray_date() {
+        assert_eq!(middle_of(&mut []), None);
+        assert_eq!(middle_of(&mut [7]), Some(7));
+        assert_eq!(middle_of(&mut [9, 7]), Some(9));
+        assert_eq!(middle_of(&mut [30, 10, 20]), Some(20));
+        // A camera whose clock was never set, and a file saved again much
+        // later, among photos from one week.
+        assert_eq!(
+            middle_of(&mut [104, 0, 101, 103, 9_999, 102, 100]),
+            Some(102)
+        );
+    }
+
+    #[test]
     fn the_window_is_sent_the_snapshot_in_the_agreed_shape() {
         let snapshot = LibrarySnapshot {
             total_items: 3,
@@ -850,6 +892,7 @@ mod tests {
                     id: 7,
                     rel_path: "2019/Lisbon".into(),
                     item_count: 3,
+                    date_ms: Some(1_552_399_509_000),
                 }],
             }],
         };
@@ -866,7 +909,12 @@ mod tests {
                     "name": "Photos",
                     "itemCount": 3,
                     "scan": { "state": "scanning", "filesFound": 2 },
-                    "folders": [{ "id": 7, "relPath": "2019/Lisbon", "itemCount": 3 }],
+                    "folders": [{
+                        "id": 7,
+                        "relPath": "2019/Lisbon",
+                        "itemCount": 3,
+                        "dateMs": 1_552_399_509_000i64,
+                    }],
                 }],
             })
         );

@@ -21,6 +21,13 @@ export interface Folder {
   /** Path below the library folder, with "/" between names. Empty for the library folder itself. */
   relPath: string;
   itemCount: number;
+  /**
+   * The date the folder is listed under in the "By date" list: the date of
+   * its middle item when they are put in date order, as wall-clock
+   * milliseconds (see `ItemProperties.dateMs`). One stray file with a
+   * wrong date does not move the folder to another year.
+   */
+  dateMs: number | null;
 }
 
 /** A folder the user added to the library. Its subfolders are included. */

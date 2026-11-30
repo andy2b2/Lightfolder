@@ -2,7 +2,7 @@
 
 Lightfolder is a lightweight desktop app for Windows and Mac that shows the photos and videos in the folders you pick as fast-scrolling thumbnails, and lets you organise them. It is a replacement for Picasa.
 
-**Where it is today:** early. You can add a folder, and Lightfolder finds every photo and video inside it. It shows them as a grid of thumbnails that you can scroll, sort by date taken, name or size, resize, and select from, however many there are. Select a photo and a panel on the right shows its date taken, camera, lens, and exposure settings. Thumbnails are made for the common photo formats (JPEG, PNG, GIF, BMP, TIFF, WebP), the ones on screen first, and are kept so they are only made once. Videos, iPhone HEIC photos and camera RAW files are listed but still show a plain grey square; their thumbnails come in later steps. Installers for Windows and Mac are built automatically every time the code changes.
+**Where it is today:** early. You can add a folder, and Lightfolder finds every photo and video inside it. It shows them as a grid of thumbnails that you can scroll, sort by date taken, name or size, resize, and select from, however many there are. The folders are listed on the left, either by date (grouped by year, newest first, as Picasa did) or as a tree (nested as they are on disk). Select a photo and a panel on the right shows its date taken, camera, lens, and exposure settings. Thumbnails are made for the common photo formats (JPEG, PNG, GIF, BMP, TIFF, WebP), the ones on screen first, and are kept so they are only made once. Videos, iPhone HEIC photos and camera RAW files are listed but still show a plain grey square; their thumbnails come in later steps. Installers for Windows and Mac are built automatically every time the code changes.
 
 **Your files are safe.** This version only reads your files. It never changes, moves, or deletes anything in your folders, and it keeps its own notes outside them (see [Where Lightfolder keeps its notes](#where-lightfolder-keeps-its-notes)).
 
@@ -63,12 +63,23 @@ You only do steps 3 and 4 once. To remove the app, drag it from Applications to 
 A window titled "Lightfolder" with an **Add folder** button at the top left and "No folders yet" in the middle.
 
 1. Click **Add folder** and pick a folder that holds photos or videos. Its subfolders are included.
-2. The list on the left fills with every folder that holds photos or videos, each with a count. The bottom-left corner shows the total. A folder of 50,000 files takes well under a second on a normal disk.
+2. The list on the left fills with every folder that holds photos or videos, each with a count. The bottom-left corner shows the total. A folder of 50,000 files takes well under a second on a normal disk. The two buttons above the list choose how it is laid out (see "The folder list" below).
 3. The main area fills with a grid of tiles, one for each photo and video, with the file's name under each. Each photo's thumbnail appears within a moment, the ones on screen first. **All photos** at the top of the list shows everything; click a folder to see only what is in it.
 4. While thumbnails for the rest of the library are being made, the bottom of the window says how far it has got, for example "Making thumbnails 8,120 of 51,204". You can scroll anywhere meanwhile; whatever is on screen jumps the queue. The next time you open Lightfolder the thumbnails are there at once.
 5. At the same time Lightfolder reads the details stored inside each file: the date it was taken, the camera, and so on. The bottom of the window says "Reading details 8,120 of 51,204" while it does. Only the start of each file is read, so this is far quicker than making thumbnails. The grid is in date order, and until a file has been read it is placed by the date it was last changed, so some tiles may move to their proper place while the reading goes on.
 6. Click a photo. The **Properties** panel on the right shows what is known about it (see below).
-7. To take a folder out of the list, click the **×** next to its name and confirm. This only makes Lightfolder forget the folder. Nothing on your disk is deleted or changed, and you can add the folder again at any time.
+7. To take a folder out of Lightfolder, click the **×** next to its name, on the line in bold that shows the folder you added, and confirm. This only makes Lightfolder forget the folder. Nothing on your disk is deleted or changed, and you can add the folder again at any time.
+
+**The folder list.** Two buttons above it choose between two layouts. Lightfolder opens with **By date** each time.
+
+| Button | What the list shows |
+|---|---|
+| **By date** | One list of every folder, whichever folder you added it with, under a heading for each year, newest first. This is how Picasa listed folders. Each row shows the folder's own name; rest the pointer on it to see where it is on disk. |
+| **Tree** | Folders inside one another, as they are on disk, in name order. Click the small arrow beside a folder to close or open it. A folder that holds only other folders, and no photos of its own, has no count; clicking it closes or opens it. |
+
+In both, the number beside a folder counts the photos and videos directly inside it, not those in folders inside it.
+
+A folder's date is the date of its middle photo or video when they are put in date order. One stray file, such as a scan saved years later or a photo from a camera whose clock was never set, therefore does not move a folder to the wrong year. Until Lightfolder has read the dates inside the files (step 5 above), a folder goes by when its files were last changed, so right after adding a folder some rows may move to another year while "Reading details" is showing.
 
 What a tile can show:
 
@@ -169,7 +180,7 @@ Every time the core opens a photo or video, for a thumbnail or for its details, 
 
 | Path | What it is |
 |---|---|
-| `src/` | The UI. `App.tsx` is the window's contents, `FolderList.tsx` is the list on the left, and `Grid.tsx` is the grid. `gridLayout.ts` works out where each tile goes, `selection.ts` keeps track of what is selected, `useThumbnails.ts` asks the core for the thumbnails of the tiles on screen, `PropertiesPanel.tsx` is the panel on the right, and `format.ts` writes sizes, dates and exposure settings the way people read them. Files ending in `.test.ts` or `.test.tsx` are the tests. |
+| `src/` | The UI. `App.tsx` is the window's contents, `FolderList.tsx` is the list on the left, `folderViews.ts` works out its two layouts (by date and as a tree) and which of its rows are in view, since only those are drawn, and `Grid.tsx` is the grid. `gridLayout.ts` works out where each tile goes, `selection.ts` keeps track of what is selected, `useThumbnails.ts` asks the core for the thumbnails of the tiles on screen, `PropertiesPanel.tsx` is the panel on the right, and `format.ts` writes sizes, dates and exposure settings the way people read them. Files ending in `.test.ts` or `.test.tsx` are the tests. |
 | `src-tauri/src/` | The part of the core that talks to the window. `commands.rs` holds what the UI may ask for, with its tests. |
 | `src-tauri/core/` | The part of the core that does the work, kept separate so it can be tested and timed without opening a window. `listing.rs` reads one folder, `scanner.rs` walks a whole folder tree, `index.rs` is the index file, `library.rs` ties them together, and `views.rs` answers "which items, in what order?". `disk.rs` is the only place a photo is opened, and where online-only files are turned away. |
 | `src-tauri/core/src/thumbs/` | Thumbnails. `picture.rs` turns one photo into a thumbnail, `quick_jpeg.rs` is the fast way of reading camera JPEGs, `cache.rs` is the cache file, and `mod.rs` is the queue that decides what to make next. |
@@ -261,7 +272,7 @@ The second command scans that folder three times, each time into a fresh throwaw
 npm run view-benchmark -- C:\Temp\test-library --expect 50000
 ```
 
-This scans the folder into a throwaway index, then asks the core the questions the grid asks (everything by name, the same reversed, one folder, and the names for one screen of tiles) five times each. It prints the slowest answer to each and ends with `PASS` or `FAIL`.
+This scans the folder into a throwaway index, then asks the core the questions the grid asks (everything by name, the same reversed, one folder, the folder list with each folder's date, and the names for one screen of tiles) five times each. It prints the slowest answer to each and ends with `PASS` or `FAIL`.
 
 **Reading details.** The plan's targets: details for a whole library of 50,000 read in under 2 minutes, and a change of sort order in under 0.2 seconds.
 
@@ -293,7 +304,7 @@ npm run tauri build -- --no-bundle
 npm run measure-grid -- src-tauri/target/release/lightfolder --expect 50000
 ```
 
-Add the test library to Lightfolder first, in the app, so there is something to show. The command then opens the app by itself, jumps around the view timing how soon thumbnails appear, waits for the whole library's thumbnails, scrolls the grid at three speeds while timing every frame, changes the sort order six ways, opens a folder, and selects everything, and prints how long each took. Close Lightfolder before running it, because only one copy can be open.
+Add the test library to Lightfolder first, in the app, so there is something to show. The command then opens the app by itself, jumps around the view timing how soon thumbnails appear, waits for the whole library's thumbnails, scrolls the grid at three speeds while timing every frame, changes the sort order six ways, opens a folder, selects everything, and switches the folder list to the tree and back, and prints how long each took. It also checks that the folder list has only drawn the rows in view: a list of thousands of folders drawn in full slows the whole window down. Close Lightfolder before running it, because only one copy can be open.
 
 So far this only works on Linux, where it also needs the `webkit2gtk-driver` package. Apple offers no such tool for apps on a Mac. On Windows the tool exists (Microsoft's Edge WebDriver), but it could not reach the app's window when tried on GitHub's build machines, so the automatic build does not measure the grid on Windows; it only takes a screenshot of it.
 

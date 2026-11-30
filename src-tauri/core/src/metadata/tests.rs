@@ -789,6 +789,55 @@ fn sorting_by_date_goes_by_the_date_taken_once_it_is_known() {
     reader.shutdown();
 }
 
+/// The date of each folder in the library, by its path below the library
+/// folder.
+fn folder_dates(library: &Library) -> Vec<(String, Option<i64>)> {
+    library.snapshot().unwrap().library_folders[0]
+        .folders
+        .iter()
+        .map(|folder| (folder.rel_path.clone(), folder.date_ms))
+        .collect()
+}
+
+#[test]
+fn a_folder_is_dated_by_its_middle_item() {
+    // In order of modified time, a day apart from 1 January 2020.
+    let fixture = Fixture::new(&[
+        ("Trip/a.jpg", CAMERA_JPG),
+        ("Trip/b.jpg", CAMERA_JPG),
+        ("Trip/c.jpg", PHONE_JPG),
+        ("Scans/plain.jpg", PLAIN_JPG),
+    ]);
+
+    // Before anything has been read, the modified times are all there is,
+    // as this computer's clock shows them.
+    let here = i64::from(chrono::Local::now().offset().local_minus_utc()) * 1000;
+    let day = 86_400_000;
+    let new_year = wall_clock(2020, 1, 1, 0, 0, 0) + here;
+    assert_eq!(
+        folder_dates(&fixture.library),
+        [
+            ("Scans".to_owned(), Some(new_year + 3 * day)),
+            ("Trip".to_owned(), Some(new_year + day)),
+        ]
+    );
+
+    let reader = fixture.reader(true);
+    reader.wait_until_idle();
+
+    // Two of the three photos of the trip were taken in March 2019. The
+    // third, from August 2021, does not move the folder. The scan holds
+    // no date, so it goes by its modified time, on a clock an hour ahead.
+    assert_eq!(
+        folder_dates(&fixture.library),
+        [
+            ("Scans".to_owned(), Some(wall_clock(2020, 1, 4, 1, 0, 0))),
+            ("Trip".to_owned(), Some(wall_clock(2019, 3, 12, 14, 5, 9))),
+        ]
+    );
+    reader.shutdown();
+}
+
 #[test]
 fn photos_taken_at_the_same_moment_stay_in_name_order() {
     let fixture = Fixture::new(&[
