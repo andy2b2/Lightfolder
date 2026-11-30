@@ -627,11 +627,15 @@ impl Thumbnailer {
                     state = self.lock();
                     let events = self.finished(&mut state, id, outcome);
                     if !events.is_empty() {
+                        // Still busy until the listener has heard, so that
+                        // "idle" means nothing is left to be told.
+                        state.busy += 1;
                         drop(state);
                         for event in events {
                             (self.listener)(event);
                         }
                         state = self.lock();
+                        state.busy -= 1;
                     }
                 }
                 Next::Plan(version) => {
@@ -648,7 +652,6 @@ impl Thumbnailer {
                     // Even if planning failed, so it is not tried in a loop.
                     state.planned_version = version;
                     state.planning = false;
-                    state.busy -= 1;
                     state.last_planned = Some(Instant::now());
                     state.last_progress = Instant::now();
                     let progress = progress(&state);
@@ -656,6 +659,8 @@ impl Thumbnailer {
                     self.work.notify_all();
                     (self.listener)(ThumbEvent::Progress(progress));
                     state = self.lock();
+                    // Only now, so that "idle" means the listener has heard.
+                    state.busy -= 1;
                 }
                 Next::Wait(how_long) => {
                     picture::release_room();
