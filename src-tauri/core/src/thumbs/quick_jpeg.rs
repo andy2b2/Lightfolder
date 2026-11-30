@@ -50,7 +50,15 @@ pub(crate) struct SmallPicture<'a> {
 ///
 /// Also `None` if the picture, at an eighth of its size, would be less than
 /// `at_least` pixels on its long side: too small to be of use.
-pub(crate) fn open_at_an_eighth(jpeg: &[u8], at_least: u32) -> Option<SmallPicture<'_>> {
+///
+/// `scratch` is working room, about the size of the file. Its contents do
+/// not matter before or after; handing the same one in for photo after
+/// photo saves asking the system for that much fresh memory each time.
+pub(crate) fn open_at_an_eighth<'a>(
+    jpeg: &'a [u8],
+    at_least: u32,
+    scratch: &mut Vec<u8>,
+) -> Option<SmallPicture<'a>> {
     let header = Header::read(jpeg)?;
     let (width, height) = (header.width.div_ceil(8), header.height.div_ceil(8));
     if width.max(height) < u64::from(at_least) || width * height > MOST_PIXELS {
@@ -64,20 +72,21 @@ pub(crate) fn open_at_an_eighth(jpeg: &[u8], at_least: u32) -> Option<SmallPictu
         .iter()
         .map(|part| vec![0u8; (part.stride * part.rows) as usize])
         .collect();
-    let mut scratch = Vec::new();
+    scratch.clear();
+    scratch.reserve(jpeg.len().saturating_sub(header.data_start) + PADDING);
     let mut position = header.data_start;
     let mut next_restart = 0u8;
     let mut mcu = 0u64;
 
     while mcu < header.mcus {
         // One stretch of data runs to the next restart mark, or to the end.
-        let ended_by = remove_stuffing(jpeg, &mut position, &mut scratch)?;
+        let ended_by = remove_stuffing(jpeg, &mut position, scratch)?;
         let stretch_end = if header.restart_interval == 0 {
             header.mcus
         } else {
             header.mcus.min(mcu + header.restart_interval)
         };
-        let mut bits = Reader::new(&scratch);
+        let mut bits = Reader::new(scratch);
         // Each average is stored as its difference from the one before.
         let mut running = [0i16; 3];
         while mcu < stretch_end {
@@ -771,6 +780,10 @@ fn remove_stuffing(jpeg: &[u8], position: &mut usize, clean: &mut Vec<u8>) -> Op
 mod tests {
     use super::*;
 
+    fn open(jpeg: &[u8], at_least: u32) -> Option<SmallPicture<'_>> {
+        open_at_an_eighth(jpeg, at_least, &mut Vec::new())
+    }
+
     /// What the ordinary JPEG reader makes of a file at an eighth of its
     /// size: width, height, and the pixels.
     fn ordinary(jpeg: &[u8]) -> (u32, u32, Vec<u8>) {
@@ -781,7 +794,7 @@ mod tests {
     }
 
     fn quick(jpeg: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-        open_at_an_eighth(jpeg, 0).map(|small| (small.width, small.height, small.pixels))
+        open(jpeg, 0).map(|small| (small.width, small.height, small.pixels))
     }
 
     macro_rules! file {
@@ -861,10 +874,10 @@ mod tests {
 
     #[test]
     fn grey_and_colour_are_told_apart() {
-        let grey = open_at_an_eighth(HANDLED[4].1, 0).unwrap();
+        let grey = open(HANDLED[4].1, 0).unwrap();
         assert!(grey.grey);
         assert_eq!(grey.pixels.len(), (grey.width * grey.height) as usize);
-        let colour = open_at_an_eighth(HANDLED[0].1, 0).unwrap();
+        let colour = open(HANDLED[0].1, 0).unwrap();
         assert!(!colour.grey);
         assert_eq!(
             colour.pixels.len(),
@@ -875,16 +888,13 @@ mod tests {
     #[test]
     fn the_cameras_notes_are_found() {
         let (_, plain) = HANDLED[0];
-        assert!(open_at_an_eighth(plain, 0).unwrap().exif.is_none());
+        assert!(open(plain, 0).unwrap().exif.is_none());
 
         let mut with_notes = plain[..2].to_vec();
         with_notes.extend_from_slice(&[0xFF, 0xE1, 0, 12]);
         with_notes.extend_from_slice(b"Exif\0\0II*\0");
         with_notes.extend_from_slice(&plain[2..]);
-        assert_eq!(
-            open_at_an_eighth(&with_notes, 0).unwrap().exif,
-            Some(&b"II*\0"[..])
-        );
+        assert_eq!(open(&with_notes, 0).unwrap().exif, Some(&b"II*\0"[..]));
     }
 
     #[test]
@@ -905,8 +915,8 @@ mod tests {
     fn pictures_too_small_to_be_worth_it_are_left_alone() {
         // 101 by 67 pixels: 13 by 9 at an eighth.
         let (_, file) = HANDLED[0];
-        assert!(open_at_an_eighth(file, 13).is_some());
-        assert!(open_at_an_eighth(file, 14).is_none());
+        assert!(open(file, 13).is_some());
+        assert!(open(file, 14).is_none());
     }
 
     #[test]
@@ -940,7 +950,7 @@ mod tests {
                     let place = random(damaged.len());
                     damaged[place] = random(256) as u8;
                 }
-                if let Some(small) = open_at_an_eighth(&damaged, 0) {
+                if let Some(small) = open(&damaged, 0) {
                     let bytes = if small.grey { 1 } else { 3 };
                     assert_eq!(
                         small.pixels.len(),

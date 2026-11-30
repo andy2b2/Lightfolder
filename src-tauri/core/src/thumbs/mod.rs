@@ -496,6 +496,7 @@ impl Thumbnailer {
                     state = self.lock();
                 }
                 Next::Wait(how_long) => {
+                    picture::release_room();
                     if self.is_idle(&state) {
                         self.idle.notify_all();
                     }

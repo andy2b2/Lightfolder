@@ -1,6 +1,7 @@
 //! Turning one picture file into a thumbnail: a small JPEG, upright, at most
 //! 320 pixels on its long side (v1 plan, section 8).
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 use std::sync::Mutex;
@@ -29,6 +30,31 @@ const LARGE: u64 = 48 * 1024 * 1024;
 /// JPEG files up to this size are read into memory in one go, which is the
 /// quickest way to read them. Camera photos are 2 to 25 MB.
 const WHOLE_FILE: u64 = 64 * 1024 * 1024;
+
+/// Working room larger than this is given back after the photo that
+/// needed it, rather than kept for the next one.
+const MOST_ROOM_KEPT: usize = 16 * 1024 * 1024;
+
+/// Working room for reading JPEGs: one stretch of memory for the file and
+/// one for its picture data.
+#[derive(Default)]
+struct Room {
+    file: Vec<u8>,
+    data: Vec<u8>,
+}
+
+thread_local! {
+    /// Each thread keeps its working room from one photo to the next.
+    /// Asking the system for several megabytes of fresh memory for every
+    /// photo costs more than might be thought, on a Mac above all.
+    static ROOM: RefCell<Room> = RefCell::default();
+}
+
+/// Gives back the working room this thread has kept. For a thread that has
+/// run out of photos to read.
+pub fn release_room() {
+    ROOM.with(|room| drop(room.take()));
+}
 
 #[derive(Debug)]
 pub enum MakeError {
@@ -68,10 +94,22 @@ pub fn make_thumbnail(file: File, large: &LargePictures) -> Result<Vec<u8>, Make
         let mut file = reader.into_inner();
         let size = file.get_ref().metadata().map_err(MakeError::Disk)?.len();
         if size <= WHOLE_FILE {
-            let mut jpeg = Vec::with_capacity(size as usize);
-            file.read_to_end(&mut jpeg).map_err(MakeError::Disk)?;
-            drop(file);
-            open_jpeg_in_memory(&jpeg, large)?
+            // Taken out while in use, so that a failure part-way leaves
+            // nothing half-used behind.
+            let mut room = ROOM.with(|room| room.take());
+            room.file.clear();
+            room.file.reserve(size as usize);
+            let opened = file
+                .read_to_end(&mut room.file)
+                .map_err(MakeError::Disk)
+                .and_then(|_| {
+                    drop(file);
+                    open_jpeg_in_memory(&room.file, &mut room.data, large)
+                });
+            if room.file.capacity().max(room.data.capacity()) <= MOST_ROOM_KEPT {
+                ROOM.with(|kept| kept.replace(room));
+            }
+            opened?
         } else {
             match open_jpeg_small(&mut file, large) {
                 Ok(opened) => opened,
@@ -93,11 +131,12 @@ pub fn make_thumbnail(file: File, large: &LargePictures) -> Result<Vec<u8>, Make
 /// first.
 fn open_jpeg_in_memory(
     jpeg: &[u8],
+    scratch: &mut Vec<u8>,
     large: &LargePictures,
 ) -> Result<(DynamicImage, Orientation), MakeError> {
     // For a large picture, such as a camera photo: straight to an eighth
     // of its size (see `quick_jpeg`).
-    if let Some(small) = quick_jpeg::open_at_an_eighth(jpeg, THUMBNAIL_SIDE) {
+    if let Some(small) = quick_jpeg::open_at_an_eighth(jpeg, THUMBNAIL_SIDE, scratch) {
         let orientation = small
             .exif
             .and_then(Orientation::from_exif_chunk)
@@ -424,7 +463,7 @@ mod tests {
     fn a_camera_size_photo_taken_on_its_side_comes_out_upright_too() {
         // Large enough to go by the shortcut for camera photos.
         let stored = encoded(&red_and_blue(2800, 1400), ImageFormat::Jpeg);
-        assert!(quick_jpeg::open_at_an_eighth(&stored, THUMBNAIL_SIDE).is_some());
+        assert!(quick_jpeg::open_at_an_eighth(&stored, THUMBNAIL_SIDE, &mut Vec::new()).is_some());
 
         let turned = thumbnail_of(&with_orientation(&stored, 6)).unwrap();
         assert_eq!(turned.dimensions(), (160, 320));
