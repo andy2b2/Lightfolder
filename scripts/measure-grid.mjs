@@ -254,6 +254,35 @@ function describeThumbnails(done) {
 }
 
 /**
+ * Switches the folder list to "By date" or "Tree", and times how long until
+ * the window has drawn it. Says how many folders and groups it then lists.
+ */
+function timeFolderListing(label, done) {
+  const list = document.querySelector(".folder-list");
+  const button = [...list.querySelectorAll(".folder-listings button")].find(
+    (candidate) => candidate.textContent === label,
+  );
+  if (!button) {
+    done({ error: `the folder list has no "${label}" button` });
+    return;
+  }
+  const started = performance.now();
+  button.click();
+  // The frame after the next one begins once the next one has been drawn.
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() =>
+      done({
+        milliseconds: performance.now() - started,
+        pressed: button.getAttribute("aria-pressed") === "true",
+        folders: list.querySelectorAll("li button.folder").length,
+        groups: list.querySelectorAll("section").length,
+        first: list.querySelector("li button.folder .folder-name")?.textContent ?? null,
+      }),
+    ),
+  );
+}
+
+/**
  * Does one of the named things, then times how long until the window shows
  * the result: the status line or the very first item has changed, and the
  * tiles on screen have their names.
@@ -541,6 +570,23 @@ async function main() {
     // The app opens sorted by date taken, oldest first.
     if (firstTiles.sortOldest !== seen.firstTile) {
       fail(`sorting by date, oldest first, again starts with ${firstTiles.sortOldest}, not ${seen.firstTile} as at the start.`);
+    }
+
+    const listings = {};
+    for (const label of ["Tree", "By date"]) {
+      const listed = must(await inWindow(timeFolderListing, label));
+      listings[label] = listed;
+      say(
+        `  List folders as “${label}”: ${listed.milliseconds.toFixed(0)} ms ` +
+          `(${listed.folders.toLocaleString("en")} folders in ${listed.groups} groups; first ${listed.first})`,
+      );
+      if (!listed.pressed) fail(`The folder list did not switch to “${label}”.`);
+    }
+    if (listings.Tree.folders === 0 || listings.Tree.folders !== listings["By date"].folders) {
+      fail(
+        `The tree lists ${listings.Tree.folders} folders and the list by date ${listings["By date"].folders}; ` +
+          "both should list every folder that holds photos or videos.",
+      );
     }
 
     if (options.screenshot) {
