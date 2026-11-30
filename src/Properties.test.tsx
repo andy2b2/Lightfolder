@@ -21,6 +21,9 @@ import {
   type FakeCore,
 } from "./testing/fakeCore";
 
+/** A date in the given year, for the folder list to group by. */
+const during = (year: number) => Date.UTC(year, 2, 12, 14);
+
 const library: Library = {
   totalItems: 12,
   libraryFolders: [
@@ -30,7 +33,14 @@ const library: Library = {
       name: "Pictures",
       itemCount: 12,
       scan: { state: "done" },
-      folders: [{ id: 11, relPath: "2018/Skiing", itemCount: 12 }],
+      folders: [
+        {
+          id: 11,
+          relPath: "2018/Skiing",
+          itemCount: 12,
+          dateMs: during(2018),
+        },
+      ],
     },
   ],
 };

@@ -63,9 +63,10 @@ const TILE_SIZE = { smallest: 96, largest: 320, step: 8, initial: 160 };
 
 export default function App() {
   const appInfo = useAppInfo();
-  const { library, error } = useLibrary();
-  const thumbnailProgress = useThumbnailProgress();
   const details = useDetailsProgress();
+  // Folders are listed by date, and dates change as files are read.
+  const { library, error, changes } = useLibrary(details.version);
+  const thumbnailProgress = useThumbnailProgress();
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
@@ -88,7 +89,7 @@ export default function App() {
   const { loaded, error: viewError } = useView(
     view,
     sort,
-    library,
+    library === null ? null : changes,
     // Dates change as files are read, and with them the order by date.
     sort.by === "date" ? details.version : 0,
   );

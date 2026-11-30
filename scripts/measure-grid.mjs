@@ -286,7 +286,7 @@ function timeUntilShown(action, done) {
     sortSmallest: { run: () => chooseSort("size-smallest"), changes: firstItemId },
     openBiggestFolder: {
       run: () => {
-        const rows = [...document.querySelectorAll(".folder-list li button")];
+        const rows = [...document.querySelectorAll(".folder-list li button.folder")];
         const count = (row) =>
           Number(row.querySelector(".folder-count").textContent.replaceAll(",", ""));
         rows.sort((a, b) => count(b) - count(a))[0].click();

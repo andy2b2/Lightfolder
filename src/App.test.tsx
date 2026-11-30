@@ -12,6 +12,9 @@ import App from "./App";
 import type { Library } from "./core";
 import { callsTo, fakeCore } from "./testing/fakeCore";
 
+/** A date in the given year, for the folder list to group by. */
+const during = (year: number) => Date.UTC(year, 2, 12, 14);
+
 const emptyLibrary: Library = { libraryFolders: [], totalItems: 0 };
 
 const scannedLibrary: Library = {
@@ -24,9 +27,24 @@ const scannedLibrary: Library = {
       itemCount: 51204,
       scan: { state: "done" },
       folders: [
-        { id: 10, relPath: "", itemCount: 4 },
-        { id: 11, relPath: "2018/Skiing", itemCount: 205 },
-        { id: 12, relPath: "2019/Lisbon", itemCount: 50995 },
+        {
+          id: 10,
+          relPath: "",
+          itemCount: 4,
+          dateMs: during(2020),
+        },
+        {
+          id: 11,
+          relPath: "2018/Skiing",
+          itemCount: 205,
+          dateMs: during(2018),
+        },
+        {
+          id: 12,
+          relPath: "2019/Lisbon",
+          itemCount: 50995,
+          dateMs: during(2019),
+        },
       ],
     },
   ],
@@ -53,10 +71,11 @@ test("lists each folder that has photos or videos, with its count", async () => 
   const rows = within(folders)
     .getAllByRole("listitem")
     .map((row) => row.textContent);
-  expect(rows).toEqual(["Pictures4", "2018 / Skiing205", "2019 / Lisbon50,995"]);
+  // Newest first: see FolderList.test.tsx for the two ways of listing.
+  expect(rows).toEqual(["Pictures4", "Lisbon50,995", "Skiing205"]);
   expect(
-    within(folders).getByTitle("C:\\Users\\me\\Pictures"),
-  ).toHaveTextContent("Pictures");
+    within(folders).getByTitle("C:\\Users\\me\\Pictures\\2019\\Lisbon"),
+  ).toHaveTextContent("Lisbon");
   expect(
     within(folders).getByRole("button", { name: /^All photos/ }),
   ).toHaveTextContent("All photos51,204");
@@ -80,7 +99,14 @@ test("“Add folder” asks the core to add one, and the list follows the scan",
         ...scannedLibrary.libraryFolders[0],
         itemCount: 2000,
         scan: { state: "scanning", filesFound: 2000 },
-        folders: [{ id: 12, relPath: "2019/Lisbon", itemCount: 2000 }],
+        folders: [
+          {
+            id: 12,
+            relPath: "2019/Lisbon",
+            itemCount: 2000,
+            dateMs: during(2019),
+          },
+        ],
       },
     ],
   };

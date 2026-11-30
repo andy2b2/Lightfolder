@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getViewItems, type Library, type Sort, type View } from "./core";
+import { getViewItems, type Sort, type View } from "./core";
 
 /** The ordered item numbers of one view, and which view and sort they are for. */
 export interface LoadedView {
@@ -31,8 +31,9 @@ function sameItems(a: Uint32Array, b: Uint32Array): boolean {
 
 /**
  * Keeps the list of items for a view up to date: asks the core when the
- * view or sort changes, and again whenever the library changes or `refresh`
- * does.
+ * view or sort changes, and again whenever `libraryChanges` or `refresh`
+ * does. `libraryChanges` is `null` until the library has been loaded, and
+ * nothing is asked until then.
  *
  * The previous list stays in place until the new one arrives, and is kept
  * as the very same object when nothing in it changed, so the grid does not
@@ -41,7 +42,7 @@ function sameItems(a: Uint32Array, b: Uint32Array): boolean {
 export function useView(
   view: View,
   sort: Sort,
-  library: Library | null,
+  libraryChanges: number | null,
   refresh = 0,
 ): ViewState {
   const [state, setState] = useState<ViewState>({ loaded: null, error: null });
@@ -49,7 +50,7 @@ export function useView(
   const folderId = view.kind === "folder" ? view.folderId : null;
 
   useEffect(() => {
-    if (library === null) return;
+    if (libraryChanges === null) return;
     let stale = false;
     getViewItems(view, sort)
       .then((ids) => {
@@ -68,7 +69,7 @@ export function useView(
     };
     // `key` stands in for `view` and `sort`, which are new objects each time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, library, refresh]);
+  }, [key, libraryChanges, refresh]);
 
   return state;
 }

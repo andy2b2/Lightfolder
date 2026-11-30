@@ -48,6 +48,16 @@ pub struct ItemDetails {
     pub kind: MediaKind,
 }
 
+/// The piece of a question to the index that gives the date an item is
+/// sorted by, as wall-clock milliseconds.
+///
+/// An item whose file has not been read yet has no date of its own. Until
+/// it has, it goes by its modified time as this computer's clock shows it.
+pub(crate) fn item_date_sql() -> String {
+    let offset_ms = i64::from(Local::now().offset().local_minus_utc()) * 1000;
+    format!("COALESCE(date_ms, modified_ns / 1000000 + {offset_ms})")
+}
+
 impl Library {
     /// The item numbers of everything in `view`, in the order `sort` asks
     /// for. Four bytes per item, so 50,000 items is 200 KB.
@@ -55,12 +65,7 @@ impl Library {
         match sort.by {
             SortBy::Name => sorted_by_name(self.view_rows::<i64>(view, "0")?, sort.descending),
             SortBy::Date => {
-                // An item whose file has not been read yet has no date of
-                // its own. Until it has, it is placed by its modified time
-                // as this computer's clock shows it.
-                let offset_ms = i64::from(Local::now().offset().local_minus_utc()) * 1000;
-                let date = format!("COALESCE(date_ms, modified_ns / 1000000 + {offset_ms})");
-                sorted_by_number(self.view_rows(view, &date)?, sort.descending)
+                sorted_by_number(self.view_rows(view, &item_date_sql())?, sort.descending)
             }
             SortBy::Size => sorted_by_number(self.view_rows(view, "size")?, sort.descending),
         }
