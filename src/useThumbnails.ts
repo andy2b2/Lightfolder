@@ -89,8 +89,15 @@ class ThumbnailFetcher {
       this.announce();
       this.recheckCloudTilesLater();
     });
+    // Coming back to the window is when a file may have gone online only,
+    // or come back, in the meantime: "free up space" is chosen in Explorer
+    // or Finder. Asking again has the core look at the marks of the files
+    // on screen.
+    const cameBack = () => this.ask(true);
+    window.addEventListener("focus", cameBack);
     return () => {
       stop();
+      window.removeEventListener("focus", cameBack);
       if (this.recheck !== null) clearTimeout(this.recheck);
       this.recheck = null;
     };

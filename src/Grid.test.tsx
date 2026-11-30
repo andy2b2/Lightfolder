@@ -598,6 +598,27 @@ test("an online-only file shows a cloud, says why, and is asked about again late
   }
 });
 
+test("coming back to the window asks about the tiles on screen again, which is when a file may have gone online only", async () => {
+  const core = await openSkiing();
+  const before = await screen.findByRole("option", { name: "IMG_0005.jpg" });
+  await waitFor(() => expect(imageOf(before)).not.toBeNull());
+  const asked = thumbnailRequests(core).length;
+
+  // Space was freed up in Explorer meanwhile.
+  core.thumbStateOf = (item) => (item.id === 5 ? "readyCloud" : "ready");
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await waitFor(() =>
+    expect(thumbnailRequests(core).length).toBeGreaterThan(asked),
+  );
+  const online = await screen.findByRole("option", {
+    name: "IMG_0005.jpg, online only",
+  });
+  expect(online.querySelector(".tile-online")).not.toBeNull();
+});
+
 test("a photo that went online only keeps its thumbnail and gains a small cloud, which goes when the file is back", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

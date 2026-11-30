@@ -409,6 +409,21 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '8-right-click-on-the-folder-list.png')
       Press '{ESC}'
       Write-Note 'Browser keys (reload, print, find, view source, zoom, back) and right-clicks away from the tiles were tried; the pictures show what happened'
+
+      # A photo whose thumbnail is on screen goes online only, as when
+      # OneDrive frees up space. Its tile must keep the thumbnail and gain
+      # a small cloud; the picture shows whether it did. Paging down and
+      # back has the grid ask about its tiles again.
+      $original.Attributes = $original.Attributes -bor [System.IO.FileAttributes]::Offline
+      Click-At $px $py
+      Press '{PGDN}' 1500
+      Press '{PGUP}' 4000
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '9-a-photo-went-online-only.png')
+      # And it comes back: the cloud must go without anything being touched.
+      $original.Attributes = $original.Attributes -band (-bnot [int][System.IO.FileAttributes]::Offline)
+      Start-Sleep -Seconds 9
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '10-the-photo-is-back-on-this-computer.png')
+      Write-Note "Marked $($original.Name), whose thumbnail was on screen, as online only, and took the mark off again; the pictures show its tile with and without the small cloud"
     }
 
     # The app must leave the online-only mark alone: it never opened them.
