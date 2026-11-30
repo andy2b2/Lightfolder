@@ -1,7 +1,9 @@
 # Runs on GitHub's computers every time code changes. It checks the code,
 # measures scan speed, then builds the Windows and Mac installers and proves
 # each one installs and opens.
-# The installers can be downloaded from the bottom of the run's Summary page.
+# The installers can be downloaded from the bottom of the run's Summary page
+# (sign-in needed). When a build of `main` passes, publish.yml copies them to
+# the public download page.
 name: Build
 
 on:
