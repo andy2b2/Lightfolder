@@ -218,19 +218,27 @@ impl AnimationInfo {
 /// `playing` names the tiles that are playing or about to, this one among
 /// them. Films are made one at a time; an item that is no longer named by
 /// the time its turn comes has scrolled away and gets nothing.
-#[tauri::command(async)]
-pub fn get_animation(
+///
+/// Waiting for a turn, and making the film, can take a moment. It is done
+/// on a thread set aside for waiting, not on one of the few threads that
+/// answer the window's other questions: a screenful of moving pictures
+/// asking at once would otherwise hold all of those, and the tiles' names
+/// and thumbnails would wait until every film was made.
+#[tauri::command]
+pub async fn get_animation(
     state: State<'_, AppState>,
     id: u32,
     playing: Vec<u32>,
 ) -> Result<Option<AnimationInfo>, String> {
-    state
-        .thumbnailer
-        .as_ref()
-        .map_err(Clone::clone)?
-        .film_for_tile(id, &playing)
-        .map(|film| film.as_deref().map(AnimationInfo::of))
-        .map_err(|error| error.to_string())
+    let thumbnailer = Arc::clone(state.thumbnailer.as_ref().map_err(Clone::clone)?);
+    tauri::async_runtime::spawn_blocking(move || {
+        thumbnailer
+            .film_for_tile(id, &playing)
+            .map(|film| film.as_deref().map(AnimationInfo::of))
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Everything the properties panel shows about one item, or nothing if the
