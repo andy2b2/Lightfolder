@@ -81,6 +81,8 @@ export interface ItemDetails {
  * - `pending`: it is being made; "thumbnails-changed" will say when.
  * - `failed`: the file could not be read as a picture, or no frame could
  *   be had from the video.
+ * - `readyCloud`: as `ready`, and the file's contents have since become
+ *   online only. The tile keeps its thumbnail and gains a small cloud.
  * - `cloud`: the file's contents are online only (OneDrive, iCloud).
  *   Lightfolder never downloads it; the thumbnail is made once the file is
  *   on this computer.
@@ -88,12 +90,15 @@ export interface ItemDetails {
  *   photos and camera RAW files).
  */
 export type ThumbState =
-  "ready" | "pending" | "failed" | "cloud" | "unsupported";
+  "ready" | "readyCloud" | "pending" | "failed" | "cloud" | "unsupported";
 
 export interface ThumbInfo {
   id: number;
   state: ThumbState;
-  /** Different for each thumbnail an item has had. 0 unless `ready`. */
+  /**
+   * Different for each thumbnail an item has had. 0 unless `ready` or
+   * `readyCloud`.
+   */
   version: number;
   /**
    * Goes up with everything the core says about thumbnails. An answer to

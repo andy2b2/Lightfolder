@@ -157,7 +157,8 @@ class ThumbnailFetcher {
     const { view, visible } = this.wanted;
     let anyCloud = false;
     for (let index = visible.first; index < visible.end; index++) {
-      if (this.known.get(view[index])?.state === "cloud") {
+      const state = this.known.get(view[index])?.state;
+      if (state === "cloud" || state === "readyCloud") {
         anyCloud = true;
         break;
       }

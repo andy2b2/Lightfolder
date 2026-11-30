@@ -597,6 +597,53 @@ test("an online-only file shows a cloud, says why, and is asked about again late
   }
 });
 
+test("a photo that went online only keeps its thumbnail and gains a small cloud, which goes when the file is back", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = await openSkiing();
+    const before = await screen.findByRole("option", { name: "IMG_0005.jpg" });
+    await waitFor(() => expect(imageOf(before)).not.toBeNull());
+    expect(before.querySelector(".tile-online")).toBeNull();
+
+    // OneDrive or iCloud frees up space; the core notices from the file's
+    // marks and says so.
+    core.thumbStateOf = (item) => (item.id === 5 ? "readyCloud" : "ready");
+    await emit("thumbnails-changed", [
+      { id: 5, state: "readyCloud", version: 1, seq: core.newsSeq() },
+    ]);
+
+    const online = await screen.findByRole("option", {
+      name: "IMG_0005.jpg, online only",
+    });
+    // The same thumbnail is still showing, with the cloud in a corner.
+    expect(imageOf(online)).toHaveAttribute("src", "thumb://localhost/5?v=1");
+    expect(online.querySelector(".tile-online")).not.toBeNull();
+    expect(online.querySelector(".tile-picture")).toHaveAttribute(
+      "title",
+      expect.stringContaining("online only now"),
+    );
+    // No other tile has one.
+    expect(document.querySelectorAll(".tile-online")).toHaveLength(1);
+
+    // The file comes back to this computer. Nothing was scrolled or
+    // clicked: the core is asked again by itself.
+    core.thumbStateOf = () => "ready";
+    const asked = thumbnailRequests(core).length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await waitFor(() =>
+      expect(thumbnailRequests(core).length).toBeGreaterThan(asked),
+    );
+    await waitFor(() =>
+      expect(document.querySelectorAll(".tile-online")).toHaveLength(0),
+    );
+    expect(
+      imageOf(screen.getByRole("option", { name: "IMG_0005.jpg" })),
+    ).toHaveAttribute("src", "thumb://localhost/5?v=1");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a file that cannot be read as a picture is marked, and so is a thumbnail that fails to load", async () => {
   await openSkiing((core) => {
     core.thumbStateOf = (item) => (item.id === 2 ? "failed" : "ready");

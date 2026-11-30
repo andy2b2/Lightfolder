@@ -545,6 +545,28 @@ button[aria-pressed="true"] {
   border-width: 4px 0 4px 6px;
 }
 
+/* The small cloud in the corner of a tile whose file went online only
+   after its thumbnail was made. It sits in the corner opposite a video's
+   badge. */
+.tile-online {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 16px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 0.68);
+}
+
+.tile-online svg {
+  width: 15px;
+  height: 15px;
+  fill: #fff;
+}
+
 .tile-name {
   width: var(--tile-size);
   height: 22px;

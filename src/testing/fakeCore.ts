@@ -238,7 +238,8 @@ export function fakeCore(library: Library): FakeCore {
             const item = all[id - 1];
             if (!item) return [];
             const state = core.thumbStateOf(item);
-            return [{ id, state, version: state === "ready" ? 1 : 0, seq }];
+            const made = state === "ready" || state === "readyCloud";
+            return [{ id, state, version: made ? 1 : 0, seq }];
           });
           return core.delayThumbnailAnswer
             ? core.delayThumbnailAnswer.then(() => answer)

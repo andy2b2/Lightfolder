@@ -458,6 +458,68 @@ fn a_cloud_only_file_is_never_opened_and_gets_its_thumbnail_once_downloaded() {
 }
 
 #[test]
+fn a_photo_that_goes_online_only_keeps_its_thumbnail_and_is_marked_without_being_opened() {
+    let fixture = Fixture::new(&[
+        ("stays.jpg", picture(400, 300, [200, 30, 30])),
+        ("leaves.jpg", picture(400, 300, [30, 200, 30])),
+    ]);
+    let (stays, leaves) = (fixture.id("stays.jpg"), fixture.id("leaves.jpg"));
+    let thumbnailer = fixture.thumbnailer(2, false);
+    thumbnailer.request(&[stays, leaves], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    let jpeg = thumbnailer.picture(leaves).unwrap().expect("a thumbnail");
+    let mut opened = fixture.disk.opened();
+    opened.sort();
+    assert_eq!(opened, ["leaves.jpg", "stays.jpg"]);
+    fixture.told();
+
+    // OneDrive or iCloud frees up space: the photo's contents leave this
+    // computer. The thumbnail made earlier is still shown, at once.
+    fixture.disk.mark_cloud_only("leaves.jpg");
+    let answer = thumbnailer.request(&[stays, leaves], &[], None).unwrap();
+    assert_eq!(
+        states(&answer),
+        in_order([(stays, ThumbState::Ready), (leaves, ThumbState::Ready)])
+    );
+    // A moment later the window hears that it is online only now. That
+    // was learned from the file's marks: nothing was opened again.
+    thumbnailer.wait_until_idle();
+    let told = fixture.told();
+    assert_eq!(states(&told), [(leaves, ThumbState::ReadyCloud)]);
+    // The same thumbnail as before, so the window does not load it again.
+    let before = answer.iter().find(|tile| tile.id == leaves).unwrap();
+    assert_eq!(told[0].version, before.version);
+    assert_eq!(thumbnailer.picture(leaves).unwrap(), Some(jpeg.clone()));
+    assert_eq!(fixture.disk.opened().len(), 2);
+
+    // The next answer says so straight away, and there is no more news.
+    let answer = thumbnailer.request(&[stays, leaves], &[], None).unwrap();
+    assert_eq!(
+        states(&answer),
+        in_order([(stays, ThumbState::Ready), (leaves, ThumbState::ReadyCloud)])
+    );
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.told(), []);
+
+    // Tiles that are only near the screen are not looked at.
+    fixture.disk.mark_cloud_only("stays.jpg");
+    thumbnailer.request(&[], &[stays], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.told(), []);
+
+    // The user (not Lightfolder) brings the photo back: the mark goes, and
+    // the thumbnail is not made again.
+    fixture.disk.download("leaves.jpg");
+    fixture.disk.download("stays.jpg");
+    thumbnailer.request(&[stays, leaves], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(leaves, ThumbState::Ready)]);
+    assert_eq!(thumbnailer.picture(leaves).unwrap(), Some(jpeg));
+    assert_eq!(fixture.disk.opened().len(), 2);
+    thumbnailer.shutdown();
+}
+
+#[test]
 fn a_cloud_only_file_seen_first_on_screen_is_announced_as_cloud() {
     let fixture = Fixture::new(&[
         ("online.jpg", picture(400, 300, [30, 200, 30])),

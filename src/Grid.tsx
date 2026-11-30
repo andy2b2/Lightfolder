@@ -367,6 +367,8 @@ export default function Grid({
 
 const CLOUD_NOTE =
   "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer.";
+const WENT_ONLINE_NOTE =
+  "This file is online only now (OneDrive or iCloud). Its thumbnail was made while the file was on this computer. Lightfolder does not download it.";
 const UNREADABLE_NOTE = "Lightfolder could not read this file as a picture.";
 const UNREADABLE_VIDEO_NOTE =
   "Lightfolder could not get a picture from this video. It may still play: double-click it to open it in your video player.";
@@ -405,6 +407,8 @@ interface TileProps {
  * thumbnail arrives, and for files that have none, it is a neutral square
  * of the same size, so nothing ever moves. A video carries a badge in the
  * corner: a play triangle and, once it is known, how long the video lasts.
+ * A file that went online only after its thumbnail was made keeps the
+ * thumbnail and carries a small cloud in another corner.
  */
 const Tile = memo(function Tile({
   index,
@@ -420,7 +424,11 @@ const Tile = memo(function Tile({
   selected,
   cursor,
 }: TileProps) {
-  const src = thumbState === "ready" ? thumbnailUrl(id, thumbVersion) : null;
+  const wentOnline = thumbState === "readyCloud";
+  const src =
+    thumbState === "ready" || wentOnline
+      ? thumbnailUrl(id, thumbVersion)
+      : null;
   // Which address has finished loading, and which failed to.
   const [shown, setShown] = useState<string | null>(null);
   const [broken, setBroken] = useState<string | null>(null);
@@ -436,7 +444,7 @@ const Tile = memo(function Tile({
 
   let label = name ?? "Loading";
   if (video) label += length === null ? ", video" : `, video, ${length}`;
-  if (cloud) label += ", online only";
+  if (cloud || wentOnline) label += ", online only";
   if (unreadable) label += ", could not be read";
   const unreadableNote = video ? UNREADABLE_VIDEO_NOTE : UNREADABLE_NOTE;
 
@@ -455,7 +463,15 @@ const Tile = memo(function Tile({
     >
       <div
         className={pictureClass}
-        title={cloud ? CLOUD_NOTE : unreadable ? unreadableNote : undefined}
+        title={
+          cloud
+            ? CLOUD_NOTE
+            : unreadable
+              ? unreadableNote
+              : wentOnline
+                ? WENT_ONLINE_NOTE
+                : undefined
+        }
       >
         {src !== null && !unreadable && (
           <img
@@ -483,6 +499,13 @@ const Tile = memo(function Tile({
               <path d="M4 5.5h16v13H4zM4.5 18 19.5 6" />
             )}
           </svg>
+        )}
+        {wentOnline && !unreadable && (
+          <span className="tile-online" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M7 18.5h10a4 4 0 0 0 .6-7.96 5.5 5.5 0 0 0-10.6-1.3A4.75 4.75 0 0 0 7 18.5Z" />
+            </svg>
+          </span>
         )}
         {video && (
           <span className="tile-video" aria-hidden="true">

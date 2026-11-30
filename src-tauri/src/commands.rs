@@ -465,6 +465,7 @@ mod tests {
             ])
         );
         for (state, name) in [
+            (ThumbState::ReadyCloud, "readyCloud"),
             (ThumbState::Pending, "pending"),
             (ThumbState::Failed, "failed"),
             (ThumbState::Unsupported, "unsupported"),

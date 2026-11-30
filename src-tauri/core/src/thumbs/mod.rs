@@ -57,6 +57,11 @@ const VIDEOS_AT_ONCE: usize = 2;
 pub enum ThumbState {
     /// The thumbnail is in the cache.
     Ready,
+    /// The thumbnail is in the cache, and the file's contents have since
+    /// become online only. The tile keeps its thumbnail and gains a small
+    /// cloud, so the two can be told apart. Found out from the file's
+    /// marks alone; the file is never opened.
+    ReadyCloud,
     /// The thumbnail is being made.
     Pending,
     /// The file could not be read as a picture, or no frame could be had
@@ -292,6 +297,8 @@ enum Outcome {
     /// The item has left the index.
     Gone,
     Ready(u64),
+    /// The thumbnail is there, and the file is now online only.
+    ReadyCloud(u64),
     Failed,
     Cloud,
     Unsupported,
@@ -477,7 +484,20 @@ impl Thumbnailer {
                 (thumb_state, 0, !looked_at_lately)
             } else if let Some(made) = up_to_date {
                 if made.ok {
-                    (ThumbState::Ready, made.made_at_ms as u64, false)
+                    // The thumbnail is shown at once. For a tile on screen,
+                    // the file's marks are looked at now and then, to say
+                    // whether its contents have gone online only.
+                    let thumb_state = if state.cloud.contains(&id) {
+                        ThumbState::ReadyCloud
+                    } else {
+                        ThumbState::Ready
+                    };
+                    let on_screen = position < visible.len();
+                    (
+                        thumb_state,
+                        made.made_at_ms as u64,
+                        on_screen && !looked_at_lately,
+                    )
                 } else {
                     (ThumbState::Failed, 0, false)
                 }
@@ -746,13 +766,18 @@ impl Thumbnailer {
         let told = match outcome {
             Outcome::Gone => None,
             Outcome::Ready(version) => Some((ThumbState::Ready, version)),
+            Outcome::ReadyCloud(version) => Some((ThumbState::ReadyCloud, version)),
             Outcome::Failed | Outcome::Unreadable => Some((ThumbState::Failed, 0)),
             Outcome::Cloud => Some((ThumbState::Cloud, 0)),
             Outcome::Unsupported => Some((ThumbState::Unsupported, 0)),
         };
         match outcome {
-            Outcome::Cloud => {
+            Outcome::Cloud | Outcome::ReadyCloud(_) => {
                 state.cloud.insert(id);
+                state.checked.insert(id, now);
+            }
+            Outcome::Ready(_) => {
+                state.cloud.remove(&id);
                 state.checked.insert(id, now);
             }
             Outcome::Unsupported => {
@@ -763,7 +788,7 @@ impl Thumbnailer {
                 state.cloud.remove(&id);
                 state.unreadable.insert(id);
             }
-            Outcome::Gone | Outcome::Ready(_) | Outcome::Failed => {
+            Outcome::Gone | Outcome::Failed => {
                 state.cloud.remove(&id);
             }
         }
@@ -826,10 +851,13 @@ impl Thumbnailer {
             && made.size == item.size
             && made.modified_ns == item.modified_ns
         {
-            return if made.ok {
-                Outcome::Ready(made.made_at_ms as u64)
-            } else {
+            return if !made.ok {
                 Outcome::Failed
+            } else if let Ok(true) = self.options.disk.is_cloud_only(&item.path) {
+                // Only the file's marks are read for this, never the file.
+                Outcome::ReadyCloud(made.made_at_ms as u64)
+            } else {
+                Outcome::Ready(made.made_at_ms as u64)
             };
         }
 
