@@ -197,6 +197,7 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -Namespace Lightfolder -Name Desktop -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT area);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
@@ -274,6 +275,27 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         }
         return [IntPtr]::Zero
       }
+      # The save dialog, once it is open and is the window that keys go
+      # to. On a slow build machine that is a moment after it appears, and
+      # letters typed before then are lost.
+      function Wait-ForSaveDialog {
+        $dialog = [IntPtr]::Zero
+        foreach ($wait in 1..20) {
+          $dialog = Find-SaveDialog
+          if ($dialog -ne [IntPtr]::Zero) { break }
+          Start-Sleep -Milliseconds 500
+        }
+        if ($dialog -eq [IntPtr]::Zero) { return $dialog }
+        foreach ($wait in 1..20) {
+          if ([Lightfolder.Desktop]::GetForegroundWindow() -eq $dialog) { break }
+          Start-Sleep -Milliseconds 500
+        }
+        if ([Lightfolder.Desktop]::GetForegroundWindow() -ne $dialog) {
+          [void][Lightfolder.Desktop]::SetForegroundWindow($dialog)
+        }
+        Start-Sleep -Milliseconds 1500
+        return $dialog
+      }
       # Types a path into the save dialog's name box.
       function Type-Path($path) { Press (($path -replace '([+^%~(){}\[\]])', '{$1}') + '{ENTER}') 1500 }
 
@@ -320,12 +342,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         Click-At $px $py
         Click-At $px $py -Right
         Press '{DOWN}{ENTER}'
-        $dialog = [IntPtr]::Zero
-        foreach ($wait in 1..20) {
-          $dialog = Find-SaveDialog
-          if ($dialog -ne [IntPtr]::Zero) { break }
-          Start-Sleep -Milliseconds 500
-        }
+        $dialog = Wait-ForSaveDialog
         if ($dialog -eq [IntPtr]::Zero) {
           # An online-only photo: the window says so and no dialog opens.
           Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS "save-not-offered-at-point-$step.png")
@@ -333,7 +350,6 @@ public struct RECT { public int Left, Top, Right, Bottom; }
           $original = $null
           continue
         }
-        Start-Sleep -Seconds 1
         Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '3-save-dialog.png')
         Type-Path (Join-Path $saveInto 'copy-from-lightfolder')
         $expected = Join-Path $saveInto ('copy-from-lightfolder' + $original.Extension)
@@ -374,12 +390,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       Click-At $px $py
       Click-At $px $py -Right
       Press '{DOWN}{ENTER}'
-      foreach ($wait in 1..20) {
-        if ((Find-SaveDialog) -ne [IntPtr]::Zero) { break }
-        Start-Sleep -Milliseconds 500
-      }
-      if ((Find-SaveDialog) -eq [IntPtr]::Zero) { throw 'The save dialog did not open a second time.' }
-      Start-Sleep -Seconds 1
+      if ((Wait-ForSaveDialog) -eq [IntPtr]::Zero) { throw 'The save dialog did not open a second time.' }
       Type-Path (Join-Path $saveInto 'taken')
       Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '5-windows-asks-whether-to-replace.png')
       Press 'y' 3000
