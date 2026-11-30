@@ -640,16 +640,19 @@ mod tests {
         );
     }
 
-    // The window may load pictures from the thumbnail address and nowhere
-    // else outside the app itself.
+    // The window may load pictures from the thumbnail address and the
+    // address moving pictures play from, and nowhere else outside the app
+    // itself.
     #[test]
-    fn the_window_may_load_thumbnails() {
+    fn the_window_may_load_thumbnails_and_moving_pictures() {
         let csp = tauri_config()["app"]["security"]["csp"]
             .as_str()
             .unwrap()
             .to_owned();
         assert!(
-            csp.contains("img-src 'self' thumb: http://thumb.localhost;"),
+            csp.contains(
+                "img-src 'self' thumb: http://thumb.localhost anim: http://anim.localhost;"
+            ),
             "{csp}"
         );
     }
