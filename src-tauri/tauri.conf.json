@@ -12,8 +12,8 @@
     "windows": [
       {
         "title": "Lightfolder",
-        "width": 1200,
-        "height": 800,
+        "width": 960,
+        "height": 600,
         "minWidth": 800,
         "minHeight": 500,
         "center": true
