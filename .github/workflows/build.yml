@@ -120,9 +120,11 @@ jobs:
       # second or more in the background. Everything is measured at 200,000
       # files as well as 50,000. The results appear on the run's Summary page.
       #
-      # The thumbnail speed limit here is lower than the plan's 100 a second
+      # The thumbnail limits here are looser than the plan's targets
       # because GitHub's build machines have 3 or 4 slow processors, fewer
-      # than a laptop. The number measured is printed either way.
+      # than a laptop. They are set at about half of what those machines
+      # manage, to catch a change that makes thumbnails much slower. Each
+      # result says in words whether the plan's own target was met.
       - name: Measure the core's speed
         shell: bash
         run: |
@@ -135,8 +137,8 @@ jobs:
             npm run --silent generate-library -- "$RUNNER_TEMP/library-200k" --files 200000
             npm run --silent scan-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 40
             npm run --silent view-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 0.8
-            npm run --silent thumbnail-benchmark -- camera --megapixels 12 --min-per-second 60
-            npm run --silent thumbnail-benchmark -- camera --megapixels 24 --photos 300 --min-per-second 30
+            npm run --silent thumbnail-benchmark -- camera --megapixels 12 --min-per-second 30 --max-screenful-seconds 2
+            npm run --silent thumbnail-benchmark -- camera --megapixels 24 --photos 300 --min-per-second 15 --max-screenful-seconds 3
             npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k"
             npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k"
             echo '```'

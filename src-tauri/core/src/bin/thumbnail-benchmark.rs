@@ -1,7 +1,8 @@
 //! Measures how fast thumbnails are made, using the same code the app uses.
 //!
 //!     thumbnail-benchmark camera [--photos 600] [--megapixels 12]
-//!                                [--min-per-second 100] [--workers N]
+//!                                [--min-per-second 100]
+//!                                [--max-screenful-seconds 1] [--workers N]
 //!     thumbnail-benchmark library <folder> [--expect-photos 39000]
 //!                                [--max-plan-seconds 2] [--workers N]
 //!
@@ -10,6 +11,9 @@
 //! ones. It measures the plan's targets (v1 plan, section 17): a screenful
 //! of thumbnails not yet made in under 1 second, a screenful already made
 //! in under 0.1 second, and at least 100 a second in the background.
+//! The two limits can be loosened for a machine known to be slow, such as
+//! the ones that build the installers; the result then still says whether
+//! the plan's own target was met.
 //!
 //! `library` runs over a library made by `generate-library`, whose pictures
 //! are tiny. That measures everything except reading the photos: drawing up
@@ -29,6 +33,7 @@ use std::time::{Duration, Instant};
 use image::codecs::jpeg::JpegEncoder;
 use image::{Rgb, RgbImage};
 use lightfolder_core::library::Library;
+use lightfolder_core::thumbs::picture::{LargePictures, make_thumbnail};
 use lightfolder_core::thumbs::{ThumbState, Thumbnailer, ThumbnailerOptions};
 use lightfolder_core::views::{Sort, SortBy, View};
 
@@ -36,6 +41,13 @@ use lightfolder_core::views::{Sort, SortBy, View};
 const SCREENFUL: usize = 60;
 const SCREENFUL_NEW_SECONDS: f64 = 1.0;
 const SCREENFUL_CACHED_SECONDS: f64 = 0.1;
+const PER_SECOND: f64 = 100.0;
+/// Different photos behind the many names in the camera folder.
+const ORIGINALS: usize = 6;
+/// The first word this program passes to a copy of itself to have the
+/// camera photos made there. Drawing a photo takes far more memory than
+/// making its thumbnail, and would hide what the thumbnails need.
+const MAKE_ORIGINALS: &str = "make-originals";
 
 struct Arguments {
     mode: Mode,
@@ -47,6 +59,7 @@ enum Mode {
         photos: usize,
         megapixels: f64,
         min_per_second: f64,
+        max_screenful_seconds: f64,
     },
     Library {
         folder: PathBuf,
@@ -56,12 +69,22 @@ enum Mode {
 }
 
 fn main() -> ExitCode {
-    let arguments = match parse(std::env::args().skip(1).collect()) {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().map(String::as_str) == Some(MAKE_ORIGINALS) {
+        return match make_originals(&words[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("error: {problem}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let arguments = match parse(words) {
         Ok(arguments) => arguments,
         Err(problem) => {
             eprintln!("error: {problem}");
             eprintln!(
-                "usage: thumbnail-benchmark camera [--photos 600] [--megapixels 12] [--min-per-second 100] [--workers N]"
+                "usage: thumbnail-benchmark camera [--photos 600] [--megapixels 12] [--min-per-second 100] [--max-screenful-seconds 1] [--workers N]"
             );
             eprintln!(
                 "       thumbnail-benchmark library <folder> [--expect-photos N] [--max-plan-seconds 2] [--workers N]"
@@ -82,11 +105,15 @@ fn main() -> ExitCode {
                 photos,
                 megapixels,
                 min_per_second,
+                max_screenful_seconds,
             } => camera(
                 &scratch,
                 *photos,
                 *megapixels,
-                *min_per_second,
+                Limits {
+                    min_per_second: *min_per_second,
+                    max_screenful_seconds: *max_screenful_seconds,
+                },
                 arguments.workers,
             ),
             Mode::Library {
@@ -118,7 +145,8 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
     let mode = arguments.next().ok_or("say `camera` or `library`")?;
     let mut photos = 600usize;
     let mut megapixels = 12.0f64;
-    let mut min_per_second = 100.0f64;
+    let mut min_per_second = PER_SECOND;
+    let mut max_screenful_seconds = SCREENFUL_NEW_SECONDS;
     let mut folder: Option<PathBuf> = None;
     let mut expect_photos: Option<u64> = None;
     let mut max_plan_seconds = 2.0f64;
@@ -135,6 +163,9 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
             "--photos" => photos = number("--photos")? as usize,
             "--megapixels" => megapixels = number("--megapixels")?,
             "--min-per-second" => min_per_second = number("--min-per-second")?,
+            "--max-screenful-seconds" => {
+                max_screenful_seconds = number("--max-screenful-seconds")?;
+            }
             "--expect-photos" => expect_photos = Some(number("--expect-photos")? as u64),
             "--max-plan-seconds" => max_plan_seconds = number("--max-plan-seconds")?,
             "--workers" => workers = Some(number("--workers")? as usize),
@@ -150,6 +181,7 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
             photos: photos.max(SCREENFUL * 2),
             megapixels,
             min_per_second,
+            max_screenful_seconds,
         },
         ("library", Some(folder)) => Mode::Library {
             folder,
@@ -225,11 +257,47 @@ fn check(passed: &mut bool, ok: bool, text: String) {
     *passed &= ok;
 }
 
+/// What a camera run fails on. The plan's targets unless loosened.
+struct Limits {
+    min_per_second: f64,
+    max_screenful_seconds: f64,
+}
+
+/// Says how a result stands against the plan's target when this run was
+/// held to a looser limit, so that a pass is not read as more than it is.
+fn against_the_plan(limit: f64, target: f64, met: bool, what: &str) -> String {
+    if limit == target {
+        format!("against a target of {what}")
+    } else if met {
+        format!("against this run's limit of {limit}; the plan's target of {what} was met")
+    } else {
+        format!(
+            "against this run's limit of {limit}; the plan's target of {what} was NOT met on this machine"
+        )
+    }
+}
+
+/// Makes the camera photos. Run in a copy of this program; see
+/// `MAKE_ORIGINALS`.
+fn make_originals(words: &[String]) -> Result<(), String> {
+    let [folder, width, height] = words else {
+        return Err("make-originals needs a folder, a width and a height".into());
+    };
+    let width: u32 = width.parse().map_err(|_| "the width is not a number")?;
+    let height: u32 = height.parse().map_err(|_| "the height is not a number")?;
+    for number in 0..ORIGINALS {
+        let jpeg = camera_photo(width, height, number as u32);
+        fs::write(Path::new(folder).join(format!("{number}.jpg")), jpeg)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 fn camera(
     scratch: &Path,
     photos: usize,
     megapixels: f64,
-    min_per_second: f64,
+    limits: Limits,
     workers: Option<usize>,
 ) -> Result<bool, String> {
     let options_used = options(workers);
@@ -242,24 +310,35 @@ fn camera(
     let height = (megapixels * 1_000_000.0 * 3.0 / 4.0).sqrt().round() as u32;
     let width = height * 4 / 3;
     let started = Instant::now();
-    let mut original_bytes = 0u64;
-    const ORIGINALS: usize = 6;
     const PER_FOLDER: usize = 200;
     let originals_folder = scratch.join("originals");
     fs::create_dir_all(&originals_folder).map_err(|error| error.to_string())?;
-    for number in 0..ORIGINALS {
-        let jpeg = camera_photo(width, height, number as u32);
-        original_bytes += jpeg.len() as u64;
-        fs::write(originals_folder.join(format!("{number}.jpg")), jpeg)
-            .map_err(|error| error.to_string())?;
+    let made = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .arg(MAKE_ORIGINALS)
+        .arg(&originals_folder)
+        .arg(width.to_string())
+        .arg(height.to_string())
+        .status()
+        .map_err(|error| error.to_string())?;
+    if !made.success() {
+        return Err("the camera photos could not be made".into());
+    }
+    let originals: Vec<PathBuf> = (0..ORIGINALS)
+        .map(|number| originals_folder.join(format!("{number}.jpg")))
+        .collect();
+    let mut original_bytes = 0u64;
+    for original in &originals {
+        original_bytes += fs::metadata(original)
+            .map_err(|error| error.to_string())?
+            .len();
     }
     for number in 0..photos {
         let folder = photo_folder.join(format!("Roll {:03}", number / PER_FOLDER + 1));
         fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        let original = originals_folder.join(format!("{}.jpg", number % ORIGINALS));
+        let original = &originals[number % ORIGINALS];
         let name = folder.join(format!("IMG_{:04}.JPG", number + 1));
-        if fs::hard_link(&original, &name).is_err() {
-            fs::copy(&original, &name).map_err(|error| error.to_string())?;
+        if fs::hard_link(original, &name).is_err() {
+            fs::copy(original, &name).map_err(|error| error.to_string())?;
         }
     }
     println!(
@@ -267,6 +346,26 @@ fn camera(
         f64::from(width) * f64::from(height) / 1_000_000.0,
         original_bytes as f64 / ORIGINALS as f64 / 1_048_576.0,
         started.elapsed().as_secs_f64()
+    );
+
+    // One photo at a time with nothing else running: how fast one processor
+    // of this machine is at this, apart from how many it has.
+    let large = LargePictures::default();
+    let mut alone: Vec<f64> = Vec::new();
+    for _ in 0..3 {
+        for original in &originals {
+            let file = fs::File::open(original).map_err(|error| error.to_string())?;
+            let started = Instant::now();
+            make_thumbnail(file, &large).map_err(|error| format!("{error:?}"))?;
+            alone.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    alone.sort_by(f64::total_cmp);
+    println!(
+        "  One photo alone on one processor: {:.1} ms typically, {:.1} ms at slowest of {}",
+        alone[alone.len() / 2],
+        alone[alone.len() - 1],
+        alone.len()
     );
     println!(
         "Making thumbnails on {worker_count} threads in the background, and one more for tiles on screen"
@@ -293,9 +392,15 @@ fn camera(
     let new_seconds = started.elapsed().as_secs_f64();
     check(
         &mut passed,
-        new_seconds <= SCREENFUL_NEW_SECONDS,
+        new_seconds <= limits.max_screenful_seconds,
         format!(
-            "a screenful of {SCREENFUL} thumbnails not yet made took {new_seconds:.2} s against a target of {SCREENFUL_NEW_SECONDS} s"
+            "a screenful of {SCREENFUL} thumbnails not yet made took {new_seconds:.2} s {}",
+            against_the_plan(
+                limits.max_screenful_seconds,
+                SCREENFUL_NEW_SECONDS,
+                new_seconds <= SCREENFUL_NEW_SECONDS,
+                &format!("{SCREENFUL_NEW_SECONDS} s")
+            )
         ),
     );
 
@@ -349,10 +454,16 @@ fn camera(
     let per_second = (photos - already) as f64 / seconds;
     check(
         &mut passed,
-        per_second >= min_per_second,
+        per_second >= limits.min_per_second,
         format!(
-            "{} thumbnails in the background in {seconds:.1} s: {per_second:.0} per second against a target of at least {min_per_second:.0}",
-            photos - already
+            "{} thumbnails in the background in {seconds:.1} s: {per_second:.0} per second {}",
+            photos - already,
+            against_the_plan(
+                limits.min_per_second,
+                PER_SECOND,
+                per_second >= PER_SECOND,
+                &format!("at least {PER_SECOND} a second")
+            )
         ),
     );
     for library_photos in [45_000.0, 180_000.0] {
