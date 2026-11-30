@@ -15,6 +15,9 @@ struct Fixture {
     /// The program that opens videos, for the tests that have videos.
     video: Option<Arc<VideoHelper>>,
     events: Arc<Mutex<Vec<ThumbEvent>>>,
+    /// What counts as a giant picture and the most memory one may take,
+    /// if not this computer's own.
+    picture_limits: Option<(u64, u64)>,
 }
 
 fn picture(width: u32, height: u32, colour: [u8; 3]) -> Vec<u8> {
@@ -43,6 +46,7 @@ impl Fixture {
             library,
             disk: Arc::new(TestDisk::default()),
             video: None,
+            picture_limits: None,
             events: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -87,6 +91,7 @@ impl Fixture {
                 disk: self.disk.clone(),
                 replan_after: Duration::ZERO,
                 recheck_after: Duration::ZERO,
+                picture_limits: self.picture_limits,
             },
         )
         .unwrap()
@@ -433,6 +438,73 @@ fn a_file_that_is_not_a_picture_is_remembered_and_not_tried_again() {
     thumbnailer.shutdown();
 }
 
+/// A picture that cannot be read a little at a time: 2,000 by 1,500
+/// pixels, 9 MB once open.
+fn bmp_of_nine_megabytes() -> Vec<u8> {
+    let mut bytes = io::Cursor::new(Vec::new());
+    RgbImage::from_pixel(2000, 1500, Rgb([30, 30, 200]))
+        .write_to(&mut bytes, ImageFormat::Bmp)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn a_picture_too_large_for_this_computer_says_so_and_is_tried_again_on_a_larger_one() {
+    let mut fixture = Fixture::new(&[("huge.bmp", bmp_of_nine_megabytes())]);
+    let huge = fixture.id("huge.bmp");
+    // A computer where one picture may take 1 MB.
+    fixture.picture_limits = Some((1 << 20, 1 << 20));
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    thumbnailer.request(&[huge], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(huge, ThumbState::TooLarge)]);
+    assert_eq!(thumbnailer.picture(huge).unwrap(), None);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // It is remembered: started again, the same computer does not open
+    // the file a second time.
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    let answer = thumbnailer.request(&[huge], &[], None).unwrap();
+    assert_eq!(states(&answer), [(huge, ThumbState::TooLarge)]);
+    assert_eq!(fixture.disk.opened(), ["huge.bmp"], "it was tried again");
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // With the same cache on a computer that has the memory, the tile
+    // asks again and gets its thumbnail.
+    fixture.picture_limits = Some((1 << 20, 64 << 20));
+    let thumbnailer = fixture.thumbnailer(1, false);
+    let answer = thumbnailer.request(&[huge], &[], None).unwrap();
+    assert_eq!(states(&answer), [(huge, ThumbState::Pending)]);
+    assert_eq!(states(&fixture.told_about(1)), [(huge, ThumbState::Ready)]);
+    let jpeg = thumbnailer.picture(huge).unwrap().expect("a thumbnail");
+    assert_eq!(size_of(&jpeg), (320, 240));
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_giant_png_gets_its_thumbnail_without_being_opened_whole() {
+    let mut png = io::Cursor::new(Vec::new());
+    RgbImage::from_pixel(2000, 1500, Rgb([30, 200, 30]))
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    let mut fixture = Fixture::new(&[("scan.png", png.into_inner())]);
+    let scan = fixture.id("scan.png");
+    // 9 MB whole, on a computer where one picture may take 1 MB.
+    fixture.picture_limits = Some((1 << 20, 1 << 20));
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    thumbnailer.request(&[scan], &[], None).unwrap();
+
+    assert_eq!(states(&fixture.told_about(1)), [(scan, ThumbState::Ready)]);
+    let jpeg = thumbnailer.picture(scan).unwrap().expect("a thumbnail");
+    assert_eq!(size_of(&jpeg), (320, 240));
+    thumbnailer.shutdown();
+}
+
 #[test]
 fn a_cloud_only_file_is_never_opened_and_gets_its_thumbnail_once_downloaded() {
     let fixture = Fixture::new(&[
@@ -722,6 +794,7 @@ fn tiles_on_screen_go_first_then_nearby_then_the_open_folder_then_newest_folders
         library,
         disk: Arc::new(TestDisk::default()),
         video: None,
+        picture_limits: None,
         events: Arc::new(Mutex::new(Vec::new())),
     };
 

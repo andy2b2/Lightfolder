@@ -81,6 +81,8 @@ export interface ItemDetails {
  * - `pending`: it is being made; "thumbnails-changed" will say when.
  * - `failed`: the file could not be read as a picture, or no frame could
  *   be had from the video.
+ * - `tooLarge`: the picture is too large to open with the memory this
+ *   computer has.
  * - `readyCloud`: as `ready`, and the file's contents have since become
  *   online only. The tile keeps its thumbnail and gains a small cloud.
  * - `cloud`: the file's contents are online only (OneDrive, iCloud).
@@ -90,7 +92,13 @@ export interface ItemDetails {
  *   photos and camera RAW files).
  */
 export type ThumbState =
-  "ready" | "readyCloud" | "pending" | "failed" | "cloud" | "unsupported";
+  | "ready"
+  | "readyCloud"
+  | "pending"
+  | "failed"
+  | "tooLarge"
+  | "cloud"
+  | "unsupported";
 
 export interface ThumbInfo {
   id: number;

@@ -11,6 +11,7 @@
 //! two at a time, so that slow ones never hold up the photos (see `video`).
 
 pub mod cache;
+mod giant;
 pub mod picture;
 mod quick_jpeg;
 pub mod video;
@@ -31,7 +32,7 @@ use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
 use crate::media::{MediaKind, is_common_photo};
 use crate::metadata::{Reader, Zone};
-use cache::{CacheLag, ThumbCache};
+use cache::{CacheLag, Made, ThumbCache};
 use picture::{LargePictures, MakeError, make_thumbnail};
 use video::{VideoError, VideoHelper};
 
@@ -67,6 +68,9 @@ pub enum ThumbState {
     /// The file could not be read as a picture, or no frame could be had
     /// from the video.
     Failed,
+    /// The picture is too large to open with the memory this computer
+    /// has.
+    TooLarge,
     /// The file's contents are online only (OneDrive, iCloud). It is never
     /// opened, because that would download it.
     Cloud,
@@ -129,6 +133,10 @@ pub struct ThumbnailerOptions {
     /// A file found to be cloud-only, or of a kind without thumbnails, is
     /// not looked at again for this long.
     pub(crate) recheck_after: Duration,
+    /// For tests: from what size a picture counts as a giant, and the
+    /// most memory one picture may take, both in bytes. Otherwise decided
+    /// from this computer's memory.
+    pub(crate) picture_limits: Option<(u64, u64)>,
 }
 
 impl ThumbnailerOptions {
@@ -164,6 +172,7 @@ impl Default for ThumbnailerOptions {
             disk: Arc::new(RealDisk),
             replan_after: Duration::from_secs(1),
             recheck_after: Duration::from_secs(3),
+            picture_limits: None,
         }
     }
 }
@@ -300,6 +309,8 @@ enum Outcome {
     /// The thumbnail is there, and the file is now online only.
     ReadyCloud(u64),
     Failed,
+    /// Too large to open with the memory this computer has.
+    TooLarge,
     Cloud,
     Unsupported,
     /// The file could not be read. Nothing is recorded, so it is tried
@@ -339,7 +350,10 @@ impl Thumbnailer {
             library,
             cache,
             listener,
-            large: LargePictures::default(),
+            large: match options.picture_limits {
+                Some((giant, most_memory)) => LargePictures::with_limits(giant, most_memory),
+                None => LargePictures::default(),
+            },
             step_times: StepTimes::default(),
             state: Mutex::new(State {
                 photos: Queue::default(),
@@ -498,8 +512,14 @@ impl Thumbnailer {
                         made.made_at_ms as u64,
                         on_screen && !looked_at_lately,
                     )
-                } else {
+                } else if made.too_large_bytes == 0 {
                     (ThumbState::Failed, 0, false)
+                } else if self.is_still_too_large(&made) {
+                    (ThumbState::TooLarge, 0, false)
+                } else {
+                    // Too large for the computer that tried it, and not
+                    // for this one.
+                    (ThumbState::Pending, 0, true)
                 }
             } else if state.cloud.contains(&id) {
                 // Looked at again now and then: the thumbnail is made once
@@ -773,6 +793,7 @@ impl Thumbnailer {
             Outcome::Ready(version) => Some((ThumbState::Ready, version)),
             Outcome::ReadyCloud(version) => Some((ThumbState::ReadyCloud, version)),
             Outcome::Failed | Outcome::Unreadable => Some((ThumbState::Failed, 0)),
+            Outcome::TooLarge => Some((ThumbState::TooLarge, 0)),
             Outcome::Cloud => Some((ThumbState::Cloud, 0)),
             Outcome::Unsupported => Some((ThumbState::Unsupported, 0)),
         };
@@ -793,7 +814,7 @@ impl Thumbnailer {
                 state.cloud.remove(&id);
                 state.unreadable.insert(id);
             }
-            Outcome::Gone | Outcome::Failed => {
+            Outcome::Gone | Outcome::Failed | Outcome::TooLarge => {
                 state.cloud.remove(&id);
             }
         }
@@ -831,6 +852,13 @@ impl Thumbnailer {
         events
     }
 
+    /// Whether a picture remembered as too large to open is too large for
+    /// this computer as well. The cache may have come from another, or
+    /// this one may have been given more memory since.
+    fn is_still_too_large(&self, made: &Made) -> bool {
+        u64::try_from(made.too_large_bytes).unwrap_or(u64::MAX) > self.large.most_memory()
+    }
+
     /// Does the work for one item: makes its thumbnail if it can have one
     /// and has none, and otherwise only finds out what its tile should show.
     fn make(&self, id: u32) -> Outcome {
@@ -855,8 +883,11 @@ impl Thumbnailer {
             && let Some(made) = found[0]
             && made.size == item.size
             && made.modified_ns == item.modified_ns
+            && (made.ok || made.too_large_bytes == 0 || self.is_still_too_large(&made))
         {
-            return if !made.ok {
+            return if made.too_large_bytes > 0 {
+                Outcome::TooLarge
+            } else if !made.ok {
                 Outcome::Failed
             } else if let Ok(true) = self.options.disk.is_cloud_only(&item.path) {
                 // Only the file's marks are read for this, never the file.
@@ -914,6 +945,15 @@ impl Thumbnailer {
             // video, so nothing is remembered against it.
             Ok(Err(MakeError::Picture(_))) if helper_missing => return nothing_to_make(),
             Ok(Err(MakeError::Picture(_))) | Err(_) => None,
+            Ok(Err(MakeError::TooLarge(bytes))) => {
+                let saved = self
+                    .cache
+                    .save_too_large(id, item.size, item.modified_ns, bytes);
+                return match saved {
+                    Ok(_) => Outcome::TooLarge,
+                    Err(_) => Outcome::Unreadable,
+                };
+            }
         };
         let ok = jpeg.is_some();
         let saved = self.cache.save(id, item.size, item.modified_ns, jpeg);

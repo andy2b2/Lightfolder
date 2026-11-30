@@ -664,6 +664,22 @@ test("a file that cannot be read as a picture is marked, and so is a thumbnail t
   expect(imageOf(other)).toBeNull();
 });
 
+test("a picture too large to open on this computer is marked and says why", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = (item) => (item.id === 3 ? "tooLarge" : "ready");
+  });
+
+  const giant = await screen.findByRole("option", {
+    name: "IMG_0003.jpg, too large to open on this computer",
+  });
+  expect(imageOf(giant)).toBeNull();
+  expect(giant.querySelector("svg")).not.toBeNull();
+  expect(giant.querySelector(".tile-picture")).toHaveAttribute(
+    "title",
+    expect.stringContaining("too large to open with the memory"),
+  );
+});
+
 test("the status bar says how far the thumbnails have got, and stops when they are done", async () => {
   await openSkiing();
 

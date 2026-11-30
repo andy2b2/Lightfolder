@@ -468,6 +468,7 @@ mod tests {
             (ThumbState::ReadyCloud, "readyCloud"),
             (ThumbState::Pending, "pending"),
             (ThumbState::Failed, "failed"),
+            (ThumbState::TooLarge, "tooLarge"),
             (ThumbState::Unsupported, "unsupported"),
         ] {
             assert_eq!(serde_json::to_value(state).unwrap(), name);

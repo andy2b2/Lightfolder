@@ -370,6 +370,8 @@ const CLOUD_NOTE =
 const WENT_ONLINE_NOTE =
   "This file is online only now (OneDrive or iCloud). Its thumbnail was made while the file was on this computer. Lightfolder does not download it.";
 const UNREADABLE_NOTE = "Lightfolder could not read this file as a picture.";
+const TOO_LARGE_NOTE =
+  "This picture is too large to open with the memory this computer has, so it has no thumbnail. The file itself is fine.";
 const UNREADABLE_VIDEO_NOTE =
   "Lightfolder could not get a picture from this video. It may still play: double-click it to open it in your video player.";
 
@@ -408,7 +410,9 @@ interface TileProps {
  * of the same size, so nothing ever moves. A video carries a badge in the
  * corner: a play triangle and, once it is known, how long the video lasts.
  * A file that went online only after its thumbnail was made keeps the
- * thumbnail and carries a small cloud in another corner.
+ * thumbnail and carries a small cloud in another corner. A file that
+ * cannot be read as a picture, or is too large to open on this computer,
+ * shows a crossed-out frame, and says which when pointed at.
  */
 const Tile = memo(function Tile({
   index,
@@ -433,7 +437,9 @@ const Tile = memo(function Tile({
   const [shown, setShown] = useState<string | null>(null);
   const [broken, setBroken] = useState<string | null>(null);
   const cloud = thumbState === "cloud";
-  const unreadable = thumbState === "failed" || (src !== null && broken === src);
+  const tooLarge = thumbState === "tooLarge";
+  const unreadable =
+    thumbState === "failed" || tooLarge || (src !== null && broken === src);
 
   let className = "tile";
   if (selected) className += " selected";
@@ -445,8 +451,13 @@ const Tile = memo(function Tile({
   let label = name ?? "Loading";
   if (video) label += length === null ? ", video" : `, video, ${length}`;
   if (cloud || wentOnline) label += ", online only";
-  if (unreadable) label += ", could not be read";
-  const unreadableNote = video ? UNREADABLE_VIDEO_NOTE : UNREADABLE_NOTE;
+  if (tooLarge) label += ", too large to open on this computer";
+  else if (unreadable) label += ", could not be read";
+  const unreadableNote = tooLarge
+    ? TOO_LARGE_NOTE
+    : video
+      ? UNREADABLE_VIDEO_NOTE
+      : UNREADABLE_NOTE;
 
   return (
     <div
@@ -458,7 +469,7 @@ const Tile = memo(function Tile({
       aria-posinset={index + 1}
       aria-setsize={count}
       data-index={index}
-      data-thumb={unreadable ? "failed" : thumbState}
+      data-thumb={unreadable && !tooLarge ? "failed" : thumbState}
       style={{ transform: `translate(${x}px, ${y}px)` }}
     >
       <div

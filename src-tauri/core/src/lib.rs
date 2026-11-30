@@ -10,6 +10,7 @@ pub mod index;
 pub mod library;
 pub mod listing;
 pub mod media;
+pub mod memory;
 pub mod metadata;
 pub mod scanner;
 pub mod settings;
