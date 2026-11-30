@@ -4,6 +4,7 @@
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import type {
   AddFolderResult,
+  AnimationInfo,
   ItemDetails,
   ItemProperties,
   Library,
@@ -27,6 +28,11 @@ export interface FakeCore {
    * its tile. To begin with, none is.
    */
   animatedOf: (item: FakeItem) => boolean;
+  /**
+   * The film the core makes of an item's moving picture. To begin with,
+   * four pictures of 400 by 200, two in a row, a tenth of a second each.
+   */
+  animationOf: (item: FakeItem) => AnimationInfo | null;
   /**
    * How long the core says a video lasts, for its tile's badge. To begin
    * with it does not know, as before the file has been read.
@@ -169,6 +175,13 @@ export function fakeCore(library: Library): FakeCore {
       return core.lastSeq;
     },
     animatedOf: () => false,
+    animationOf: () => ({
+      columns: 2,
+      rows: 2,
+      width: 400,
+      height: 200,
+      delaysMs: [100, 100, 100, 100],
+    }),
     delayThumbnailAnswer: null,
     calls: [],
     items: () => currentItems(),
@@ -251,6 +264,11 @@ export function fakeCore(library: Library): FakeCore {
           return core.delayThumbnailAnswer
             ? core.delayThumbnailAnswer.then(() => answer)
             : answer;
+        }
+        case "get_animation": {
+          const { id } = args as { id: number };
+          const item = currentItems()[id - 1];
+          return item ? core.animationOf(item) : null;
         }
         case "get_item_properties": {
           const { id } = args as { id: number };

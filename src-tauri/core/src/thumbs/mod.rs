@@ -11,6 +11,7 @@
 //! two at a time, so that slow ones never hold up the photos (see `video`).
 
 pub mod animation;
+pub use animation::Film;
 pub mod cache;
 mod giant;
 pub mod picture;
@@ -92,7 +93,7 @@ pub struct ThumbInfo {
     pub version: u64,
     /// Whether the file is a moving picture (an animated GIF, WebP or
     /// PNG) small enough for the grid to play in its tile, from
-    /// `Thumbnailer::animation`. Only ever true when `state` is `Ready`.
+    /// `Thumbnailer::film`. Only ever true when `state` is `Ready`.
     pub animated: bool,
     /// Goes up with every answer and every piece of news. An answer to
     /// `request` and the news that a thumbnail has finished travel to the
@@ -225,6 +226,7 @@ pub struct Thumbnailer {
     listener: ThumbListener,
     options: ThumbnailerOptions,
     large: LargePictures,
+    films: Films,
     step_times: StepTimes,
     state: Mutex<State>,
     /// Wakes the worker threads when there is something to do.
@@ -232,6 +234,73 @@ pub struct Thumbnailer {
     /// Wakes `wait_until_idle` when there is nothing left to do.
     idle: Condvar,
     workers: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// What a kept film is named by: its item, and the file's size and
+/// modified time, so that a changed file gets a new film.
+type FilmKey = (u32, i64, i64);
+
+/// The films of the moving pictures played last (see `animation`).
+#[derive(Default)]
+struct Films {
+    /// Newest last.
+    kept: Mutex<VecDeque<(FilmKey, Arc<Film>)>>,
+    /// Held while a film is being made.
+    turn: Mutex<()>,
+    /// The tiles last said to be playing or about to; see
+    /// `Thumbnailer::film_for_tile`.
+    wanted: Mutex<Vec<u32>>,
+}
+
+impl Films {
+    /// About two screenfuls of playing tiles. A film is a JPEG of a few
+    /// hundred kilobytes.
+    const MOST_KEPT: usize = 24;
+
+    /// More tiles than this are never said to be playing at once; the
+    /// grid plays far fewer.
+    const MOST_WANTED: usize = 64;
+
+    fn want(&self, playing: &[u32]) {
+        let mut wanted = self
+            .wanted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        wanted.clear();
+        wanted.extend(playing.iter().take(Self::MOST_WANTED));
+    }
+
+    fn wants(&self, id: u32) -> bool {
+        self.wanted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&id)
+    }
+
+    fn kept(&self, key: FilmKey) -> Option<Arc<Film>> {
+        let mut kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let at = kept.iter().position(|(of, _)| *of == key)?;
+        let found = kept.remove(at)?;
+        let film = Arc::clone(&found.1);
+        kept.push_back(found);
+        Some(film)
+    }
+
+    fn keep(&self, key: FilmKey, film: Arc<Film>) {
+        let mut kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // An older film of the same item is of a file that has changed.
+        kept.retain(|(of, _)| of.0 != key.0);
+        kept.push_back((key, film));
+        while kept.len() > Self::MOST_KEPT {
+            kept.pop_front();
+        }
+    }
 }
 
 /// One line of work. There are two: one for videos, and one for photos and
@@ -387,6 +456,7 @@ impl Thumbnailer {
                 Some((giant, most_memory)) => LargePictures::with_limits(giant, most_memory),
                 None => LargePictures::default(),
             },
+            films: Films::default(),
             step_times: StepTimes::default(),
             state: Mutex::new(State {
                 photos: Queue::default(),
@@ -598,12 +668,46 @@ impl Thumbnailer {
         self.cache.picture(id)
     }
 
-    /// The file of a moving picture, for the grid to play in its tile:
-    /// its bytes, and what kind of picture the web engine is to be told
-    /// it is. `None` unless the item's thumbnail is up to date and was
-    /// found to be a moving picture small enough to play, and the file is
-    /// on this computer: an online-only file is never opened.
-    pub fn animation(&self, id: u32) -> Result<Option<(Vec<u8>, &'static str)>> {
+    /// The film of a moving picture, for the grid to play in its tile
+    /// (see `animation`). `None` unless the item's thumbnail is up to date
+    /// and its file was found to be a moving picture small enough to
+    /// play, and the file is on this computer: an online-only file is
+    /// never opened. The films of the pictures played last are kept, so
+    /// that scrolling back to one costs nothing.
+    pub fn film(&self, id: u32) -> Result<Option<Arc<Film>>> {
+        self.film_if(id, || true)
+    }
+
+    /// The same, asked for by a tile that is about to play. `playing`
+    /// names the tiles playing or about to, this one among them. Films are
+    /// made one at a time; if by its turn this tile is no longer among the
+    /// ones last named, it has scrolled away, and no film is made for it.
+    /// Without this, paging through a folder of moving pictures would
+    /// leave a long line of films to make for tiles long gone.
+    pub fn film_for_tile(&self, id: u32, playing: &[u32]) -> Result<Option<Arc<Film>>> {
+        self.films.want(playing);
+        self.film_if(id, || self.films.wants(id))
+    }
+
+    /// Reads a moving picture's file and makes its film.
+    fn make_film(&self, path: &Path) -> Option<Film> {
+        // On a Mac, reading an online-only file on this thread now fails
+        // instead of downloading it: a second lock behind the check in
+        // `open`.
+        disk::forbid_downloads_on_this_thread();
+        let Ok(Opened::File(file)) = self.options.disk.open(path) else {
+            return None;
+        };
+        // Never more than a playable picture is long, whatever has become
+        // of the file since it was looked at.
+        let mut contents = Vec::new();
+        file.take(animation::MOST_BYTES + 1)
+            .read_to_end(&mut contents)
+            .ok()?;
+        animation::make_film(&contents)
+    }
+
+    fn film_if(&self, id: u32, still_wanted: impl Fn() -> bool) -> Result<Option<Arc<Film>>> {
         let Some(item) = self.item_file(id)? else {
             return Ok(None);
         };
@@ -616,25 +720,43 @@ impl Thumbnailer {
         if !plays || item.kind != MediaKind::Photo {
             return Ok(None);
         }
-        // On a Mac, reading an online-only file on this thread now fails
-        // instead of downloading it: a second lock behind the check in
-        // `open`.
-        disk::forbid_downloads_on_this_thread();
-        let Ok(Opened::File(file)) = self.options.disk.open(&item.path) else {
-            return Ok(None);
-        };
-        // Never more than a playable picture is long, whatever has become
-        // of the file since it was looked at.
-        let mut bytes = Vec::new();
-        if file
-            .take(animation::MOST_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() as u64 > animation::MOST_BYTES
-        {
+        // The file's marks only: has it gone online only since?
+        if self.options.disk.is_cloud_only(&item.path).unwrap_or(true) {
             return Ok(None);
         }
-        Ok(animation::content_type(&bytes).map(|kind| (bytes, kind)))
+        let key = (id, item.size, item.modified_ns);
+        if let Some(film) = self.films.kept(key) {
+            return Ok(Some(film));
+        }
+        // One film is made at a time, so that a screenful of moving
+        // pictures keeps one processor busy, not all of them.
+        let _turn = self
+            .films
+            .turn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(film) = self.films.kept(key) {
+            return Ok(Some(film));
+        }
+        if !still_wanted() {
+            return Ok(None);
+        }
+        // Made on a thread of its own, which ends with the film: the
+        // memory used on the way is then handed back, instead of staying
+        // with whichever of the app's many threads happened to ask.
+        let made = thread::scope(|scope| {
+            thread::Builder::new()
+                .name("film".to_owned())
+                .spawn_scoped(scope, || self.make_film(&item.path))
+                .ok()
+                .and_then(|maker| maker.join().ok())
+                .flatten()
+        });
+        let Some(film) = made.map(Arc::new) else {
+            return Ok(None);
+        };
+        self.films.keep(key, Arc::clone(&film));
+        Ok(Some(film))
     }
 
     /// Must be called whenever the library changes: folders added or

@@ -362,7 +362,7 @@ fn too_large_or(error: ImageError, large: &LargePictures) -> MakeError {
 }
 
 /// A side of the picture, scaled so that its long side becomes `to`.
-fn scaled(side: u32, long_side: u32, to: u32) -> u32 {
+pub(super) fn scaled(side: u32, long_side: u32, to: u32) -> u32 {
     ((u64::from(side) * u64::from(to) + u64::from(long_side) / 2) / u64::from(long_side)).max(1)
         as u32
 }

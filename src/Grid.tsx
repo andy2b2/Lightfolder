@@ -11,8 +11,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { usePlaying } from "./animations";
+import Film from "./Film";
 import {
-  animationUrl,
   openVideo,
   saveCopy,
   showInFolder,
@@ -43,6 +43,9 @@ import { useElementSize } from "./useElementSize";
 import { useItemDetails } from "./useItemDetails";
 import { useThumbnails } from "./useThumbnails";
 import TileMenu, { type TileMenuItem } from "./TileMenu";
+
+/** The width of the frame around a tile's picture, as in App.css. */
+const TILE_BORDER = 3;
 
 /** Rows built above and below the window, ready before they scroll in. */
 const EXTRA_ROWS = 3;
@@ -311,6 +314,7 @@ export default function Grid({
           index >= visible.first &&
           index < visible.end
         }
+        pictureSide={tileSize - TILE_BORDER * 2}
         selected={selection.ids.has(id)}
         cursor={selection.cursor === id}
       />,
@@ -411,23 +415,10 @@ interface TileProps {
   thumbVersion: number;
   /** The file is a moving picture, and the tile is on screen. */
   mayPlay: boolean;
+  /** The width and height of the square the thumbnail is fitted in. */
+  pictureSide: number;
   selected: boolean;
   cursor: boolean;
-}
-
-/**
- * Where a picture of this width and height lies in a tile's square, fitted
- * inside it and centred, as the thumbnail under it is.
- */
-function fittedInSquare(width: number, height: number): CSSProperties {
-  const across = width >= height ? 100 : (width / height) * 100;
-  const down = width >= height ? (height / width) * 100 : 100;
-  return {
-    width: `${across}%`,
-    height: `${down}%`,
-    left: `${(100 - across) / 2}%`,
-    top: `${(100 - down) / 2}%`,
-  };
 }
 
 /**
@@ -454,6 +445,7 @@ const Tile = memo(function Tile({
   thumbState,
   thumbVersion,
   mayPlay,
+  pictureSide,
   selected,
   cursor,
 }: TileProps) {
@@ -465,14 +457,8 @@ const Tile = memo(function Tile({
   // Which address has finished loading, and which failed to.
   const [shown, setShown] = useState<string | null>(null);
   const [broken, setBroken] = useState<string | null>(null);
-  // The moving picture, laid over the thumbnail once it has loaded. Until
-  // then, and if it fails to, the still thumbnail is what shows.
-  const playing = usePlaying(mayPlay && thumbState === "ready");
-  const moving = playing ? animationUrl(id, thumbVersion) : null;
-  const [movingPlace, setMovingPlace] = useState<{
-    src: string;
-    place: CSSProperties;
-  } | null>(null);
+  // A moving picture plays over its thumbnail; see `Film`.
+  const playing = usePlaying(mayPlay && thumbState === "ready", id);
   const cloud = thumbState === "cloud";
   const tooLarge = thumbState === "tooLarge";
   const unreadable =
@@ -533,28 +519,12 @@ const Tile = memo(function Tile({
             onError={() => setBroken(src)}
           />
         )}
-        {moving !== null && src !== null && !unreadable && (
-          <img
-            ref={releaseWhenGone}
-            className={
-              movingPlace?.src === moving
-                ? "tile-animation playing"
-                : "tile-animation"
-            }
-            style={movingPlace?.src === moving ? movingPlace.place : undefined}
-            src={moving}
-            alt=""
-            draggable={false}
-            decoding="async"
-            onLoad={(event) => {
-              const { naturalWidth, naturalHeight } = event.currentTarget;
-              if (naturalWidth > 0 && naturalHeight > 0) {
-                setMovingPlace({
-                  src: moving,
-                  place: fittedInSquare(naturalWidth, naturalHeight),
-                });
-              }
-            }}
+        {playing && src !== null && !unreadable && (
+          <Film
+            key={`${id}:${thumbVersion}`}
+            id={id}
+            version={thumbVersion}
+            side={pictureSide}
           />
         )}
         {cloud && (

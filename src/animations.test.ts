@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+  itemsPlaying,
   MOST_PLAYING,
   usePlaying,
   WAIT_BEFORE_PLAYING_MS,
@@ -14,10 +15,14 @@ afterEach(() => {
 });
 
 const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms));
-const tile = (wanted: boolean) =>
-  renderHook(({ wanted }) => usePlaying(wanted), {
+let nextId = 1;
+/** A tile of an item of its own. */
+const tile = (wanted: boolean) => {
+  const id = nextId++;
+  return renderHook(({ wanted }) => usePlaying(wanted, id), {
     initialProps: { wanted },
   });
+};
 
 test("a tile plays only after it has been on screen a moment", () => {
   const { result } = tile(true);
@@ -46,6 +51,21 @@ test("a tile that scrolls past never starts, and one that leaves stops at once",
 
   rerender({ wanted: false });
   expect(result.current).toBe(false);
+});
+
+test("the items that have a place can be named, for the core to be told", () => {
+  const first = renderHook(() => usePlaying(true, 501));
+  const second = renderHook(() => usePlaying(true, 502));
+  renderHook(() => usePlaying(false, 503));
+  expect(itemsPlaying()).toEqual([]);
+
+  pass(WAIT_BEFORE_PLAYING_MS);
+  expect(itemsPlaying()).toEqual([501, 502]);
+
+  first.unmount();
+  expect(itemsPlaying()).toEqual([502]);
+  second.unmount();
+  expect(itemsPlaying()).toEqual([]);
 });
 
 test("a tile that holds no moving picture never plays", () => {

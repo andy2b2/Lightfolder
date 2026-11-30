@@ -498,11 +498,10 @@ button[aria-pressed="true"] {
 }
 
 /* A moving picture, playing over its thumbnail: placed exactly where the
-   thumbnail is, and on white as the thumbnail is, once it has loaded. */
+   thumbnail is, once its film has loaded. */
 .tile-animation {
   position: absolute;
   border-radius: 3px;
-  background-color: #fff;
   visibility: hidden;
 }
 

@@ -506,7 +506,7 @@ fn a_giant_png_gets_its_thumbnail_without_being_opened_whole() {
 }
 
 #[test]
-fn a_moving_picture_is_told_apart_and_its_file_handed_over_to_be_played() {
+fn a_moving_picture_is_told_apart_and_made_into_a_film_to_be_played() {
     let moving = animation::testing::gif_of(120, 90, 4);
     let fixture = Fixture::new(&[
         ("moving.gif", moving.clone()),
@@ -546,19 +546,83 @@ fn a_moving_picture_is_told_apart_and_its_file_handed_over_to_be_played() {
         let jpeg = thumbnailer.picture(id).unwrap().expect("a thumbnail");
         assert_eq!(&jpeg[..2], [0xFF, 0xD8]);
     }
-    // The moving ones are handed over whole, as the files they are.
-    assert_eq!(
-        thumbnailer.animation(gif).unwrap(),
-        Some((moving, "image/gif"))
-    );
-    assert_eq!(
-        thumbnailer.animation(png).unwrap().map(|(_, kind)| kind),
-        Some("image/png")
-    );
-    // The others are not handed over at all.
-    assert_eq!(thumbnailer.animation(still).unwrap(), None);
-    assert_eq!(thumbnailer.animation(photo).unwrap(), None);
-    assert_eq!(thumbnailer.animation(9_999).unwrap(), None);
+    // The moving ones can be had as films: their pictures side by side.
+    let film = thumbnailer.film(gif).unwrap().expect("a film");
+    assert_eq!(film.delays_ms, [100, 100, 100, 100]);
+    assert_eq!((film.width, film.height), (120, 90));
+    assert_eq!((film.columns, film.rows), (2, 2));
+    let opened = image::load_from_memory(&film.jpeg).unwrap();
+    assert_eq!((opened.width(), opened.height()), (240, 180));
+    assert!(thumbnailer.film(png).unwrap().is_none(), "its note lies");
+    // The others have none.
+    assert_eq!(thumbnailer.film(still).unwrap(), None);
+    assert_eq!(thumbnailer.film(photo).unwrap(), None);
+    assert_eq!(thumbnailer.film(9_999).unwrap(), None);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_film_is_made_once_and_made_again_when_the_file_changes() {
+    let fixture = Fixture::new(&[("moving.gif", animation::testing::gif_of(120, 90, 4))]);
+    let gif = fixture.id("moving.gif");
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&[gif], &[], None).unwrap();
+    fixture.told_about(1);
+    assert_eq!(fixture.disk.opened(), ["moving.gif"]);
+
+    let first = thumbnailer.film(gif).unwrap().expect("a film");
+    let again = thumbnailer.film(gif).unwrap().expect("a film");
+    assert!(Arc::ptr_eq(&first, &again));
+    // Once for the thumbnail, once for the film.
+    assert_eq!(fixture.disk.opened().len(), 2);
+
+    // The file is replaced by a longer one. Until its thumbnail has been
+    // made again there is no film; then there is a new one.
+    let replacement = animation::testing::gif_of(100, 100, 6);
+    let new_size = replacement.len() as i64;
+    fs::write(fixture.path("moving.gif"), replacement).unwrap();
+    fixture
+        .library
+        .index
+        .write(move |transaction| {
+            transaction.execute(
+                "UPDATE items SET size = ?1, modified_ns = modified_ns + 1 WHERE id = ?2",
+                rusqlite::params![new_size, gif],
+            )
+        })
+        .unwrap();
+    assert_eq!(thumbnailer.film(gif).unwrap(), None);
+    thumbnailer.request(&[gif], &[], None).unwrap();
+    assert!(fixture.told_about(1)[0].animated);
+    let new = thumbnailer.film(gif).unwrap().expect("a film");
+    assert_eq!(new.delays_ms.len(), 6);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn no_film_is_made_for_a_tile_that_has_scrolled_away() {
+    let fixture = Fixture::new(&[
+        ("a.gif", animation::testing::gif_of(120, 90, 4)),
+        ("b.gif", animation::testing::gif_of(120, 90, 4)),
+    ]);
+    let (a, b) = (fixture.id("a.gif"), fixture.id("b.gif"));
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&[a, b], &[], None).unwrap();
+    fixture.told_about(2);
+    let opened = fixture.disk.opened().len();
+
+    // Tile a asked, and by the time its turn came only b was playing.
+    assert_eq!(thumbnailer.film_for_tile(a, &[b]).unwrap(), None);
+    assert_eq!(fixture.disk.opened().len(), opened, "the file was opened");
+
+    // Tile b is playing: its film is made.
+    assert!(thumbnailer.film_for_tile(b, &[b]).unwrap().is_some());
+    assert_eq!(fixture.disk.opened().len(), opened + 1);
+    // A film that is already made is handed over whoever asks.
+    assert!(thumbnailer.film_for_tile(b, &[]).unwrap().is_some());
+    assert_eq!(fixture.disk.opened().len(), opened + 1);
+    // The window loading a film is not held to the list.
+    assert!(thumbnailer.film(a).unwrap().is_some());
     thumbnailer.shutdown();
 }
 
@@ -574,7 +638,7 @@ fn a_moving_picture_that_went_online_only_is_not_opened_to_be_played() {
     // OneDrive or iCloud frees up space.
     fixture.disk.mark_cloud_only("moving.gif");
 
-    assert_eq!(thumbnailer.animation(gif).unwrap(), None);
+    assert_eq!(thumbnailer.film(gif).unwrap(), None);
     assert_eq!(fixture.disk.opened(), ["moving.gif"], "it was opened again");
     // Once the marks have been looked at, the tile is told to keep still.
     thumbnailer.request(&[gif], &[], None).unwrap();

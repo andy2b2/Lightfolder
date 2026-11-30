@@ -14,18 +14,24 @@ export const MOST_PLAYING = 12;
  */
 export const WAIT_BEFORE_PLAYING_MS = 350;
 
-let playing = 0;
+/** The items whose tiles have a place: playing, or about to. */
+const playing = new Set<number>();
 /** Tiles on screen that found every place taken, oldest first. */
 const waiting = new Set<() => void>();
 
-function takePlace(): boolean {
-  if (playing >= MOST_PLAYING) return false;
-  playing += 1;
+/** The items playing now, or about to. */
+export function itemsPlaying(): number[] {
+  return [...playing];
+}
+
+function takePlace(id: number): boolean {
+  if (playing.size >= MOST_PLAYING || playing.has(id)) return false;
+  playing.add(id);
   return true;
 }
 
-function givePlaceBack() {
-  playing -= 1;
+function givePlaceBack(id: number) {
+  playing.delete(id);
   // The tile that has waited longest is told to try.
   for (const tryAgain of waiting) {
     waiting.delete(tryAgain);
@@ -36,15 +42,15 @@ function givePlaceBack() {
 
 /**
  * Whether a tile's moving picture should be playing now. `wanted` says the
- * tile holds one and is on screen.
+ * tile holds one and is on screen; `id` is its item.
  */
-export function usePlaying(wanted: boolean): boolean {
+export function usePlaying(wanted: boolean, id: number): boolean {
   const [playingNow, setPlayingNow] = useState(false);
   useEffect(() => {
     if (!wanted) return;
     let has = false;
     const start = () => {
-      if (takePlace()) {
+      if (takePlace(id)) {
         has = true;
         setPlayingNow(true);
       } else {
@@ -56,8 +62,8 @@ export function usePlaying(wanted: boolean): boolean {
       clearTimeout(timer);
       waiting.delete(start);
       setPlayingNow(false);
-      if (has) givePlaceBack();
+      if (has) givePlaceBack(id);
     };
-  }, [wanted]);
+  }, [wanted, id]);
   return wanted && playingNow;
 }

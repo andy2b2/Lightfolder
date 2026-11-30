@@ -10,7 +10,7 @@ use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
-use lightfolder_core::thumbs::ThumbInfo;
+use lightfolder_core::thumbs::{Film, ThumbInfo};
 use lightfolder_core::views::{ItemDetails, Sort, View};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
@@ -177,6 +177,59 @@ pub fn request_thumbnails(
         .as_ref()
         .map_err(Clone::clone)?
         .request(&visible, &nearby, folder_id)
+        .map_err(|error| error.to_string())
+}
+
+/// How a moving picture is played in its tile: where its pictures lie in
+/// the film the window then loads from the animation address, and how
+/// long each is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationInfo {
+    /// How many pictures lie side by side in a row of the film, and how
+    /// many rows there are.
+    pub columns: u32,
+    pub rows: u32,
+    /// The size of one picture, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// How long each picture is shown, in thousandths of a second, row by
+    /// row. After the last comes the first again.
+    pub delays_ms: Vec<u32>,
+}
+
+impl AnimationInfo {
+    fn of(film: &Film) -> AnimationInfo {
+        AnimationInfo {
+            columns: film.columns,
+            rows: film.rows,
+            width: film.width,
+            height: film.height,
+            delays_ms: film.delays_ms.clone(),
+        }
+    }
+}
+
+/// What the grid needs to play an item's moving picture (an animated GIF,
+/// WebP or PNG), or nothing if the item has none that can be played: it is
+/// not one, is too large to play cheaply, has changed, or is online only.
+/// Making the film reads the file; an online-only file is never opened.
+///
+/// `playing` names the tiles that are playing or about to, this one among
+/// them. Films are made one at a time; an item that is no longer named by
+/// the time its turn comes has scrolled away and gets nothing.
+#[tauri::command(async)]
+pub fn get_animation(
+    state: State<'_, AppState>,
+    id: u32,
+    playing: Vec<u32>,
+) -> Result<Option<AnimationInfo>, String> {
+    state
+        .thumbnailer
+        .as_ref()
+        .map_err(Clone::clone)?
+        .film_for_tile(id, &playing)
+        .map(|film| film.as_deref().map(AnimationInfo::of))
         .map_err(|error| error.to_string())
 }
 
@@ -436,6 +489,25 @@ mod tests {
                 { "outcome": "added", "libraryFolderId": 4 },
                 { "outcome": "alreadyInLibrary", "libraryFolderId": 2 },
             ])
+        );
+    }
+
+    #[test]
+    fn a_moving_picture_reaches_the_ui_in_the_agreed_shape() {
+        let film = Film {
+            jpeg: vec![0xFF, 0xD8],
+            columns: 3,
+            rows: 2,
+            width: 320,
+            height: 180,
+            delays_ms: vec![100, 100, 40, 100, 250],
+        };
+        assert_eq!(
+            serde_json::to_value(AnimationInfo::of(&film)).unwrap(),
+            serde_json::json!({
+                "columns": 3, "rows": 2, "width": 320, "height": 180,
+                "delaysMs": [100, 100, 40, 100, 250]
+            })
         );
     }
 

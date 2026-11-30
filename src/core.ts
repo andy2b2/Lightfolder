@@ -110,7 +110,7 @@ export interface ThumbInfo {
   version: number;
   /**
    * The file is a moving picture (an animated GIF, WebP or PNG) small
-   * enough to play in its tile, from `animationUrl`. Only ever true when
+   * enough to play in its tile; see `getAnimation`. Only ever true when
    * `ready`.
    */
   animated: boolean;
@@ -349,9 +349,44 @@ export function thumbnailUrl(id: number, version: number): string {
 }
 
 /**
- * The address a moving picture plays from in its tile: the file itself,
- * handed over by the core. Only for an item whose thumbnail says
- * `animated`.
+ * How a moving picture (an animated GIF, WebP or PNG) is played in its
+ * tile. The core makes a "film" of it: its pictures, made small, side by
+ * side in rows in one JPEG, loaded from `animationUrl`.
+ */
+export interface AnimationInfo {
+  /** How many pictures lie side by side in a row of the film. */
+  columns: number;
+  rows: number;
+  /** The size of one picture in the film, in pixels. */
+  width: number;
+  height: number;
+  /**
+   * How long each picture is shown, in thousandths of a second, row by
+   * row. After the last comes the first again.
+   */
+  delaysMs: number[];
+}
+
+/**
+ * What is needed to play an item's moving picture, or `null` if it has
+ * none that can be played (it has changed, or gone online only). Only for
+ * an item whose thumbnail says `animated`.
+ *
+ * `playing` names the items whose tiles are playing or about to, this one
+ * among them. The core makes films one at a time, and makes none for an
+ * item that is no longer named when its turn comes: its tile has scrolled
+ * away.
+ */
+export function getAnimation(
+  id: number,
+  playing: number[],
+): Promise<AnimationInfo | null> {
+  return invoke<AnimationInfo | null>("get_animation", { id, playing });
+}
+
+/**
+ * The address the film of a moving picture is loaded from; see
+ * `getAnimation`.
  */
 export function animationUrl(id: number, version: number): string {
   return `${convertFileSrc(String(id), "anim")}?v=${version}`;

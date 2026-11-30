@@ -685,15 +685,39 @@ const playingTiles = () =>
   tiles().filter((tile) => tile.querySelector(".tile-animation") !== null);
 const positionsPlaying = () =>
   playingTiles().map((tile) => Number(tile.getAttribute("aria-posinset")));
-const movingImageOf = (tile: HTMLElement) =>
-  tile.querySelector<HTMLImageElement>(".tile-animation");
+/** The picture a tile's moving picture is drawn on, and the film it is drawn from. */
+const movingPictureOf = (tile: HTMLElement) =>
+  tile.querySelector<HTMLCanvasElement>(".tile-animation");
+const filmOf = (tile: HTMLElement) =>
+  tile.querySelector<HTMLImageElement>(".tile-film");
 /** Lets this much time pass, and the window catch up with it. */
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
+/**
+ * The test browser cannot draw. This stands in for the drawing surface and
+ * notes which part of the film was drawn each time: [left, top, width,
+ * height] in the film, then [width, height] drawn.
+ */
+function watchDrawing() {
+  const drawn: number[][] = [];
+  const getContext = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockImplementation(function (this: HTMLCanvasElement) {
+      return {
+        canvas: this,
+        drawImage: (_film: unknown, ...numbers: number[]) => {
+          drawn.push(numbers);
+        },
+      } as unknown as CanvasRenderingContext2D;
+    } as unknown as typeof HTMLCanvasElement.prototype.getContext);
+  return { drawn, stop: () => getContext.mockRestore() };
+}
+
 test("a moving picture plays in its tile once it has been on screen a moment, over its still thumbnail", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
+  const drawing = watchDrawing();
   try {
-    await openSkiing((core) => {
+    const core = await openSkiing((core) => {
       core.animatedOf = (item) => item.id === 4;
     });
     const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
@@ -701,55 +725,98 @@ test("a moving picture plays in its tile once it has been on screen a moment, ov
       expect(imageOf(gif)).toHaveAttribute("src", "thumb://localhost/4?v=1"),
     );
     // It starts as a still thumbnail like any other, and a moment later
-    // (see animations.test.ts) the moving picture is asked for.
+    // (see animations.test.ts) the core is asked for its film.
+    expect(callsTo(core, "get_animation")).toHaveLength(0);
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
-    const moving = movingImageOf(gif)!;
-    // The file itself is asked for, from the core.
-    expect(moving).toHaveAttribute("src", "anim://localhost/4?v=1");
-    expect(moving).toHaveAttribute("alt", "");
-    // The still thumbnail stays underneath, and shows until the moving
-    // picture has loaded.
+    // It is told which tiles are playing: this one.
+    expect(callsTo(core, "get_animation")).toEqual([
+      ["get_animation", { id: 4, playing: [4] }],
+    ]);
+    const film = filmOf(gif)!;
+    expect(film).toHaveAttribute("src", "anim://localhost/4?v=1");
+    expect(film).not.toBeVisible();
+    // The still thumbnail stays underneath, and is what shows until the
+    // film has loaded.
     expect(imageOf(gif)).toHaveAttribute("src", "thumb://localhost/4?v=1");
+    const moving = movingPictureOf(gif)!;
     expect(moving).not.toHaveClass("playing");
+    expect(drawing.drawn).toHaveLength(0);
 
-    // A picture twice as wide as it is tall: it is laid exactly over the
-    // thumbnail, across the middle of the square.
-    Object.defineProperty(moving, "naturalWidth", { value: 400 });
-    Object.defineProperty(moving, "naturalHeight", { value: 200 });
-    fireEvent.load(moving);
+    fireEvent.load(film);
+
+    // The pictures are twice as wide as tall. They are laid exactly over
+    // the thumbnail: across the middle of the 154 pixel square.
     expect(moving).toHaveClass("playing");
     expect(moving).toHaveStyle({
-      width: "100%",
-      height: "50%",
-      left: "0%",
-      top: "25%",
+      left: "0px",
+      top: "39px",
+      width: "154px",
+      height: "77px",
     });
+    // The film holds four pictures of 400 by 200, two in a row. Each is
+    // drawn in turn for a tenth of a second, and then the first again.
+    expect(drawing.drawn).toEqual([[0, 0, 400, 200, 0, 0, 154, 77]]);
+    await pass(100);
+    await pass(100);
+    await pass(100);
+    await pass(100);
+    expect(drawing.drawn.map(([left, top]) => [left, top])).toEqual([
+      [0, 0],
+      [400, 0],
+      [0, 200],
+      [400, 200],
+      [0, 0],
+    ]);
 
     // No other tile plays anything.
     expect(playingTiles()).toEqual([gif]);
   } finally {
+    drawing.stop();
     vi.useRealTimers();
   }
 });
 
-test("a moving picture that fails to load leaves its still thumbnail showing", async () => {
+test("a moving picture the core has no film for keeps its still thumbnail", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
-    await openSkiing((core) => {
+    const core = await openSkiing((core) => {
       core.animatedOf = (item) => item.id === 4;
+      // The file has changed since, or gone online only.
+      core.animationOf = () => null;
     });
     const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
     await waitFor(() => expect(imageOf(gif)).not.toBeNull());
     fireEvent.load(imageOf(gif)!);
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
-    const moving = movingImageOf(gif)!;
+    expect(callsTo(core, "get_animation")).toHaveLength(1);
 
-    fireEvent.error(moving);
-
-    expect(moving).not.toHaveClass("playing");
+    expect(movingPictureOf(gif)).toBeNull();
+    expect(filmOf(gif)).toBeNull();
     expect(gif.querySelector(".tile-picture")).toHaveClass("has-image");
     expect(gif).toHaveAttribute("data-thumb", "ready");
     expect(gif).toHaveAttribute("aria-label", "IMG_0004.jpg");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a tile that stops playing lets go of its film", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = fakeCore(bigLibrary);
+    core.animatedOf = () => true;
+    render(<App />);
+    const grid = await screen.findByRole("listbox");
+    await waitForNames();
+    await waitFor(() => expect(imageOf(tile(1))).not.toBeNull());
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    const film = filmOf(tile(1))!;
+    expect(film).toHaveAttribute("src", expect.stringContaining("anim://"));
+
+    scrollTo(grid, 190 * 1000 + 8);
+
+    await waitFor(() => expect(film.isConnected).toBe(false));
+    expect(film).not.toHaveAttribute("src");
   } finally {
     vi.useRealTimers();
   }
@@ -844,7 +911,7 @@ test("a moving picture that goes online only stops playing and keeps its still t
     const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
     await waitFor(() => expect(imageOf(gif)).not.toBeNull());
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
-    expect(movingImageOf(gif)).not.toBeNull();
+    expect(filmOf(gif)).not.toBeNull();
 
     core.thumbStateOf = (item) => (item.id === 4 ? "readyCloud" : "ready");
     await emit("thumbnails-changed", [
@@ -861,7 +928,8 @@ test("a moving picture that goes online only stops playing and keeps its still t
       name: "IMG_0004.jpg, online only",
     });
     // Nothing asks the core for the file any more.
-    expect(movingImageOf(online)).toBeNull();
+    expect(filmOf(online)).toBeNull();
+    expect(movingPictureOf(online)).toBeNull();
     expect(imageOf(online)).toHaveAttribute("src", "thumb://localhost/4?v=1");
   } finally {
     vi.useRealTimers();

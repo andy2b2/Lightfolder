@@ -26,8 +26,9 @@ const DETAILS_PROGRESS: &str = "details-progress";
 /// The window loads each thumbnail from an address that starts with this
 /// name, and `serve_thumbnail` answers (v1 plan, section 8).
 const THUMBNAIL_SCHEME: &str = "thumb";
-/// A moving picture (an animated GIF, WebP or PNG) plays in its tile from
-/// an address that starts with this name, and `serve_animation` answers.
+/// The film of a moving picture (an animated GIF, WebP or PNG), which
+/// plays in its tile, is loaded from an address that starts with this
+/// name, and `serve_animation` answers.
 const ANIMATION_SCHEME: &str = "anim";
 
 pub struct AppState {
@@ -70,6 +71,7 @@ pub fn run() {
             commands::get_view_items,
             commands::get_item_details,
             commands::request_thumbnails,
+            commands::get_animation,
             commands::get_item_properties,
             commands::open_video,
             commands::open_web_page,
@@ -234,11 +236,9 @@ fn serve_thumbnail(
     });
 }
 
-/// Answers the window's request for a moving picture to play in a tile:
-/// the file itself, as it is on disk. The address ends in the item's
-/// number, as in `anim://localhost/1234`. Only a file the thumbnail maker
-/// found to be a small moving picture is handed over, and never one that
-/// is online only.
+/// Answers the window's request for the film of a moving picture: its
+/// pictures, made small, side by side in one JPEG (see `get_animation`).
+/// The address ends in the item's number, as in `anim://localhost/1234`.
 fn serve_animation(
     context: UriSchemeContext<'_, tauri::Wry>,
     request: tauri::http::Request<Vec<u8>>,
@@ -250,19 +250,17 @@ fn serve_animation(
         .try_state::<AppState>()
         .and_then(|state| state.thumbnailer.clone().ok());
     tauri::async_runtime::spawn_blocking(move || {
-        let file = match (id, thumbnailer) {
-            (Some(id), Some(thumbnailer)) => thumbnailer.animation(id).ok().flatten(),
+        let film = match (id, thumbnailer) {
+            (Some(id), Some(thumbnailer)) => thumbnailer.film(id).ok().flatten(),
             _ => None,
         };
-        let response = match file {
-            Some((bytes, kind)) => Response::builder()
+        let response = match film {
+            Some(film) => Response::builder()
                 .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, kind)
-                // The web engine is told what it is and not to guess, and
-                // not to keep a copy.
-                .header("X-Content-Type-Options", "nosniff")
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                // The web engine is told not to keep a copy.
                 .header(header::CACHE_CONTROL, "no-store")
-                .body(bytes),
+                .body(film.jpeg.clone()),
             None => Response::builder()
                 .status(StatusCode::NOT_FOUND)
                 .header(header::CACHE_CONTROL, "no-store")
