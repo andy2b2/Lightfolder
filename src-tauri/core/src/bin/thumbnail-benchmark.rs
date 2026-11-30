@@ -1,0 +1,583 @@
+//! Measures how fast thumbnails are made, using the same code the app uses.
+//!
+//!     thumbnail-benchmark camera [--photos 600] [--megapixels 12]
+//!                                [--min-per-second 100] [--workers N]
+//!     thumbnail-benchmark library <folder> [--expect-photos 39000]
+//!                                [--max-plan-seconds 2] [--workers N]
+//!
+//! `camera` makes its own folder of camera-sized JPEGs, because what takes
+//! the time is reading a large photo, and the pretend libraries hold tiny
+//! ones. It measures the plan's targets (v1 plan, section 17): a screenful
+//! of thumbnails not yet made in under 1 second, a screenful already made
+//! in under 0.1 second, and at least 100 a second in the background.
+//!
+//! `library` runs over a library made by `generate-library`, whose pictures
+//! are tiny. That measures everything except reading the photos: drawing up
+//! the list of work for the whole library, answering the window while the
+//! background is busy, and how large the cache grows.
+//!
+//! Both leave nothing behind: the index and thumbnail cache they make are
+//! in a scratch folder that is deleted at the end.
+
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use image::codecs::jpeg::JpegEncoder;
+use image::{Rgb, RgbImage};
+use lightfolder_core::library::Library;
+use lightfolder_core::thumbs::{ThumbState, Thumbnailer, ThumbnailerOptions};
+use lightfolder_core::views::{Sort, SortBy, View};
+
+/// Tiles in a window of 1920 by 1080 at the default tile size.
+const SCREENFUL: usize = 60;
+const SCREENFUL_NEW_SECONDS: f64 = 1.0;
+const SCREENFUL_CACHED_SECONDS: f64 = 0.1;
+
+struct Arguments {
+    mode: Mode,
+    workers: Option<usize>,
+}
+
+enum Mode {
+    Camera {
+        photos: usize,
+        megapixels: f64,
+        min_per_second: f64,
+    },
+    Library {
+        folder: PathBuf,
+        expect_photos: Option<u64>,
+        max_plan_seconds: f64,
+    },
+}
+
+fn main() -> ExitCode {
+    let arguments = match parse(std::env::args().skip(1).collect()) {
+        Ok(arguments) => arguments,
+        Err(problem) => {
+            eprintln!("error: {problem}");
+            eprintln!(
+                "usage: thumbnail-benchmark camera [--photos 600] [--megapixels 12] [--min-per-second 100] [--workers N]"
+            );
+            eprintln!(
+                "       thumbnail-benchmark library <folder> [--expect-photos N] [--max-plan-seconds 2] [--workers N]"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let scratch = std::env::temp_dir().join(format!(
+        "lightfolder-thumbnail-benchmark-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&scratch);
+    let outcome = fs::create_dir_all(&scratch)
+        .map_err(|error| error.to_string())
+        .and_then(|()| match &arguments.mode {
+            Mode::Camera {
+                photos,
+                megapixels,
+                min_per_second,
+            } => camera(
+                &scratch,
+                *photos,
+                *megapixels,
+                *min_per_second,
+                arguments.workers,
+            ),
+            Mode::Library {
+                folder,
+                expect_photos,
+                max_plan_seconds,
+            } => library(
+                &scratch,
+                folder,
+                *expect_photos,
+                *max_plan_seconds,
+                arguments.workers,
+            ),
+        });
+    let _ = fs::remove_dir_all(&scratch);
+
+    match outcome {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(problem) => {
+            eprintln!("error: {problem}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
+    let mut arguments = arguments.into_iter();
+    let mode = arguments.next().ok_or("say `camera` or `library`")?;
+    let mut photos = 600usize;
+    let mut megapixels = 12.0f64;
+    let mut min_per_second = 100.0f64;
+    let mut folder: Option<PathBuf> = None;
+    let mut expect_photos: Option<u64> = None;
+    let mut max_plan_seconds = 2.0f64;
+    let mut workers: Option<usize> = None;
+
+    while let Some(argument) = arguments.next() {
+        let mut number = |name: &str| -> Result<f64, String> {
+            arguments
+                .next()
+                .and_then(|value| value.replace(['_', ','], "").parse::<f64>().ok())
+                .ok_or_else(|| format!("{name} needs a number after it"))
+        };
+        match argument.as_str() {
+            "--photos" => photos = number("--photos")? as usize,
+            "--megapixels" => megapixels = number("--megapixels")?,
+            "--min-per-second" => min_per_second = number("--min-per-second")?,
+            "--expect-photos" => expect_photos = Some(number("--expect-photos")? as u64),
+            "--max-plan-seconds" => max_plan_seconds = number("--max-plan-seconds")?,
+            "--workers" => workers = Some(number("--workers")? as usize),
+            _ if folder.is_none() && !argument.starts_with("--") => {
+                folder = Some(PathBuf::from(argument));
+            }
+            other => return Err(format!("unexpected argument: {other}")),
+        }
+    }
+
+    let mode = match (mode.as_str(), folder) {
+        ("camera", None) => Mode::Camera {
+            photos: photos.max(SCREENFUL * 2),
+            megapixels,
+            min_per_second,
+        },
+        ("library", Some(folder)) => Mode::Library {
+            folder,
+            expect_photos,
+            max_plan_seconds,
+        },
+        ("library", None) => return Err("say which folder holds the library".into()),
+        _ => return Err("say `camera` or `library`".into()),
+    };
+    Ok(Arguments { mode, workers })
+}
+
+fn options(workers: Option<usize>) -> ThumbnailerOptions {
+    match workers {
+        Some(workers) => ThumbnailerOptions::default().with_workers(workers),
+        None => ThumbnailerOptions::default(),
+    }
+}
+
+fn open_library(scratch: &Path, folder: &Path) -> Result<Arc<Library>, String> {
+    let library = Library::open(&scratch.join("index.db"), Arc::new(|| {}))
+        .map_err(|error| error.to_string())?;
+    library
+        .add_folder(folder)
+        .map_err(|error| error.to_string())?;
+    library.wait_for_scans();
+    Ok(library)
+}
+
+fn open_thumbnailer(
+    scratch: &Path,
+    library: &Arc<Library>,
+    options: ThumbnailerOptions,
+) -> Result<Arc<Thumbnailer>, String> {
+    Thumbnailer::open(
+        library.clone(),
+        &scratch.join("thumbs.db"),
+        Arc::new(|_| {}),
+        options,
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Stops a thumbnailer and waits until its cache file is closed.
+fn close(thumbnailer: Arc<Thumbnailer>) {
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+}
+
+fn everything(library: &Library) -> Result<Vec<u32>, String> {
+    library
+        .view_items(
+            View::All,
+            Sort {
+                by: SortBy::Name,
+                descending: false,
+            },
+        )
+        .map_err(|error| error.to_string())
+}
+
+fn cache_megabytes(scratch: &Path) -> f64 {
+    ["thumbs.db", "thumbs.db-wal"]
+        .iter()
+        .filter_map(|name| fs::metadata(scratch.join(name)).ok())
+        .map(|file| file.len())
+        .sum::<u64>() as f64
+        / 1_048_576.0
+}
+
+fn check(passed: &mut bool, ok: bool, text: String) {
+    println!("{}: {text}", if ok { "PASS" } else { "FAIL" });
+    *passed &= ok;
+}
+
+fn camera(
+    scratch: &Path,
+    photos: usize,
+    megapixels: f64,
+    min_per_second: f64,
+    workers: Option<usize>,
+) -> Result<bool, String> {
+    let options_used = options(workers);
+    let worker_count = options_used.workers;
+    drop(options_used);
+
+    // A few different photos, each linked under many names. A link costs no
+    // disk space and reads exactly like a separate file.
+    let photo_folder = scratch.join("Camera");
+    let height = (megapixels * 1_000_000.0 * 3.0 / 4.0).sqrt().round() as u32;
+    let width = height * 4 / 3;
+    let started = Instant::now();
+    let mut original_bytes = 0u64;
+    const ORIGINALS: usize = 6;
+    const PER_FOLDER: usize = 200;
+    let originals_folder = scratch.join("originals");
+    fs::create_dir_all(&originals_folder).map_err(|error| error.to_string())?;
+    for number in 0..ORIGINALS {
+        let jpeg = camera_photo(width, height, number as u32);
+        original_bytes += jpeg.len() as u64;
+        fs::write(originals_folder.join(format!("{number}.jpg")), jpeg)
+            .map_err(|error| error.to_string())?;
+    }
+    for number in 0..photos {
+        let folder = photo_folder.join(format!("Roll {:03}", number / PER_FOLDER + 1));
+        fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let original = originals_folder.join(format!("{}.jpg", number % ORIGINALS));
+        let name = folder.join(format!("IMG_{:04}.JPG", number + 1));
+        if fs::hard_link(&original, &name).is_err() {
+            fs::copy(&original, &name).map_err(|error| error.to_string())?;
+        }
+    }
+    println!(
+        "Made {photos} camera photos of {width} x {height} ({:.1} megapixels, {:.1} MB each on average) in {:.1} s",
+        f64::from(width) * f64::from(height) / 1_000_000.0,
+        original_bytes as f64 / ORIGINALS as f64 / 1_048_576.0,
+        started.elapsed().as_secs_f64()
+    );
+    println!(
+        "Making thumbnails on {worker_count} threads in the background, and one more for tiles on screen"
+    );
+
+    let library = open_library(scratch, &photo_folder)?;
+    let ids = everything(&library)?;
+    if ids.len() != photos {
+        return Err(format!("the scan found {} photos, not {photos}", ids.len()));
+    }
+    let mut passed = true;
+
+    // A screenful that has never been seen, with the next one just below it.
+    let thumbnailer =
+        open_thumbnailer(scratch, &library, options(workers).without_background())?;
+    let (visible, nearby) = (&ids[..SCREENFUL], &ids[SCREENFUL..SCREENFUL * 2]);
+    let started = Instant::now();
+    let answer = thumbnailer
+        .request(visible, &[], None)
+        .map_err(|error| error.to_string())?;
+    if answer.iter().any(|tile| tile.state != ThumbState::Pending) {
+        return Err("a thumbnail existed before it was made".into());
+    }
+    thumbnailer.wait_until_idle();
+    let new_seconds = started.elapsed().as_secs_f64();
+    check(
+        &mut passed,
+        new_seconds <= SCREENFUL_NEW_SECONDS,
+        format!(
+            "a screenful of {SCREENFUL} thumbnails not yet made took {new_seconds:.2} s against a target of {SCREENFUL_NEW_SECONDS} s"
+        ),
+    );
+
+    // The same screenful again: asked about, then every picture fetched.
+    let mut cached_seconds = 0.0f64;
+    let mut thumbnail_bytes = 0usize;
+    for _ in 0..5 {
+        let started = Instant::now();
+        let answer = thumbnailer
+            .request(visible, nearby, None)
+            .map_err(|error| error.to_string())?;
+        for tile in &answer[..SCREENFUL] {
+            if tile.state != ThumbState::Ready {
+                return Err(format!("thumbnail {} was not kept", tile.id));
+            }
+            thumbnail_bytes = thumbnailer
+                .picture(tile.id)
+                .map_err(|error| error.to_string())?
+                .ok_or("a thumbnail went missing")?
+                .len();
+        }
+        cached_seconds = cached_seconds.max(started.elapsed().as_secs_f64());
+        thumbnailer.wait_until_idle();
+    }
+    check(
+        &mut passed,
+        cached_seconds <= SCREENFUL_CACHED_SECONDS,
+        format!(
+            "a screenful already made took {:.1} ms at slowest of 5 against a target of {:.0} ms",
+            cached_seconds * 1000.0,
+            SCREENFUL_CACHED_SECONDS * 1000.0
+        ),
+    );
+    let done_before = thumbnailer.progress();
+    close(thumbnailer);
+
+    // Everything else, in the background.
+    let already = SCREENFUL * 2;
+    let _ = done_before;
+    let started = Instant::now();
+    let thumbnailer = open_thumbnailer(scratch, &library, options(workers))?;
+    thumbnailer.wait_until_idle();
+    let seconds = started.elapsed().as_secs_f64();
+    let progress = thumbnailer.progress();
+    if progress.done != photos as u64 || progress.total != photos as u64 {
+        return Err(format!(
+            "{} of {} thumbnails were made, not {photos}",
+            progress.done, progress.total
+        ));
+    }
+    let per_second = (photos - already) as f64 / seconds;
+    check(
+        &mut passed,
+        per_second >= min_per_second,
+        format!(
+            "{} thumbnails in the background in {seconds:.1} s: {per_second:.0} per second against a target of at least {min_per_second:.0}",
+            photos - already
+        ),
+    );
+    for library_photos in [45_000.0, 180_000.0] {
+        println!(
+            "  At that rate {library_photos:.0} photos take {:.1} minutes (target: under 10)",
+            library_photos / per_second / 60.0
+        );
+    }
+    close(thumbnailer);
+
+    let megabytes = cache_megabytes(scratch);
+    println!(
+        "  The cache holds {megabytes:.1} MB for {photos} photos ({:.1} KB each; the last one was {:.1} KB)",
+        megabytes * 1024.0 / photos as f64,
+        thumbnail_bytes as f64 / 1024.0
+    );
+    report_memory();
+    Ok(passed)
+}
+
+fn library(
+    scratch: &Path,
+    folder: &Path,
+    expect_photos: Option<u64>,
+    max_plan_seconds: f64,
+    workers: Option<usize>,
+) -> Result<bool, String> {
+    println!("Making thumbnails for {}", folder.display());
+    let library = open_library(scratch, folder)?;
+    let ids = everything(&library)?;
+    let mut passed = true;
+
+    // Asking for tiles all through the library while the background is
+    // busy, as scrolling does. Each answer must come back at once, and the
+    // tiles asked for must jump the queue.
+    let started = Instant::now();
+    let thumbnailer = open_thumbnailer(scratch, &library, options(workers))?;
+    let mut slowest_answer = Duration::ZERO;
+    let mut slowest_screenful = Duration::ZERO;
+    let screenfuls = 40;
+    for step in 0..screenfuls {
+        let first = (ids.len().saturating_sub(SCREENFUL * 2)) * step / screenfuls;
+        let visible = &ids[first..(first + SCREENFUL).min(ids.len())];
+        let nearby = &ids[(first + SCREENFUL).min(ids.len())..(first + SCREENFUL * 2).min(ids.len())];
+        let asked = Instant::now();
+        thumbnailer
+            .request(visible, nearby, None)
+            .map_err(|error| error.to_string())?;
+        slowest_answer = slowest_answer.max(asked.elapsed());
+        // Until every visible tile has something final to show.
+        loop {
+            let answer = thumbnailer
+                .request(visible, nearby, None)
+                .map_err(|error| error.to_string())?;
+            if answer[..visible.len().min(answer.len())]
+                .iter()
+                .all(|tile| tile.state != ThumbState::Pending)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        slowest_screenful = slowest_screenful.max(asked.elapsed());
+    }
+    thumbnailer
+        .request(&[], &[], None)
+        .map_err(|error| error.to_string())?;
+    thumbnailer.wait_until_idle();
+    let seconds = started.elapsed().as_secs_f64();
+    let progress = thumbnailer.progress();
+    println!(
+        "  {} thumbnails of tiny pictures in {seconds:.1} s ({:.0} per second); this measures the queue and the cache, not reading large photos",
+        progress.done,
+        progress.done as f64 / seconds
+    );
+    if progress.done != progress.total {
+        return Err(format!(
+            "{} of {} thumbnails were made",
+            progress.done, progress.total
+        ));
+    }
+    if let Some(expect) = expect_photos {
+        check(
+            &mut passed,
+            progress.total == expect,
+            format!(
+                "{} photos can have thumbnails; expected {expect}",
+                progress.total
+            ),
+        );
+    }
+    check(
+        &mut passed,
+        slowest_answer.as_secs_f64() <= SCREENFUL_CACHED_SECONDS,
+        format!(
+            "while busy, the slowest answer about a screenful took {:.1} ms against a target of {:.0} ms",
+            slowest_answer.as_secs_f64() * 1000.0,
+            SCREENFUL_CACHED_SECONDS * 1000.0
+        ),
+    );
+    check(
+        &mut passed,
+        slowest_screenful.as_secs_f64() <= SCREENFUL_NEW_SECONDS,
+        format!(
+            "while busy, the slowest screenful of tiny pictures was ready in {:.0} ms against a target of {:.0} ms",
+            slowest_screenful.as_secs_f64() * 1000.0,
+            SCREENFUL_NEW_SECONDS * 1000.0
+        ),
+    );
+    close(thumbnailer);
+
+    // Starting again with everything made: the list of work is drawn up for
+    // the whole library and found to be empty.
+    let started = Instant::now();
+    let thumbnailer = open_thumbnailer(scratch, &library, options(workers))?;
+    thumbnailer.wait_until_idle();
+    let plan_seconds = started.elapsed().as_secs_f64();
+    check(
+        &mut passed,
+        plan_seconds <= max_plan_seconds,
+        format!(
+            "starting with every thumbnail made, checking all {} items took {plan_seconds:.2} s against a limit of {max_plan_seconds} s",
+            ids.len()
+        ),
+    );
+    close(thumbnailer);
+
+    let megabytes = cache_megabytes(scratch);
+    println!(
+        "  The cache holds {megabytes:.1} MB for {} thumbnails of tiny pictures",
+        progress.total
+    );
+    report_memory();
+    Ok(passed)
+}
+
+/// A picture with the detail of a real photograph: broad areas of colour,
+/// texture at several scales, and sensor grain. Flat pictures would be far
+/// quicker to read than a real photo and flatter the results.
+fn camera_photo(width: u32, height: u32, seed: u32) -> Vec<u8> {
+    let mut grain = 0x9E37_79B9u32 ^ seed.wrapping_mul(0x85EB_CA6B) | 1;
+    let phase = seed as f32 * 1.7;
+    let picture = RgbImage::from_fn(width, height, |x, y| {
+        let (fx, fy) = (x as f32 / width as f32, y as f32 / height as f32);
+        let broad = (fx * 3.1 + phase).sin() * (fy * 2.3 - phase).cos();
+        let middle = (fx * 41.0 + fy * 17.0 + phase).sin() * (fy * 53.0 - fx * 11.0).cos();
+        let fine = (fx * 611.0 + phase).sin() * (fy * 733.0).sin();
+        grain ^= grain << 13;
+        grain ^= grain >> 17;
+        grain ^= grain << 5;
+        let noise = (grain & 0xFF) as f32 / 255.0 - 0.5;
+        let light = 0.5 + 0.28 * broad + 0.12 * middle + 0.05 * fine + 0.045 * noise;
+        let channel = |tint: f32| ((light + tint * (fy - 0.5)) * 255.0).clamp(0.0, 255.0) as u8;
+        Rgb([channel(0.25), channel(0.05), channel(-0.3)])
+    });
+    let mut jpeg = Cursor::new(Vec::new());
+    JpegEncoder::new_with_quality(&mut jpeg, 93)
+        .encode_image(&picture)
+        .expect("writing a JPEG to memory cannot fail");
+    jpeg.into_inner()
+}
+
+fn report_memory() {
+    match peak_memory_bytes() {
+        Some(bytes) => println!(
+            "  Most memory used at any moment: {:.0} MB (the whole app's target is under 400 MB)",
+            bytes as f64 / 1_048_576.0
+        ),
+        None => println!("  Memory use could not be read on this system"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn peak_memory_bytes() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kilobytes * 1024)
+}
+
+#[cfg(target_os = "macos")]
+fn peak_memory_bytes() -> Option<u64> {
+    use std::ffi::{c_int, c_long};
+
+    /// `struct rusage` from `<sys/resource.h>`: two times, then 14 numbers,
+    /// the first of which is the peak memory in bytes.
+    #[repr(C)]
+    struct Usage {
+        times: [[c_long; 2]; 2],
+        peak_memory: c_long,
+        rest: [c_long; 13],
+    }
+    unsafe extern "C" {
+        fn getrusage(who: c_int, usage: *mut Usage) -> c_int;
+    }
+    let mut usage = Usage {
+        times: [[0; 2]; 2],
+        peak_memory: 0,
+        rest: [0; 13],
+    };
+    // SAFETY: `usage` is the size and layout the system writes; 0 asks
+    // about this process.
+    let outcome = unsafe { getrusage(0, &mut usage) };
+    (outcome == 0).then_some(usage.peak_memory as u64)
+}
+
+#[cfg(windows)]
+fn peak_memory_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    // SAFETY: the structure is plain numbers, so all zeroes is a valid
+    // value, and the call is told its exact size.
+    unsafe {
+        let mut counters: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        (K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) != 0)
+            .then_some(counters.PeakWorkingSetSize as u64)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn peak_memory_bytes() -> Option<u64> {
+    None
+}

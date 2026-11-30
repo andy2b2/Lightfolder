@@ -87,8 +87,11 @@ pub enum ThumbEvent {
 pub type ThumbListener = Arc<dyn Fn(ThumbEvent) + Send + Sync>;
 
 pub struct ThumbnailerOptions {
-    /// How many thumbnails are made at once.
+    /// How many thumbnails are made at once in the background.
     pub workers: usize,
+    /// Extra threads that only ever work on the tiles the window is
+    /// showing, so that a screenful uses every processor.
+    pub(crate) tile_workers: usize,
     /// Whether to work through the whole library when no tile is waiting.
     pub background: bool,
     pub(crate) disk: Arc<dyn Disk>,
@@ -100,12 +103,28 @@ pub struct ThumbnailerOptions {
     pub(crate) recheck_after: Duration,
 }
 
+impl ThumbnailerOptions {
+    pub fn with_workers(mut self, workers: usize) -> Self {
+        self.workers = workers.max(1);
+        self
+    }
+
+    /// Only the tiles the window asks for are worked on.
+    pub fn without_background(mut self) -> Self {
+        self.background = false;
+        self
+    }
+}
+
 impl Default for ThumbnailerOptions {
     fn default() -> Self {
-        // One processor is left for the window, so scrolling stays smooth.
+        // Background work leaves one processor for the window, so scrolling
+        // stays smooth. Tiles on screen get that one as well: the sooner
+        // they are done, the sooner the window has nothing to wait for.
         let processors = thread::available_parallelism().map_or(2, |count| count.get());
         ThumbnailerOptions {
             workers: processors.saturating_sub(1).clamp(1, 16),
+            tile_workers: 1,
             background: true,
             disk: Arc::new(RealDisk),
             replan_after: Duration::from_secs(1),
@@ -246,12 +265,14 @@ impl Thumbnailer {
         });
 
         let mut workers = thumbnailer.workers.lock().unwrap();
-        for number in 0..thumbnailer.options.workers.max(1) {
+        let general = thumbnailer.options.workers.max(1);
+        for number in 0..general + thumbnailer.options.tile_workers {
             let thumbnailer = thumbnailer.clone();
+            let tiles_only = number >= general;
             workers.push(
                 thread::Builder::new()
                     .name(format!("thumbnails-{number}"))
-                    .spawn(move || thumbnailer.run_worker())?,
+                    .spawn(move || thumbnailer.run_worker(tiles_only))?,
             );
         }
         drop(workers);
@@ -426,14 +447,14 @@ impl Thumbnailer {
         tiles_done && background_done
     }
 
-    fn run_worker(&self) {
+    fn run_worker(&self, tiles_only: bool) {
         disk::forbid_downloads_on_this_thread();
         let mut state = self.lock();
         loop {
             if state.stop {
                 return;
             }
-            match self.next_job(&mut state) {
+            match self.next_job(&mut state, tiles_only) {
                 Next::Item(id) => {
                     drop(state);
                     let outcome = self.make(id);
@@ -484,7 +505,7 @@ impl Thumbnailer {
 
     /// Picks what a free worker should do: a tile on screen, else a tile
     /// just off screen, else the background work.
-    fn next_job(&self, state: &mut State) -> Next {
+    fn next_job(&self, state: &mut State, tiles_only: bool) -> Next {
         while let Some(id) = state
             .visible
             .pop_front()
@@ -495,7 +516,7 @@ impl Thumbnailer {
                 return Next::Item(id);
             }
         }
-        if !self.options.background {
+        if tiles_only || !self.options.background {
             return Next::Wait(None);
         }
 

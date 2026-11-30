@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn a_landscape_photo_becomes_320_wide() {
-        let thumbnail = thumbnail_of(&encoded(&red_and_blue(4000, 3000), ImageFormat::Jpeg)).unwrap();
+        let thumbnail = thumbnail_of(&encoded(&red_and_blue(2816, 2112), ImageFormat::Jpeg)).unwrap();
 
         assert_eq!(thumbnail.dimensions(), (320, 240));
         assert!(is_red(thumbnail.get_pixel(40, 120)));
@@ -317,11 +317,11 @@ mod tests {
     fn sizes_that_do_not_divide_evenly_keep_their_shape() {
         // 4:3 and 3:2 cameras, a phone panorama, and a size just over 320.
         for (width, height, expected) in [
-            (4032, 3024, (320, 240)),
-            (6000, 4000, (320, 213)),
-            (5000, 700, (320, 45)),
+            (2592, 1944, (320, 240)),
+            (3000, 2000, (320, 213)),
+            (3000, 420, (320, 45)),
             (321, 321, (320, 320)),
-            (700, 5000, (45, 320)),
+            (420, 3000, (45, 320)),
         ] {
             let thumbnail =
                 thumbnail_of(&encoded(&red_and_blue(width, height), ImageFormat::Jpeg)).unwrap();

@@ -112,6 +112,7 @@ impl Fixture {
             Arc::new(move |event| events.lock().unwrap().push(event)),
             ThumbnailerOptions {
                 workers,
+                tile_workers: 0,
                 background,
                 disk: self.disk.clone(),
                 replan_after: Duration::ZERO,
