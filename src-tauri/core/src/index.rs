@@ -49,6 +49,17 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (folder_id, name)
     );
     ",
+    // Version 2: a random name for this index. The thumbnail cache records
+    // the name of the index it belongs to, so thumbnails made for one index
+    // can never be shown for the items of another.
+    "
+    CREATE TABLE about (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;
+
+    INSERT INTO about (key, value) VALUES ('index_id', lower(hex(randomblob(16))));
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -66,22 +77,31 @@ pub struct Index {
 impl Index {
     /// Opens the index file, creating or upgrading it as needed.
     pub fn open(path: &Path) -> Result<Index> {
+        Index::open_with(path, MIGRATIONS, "index-writer")
+    }
+
+    /// Opens a file with a layout of its own. The thumbnail cache is kept
+    /// in a second file that works the same way as the index.
+    pub(crate) fn open_with(
+        path: &Path,
+        migrations: &'static [&'static str],
+        writer_name: &str,
+    ) -> Result<Index> {
         let mut connection = Connection::open(path)?;
         configure(&connection)?;
         // WAL lets reads carry on while a write is in progress.
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
-        migrate(&mut connection)?;
+        migrate(&mut connection, migrations)?;
 
         let (writer, jobs) = mpsc::channel::<WriteJob>();
-        let writer_thread =
-            thread::Builder::new()
-                .name("index-writer".into())
-                .spawn(move || {
-                    for job in jobs {
-                        job(&mut connection);
-                    }
-                })?;
+        let writer_thread = thread::Builder::new()
+            .name(writer_name.into())
+            .spawn(move || {
+                for job in jobs {
+                    job(&mut connection);
+                }
+            })?;
 
         Ok(Index {
             path: path.to_path_buf(),
@@ -161,15 +181,13 @@ fn configure(connection: &Connection) -> rusqlite::Result<()> {
     connection.pragma_update(None, "foreign_keys", true)
 }
 
-fn migrate(connection: &mut Connection) -> Result<()> {
+fn migrate(connection: &mut Connection, migrations: &[&str]) -> Result<()> {
+    let supported = migrations.len() as u32;
     let found: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if found > LAYOUT_VERSION {
-        return Err(Error::IndexTooNew {
-            found,
-            supported: LAYOUT_VERSION,
-        });
+    if found > supported {
+        return Err(Error::IndexTooNew { found, supported });
     }
-    for (step, migration) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+    for (step, migration) in migrations.iter().enumerate().skip(found as usize) {
         let transaction = connection.transaction()?;
         transaction.execute_batch(migration)?;
         transaction.pragma_update(None, "user_version", step as u32 + 1)?;

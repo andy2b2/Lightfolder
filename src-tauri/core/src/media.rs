@@ -27,11 +27,13 @@ impl MediaKind {
     }
 }
 
-const PHOTO_EXTENSIONS: &[&str] = &[
-    // Common photos
-    "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp", // iPhone photos
-    "heic", "heif", // Camera RAW
-    "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf",
+/// The formats the core decodes itself (v1 plan, section 8).
+const COMMON_PHOTO_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp"];
+
+/// iPhone photos and camera RAW files. Listed now; their thumbnails arrive
+/// in a later milestone.
+const OTHER_PHOTO_EXTENSIONS: &[&str] = &[
+    "heic", "heif", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf",
 ];
 
 const VIDEO_EXTENSIONS: &[&str] = &[
@@ -45,13 +47,25 @@ pub fn media_kind(file_name: &str) -> Option<MediaKind> {
         return None;
     }
     let extension = extension.to_ascii_lowercase();
-    if PHOTO_EXTENSIONS.contains(&extension.as_str()) {
+    let extension = extension.as_str();
+    if COMMON_PHOTO_EXTENSIONS.contains(&extension) || OTHER_PHOTO_EXTENSIONS.contains(&extension) {
         Some(MediaKind::Photo)
-    } else if VIDEO_EXTENSIONS.contains(&extension.as_str()) {
+    } else if VIDEO_EXTENSIONS.contains(&extension) {
         Some(MediaKind::Video)
     } else {
         None
     }
+}
+
+/// Says whether a file name is a photo in one of the common formats, the
+/// ones that can have a thumbnail today.
+pub fn is_common_photo(file_name: &str) -> bool {
+    file_name.rsplit_once('.').is_some_and(|(stem, extension)| {
+        !stem.is_empty()
+            && COMMON_PHOTO_EXTENSIONS
+                .iter()
+                .any(|common| extension.eq_ignore_ascii_case(common))
+    })
 }
 
 #[cfg(test)]
