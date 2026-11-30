@@ -30,6 +30,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const DRIVER = "http://127.0.0.1:4444";
 
+// The folder list only draws the rows in view and a few either side, however
+// many folders there are. More rows than this in the page means it does not.
+const MOST_FOLDER_ROWS_DRAWN = 400;
+
 function parseArguments(argv) {
   const options = {
     program: null,
@@ -255,7 +259,8 @@ function describeThumbnails(done) {
 
 /**
  * Switches the folder list to "By date" or "Tree", and times how long until
- * the window has drawn it. Says how many folders and groups it then lists.
+ * the window has drawn it. Says how many rows the list then has, and how
+ * many of them are in the page: only the rows in view should be.
  */
 function timeFolderListing(label, done) {
   const list = document.querySelector(".folder-list");
@@ -274,12 +279,49 @@ function timeFolderListing(label, done) {
       done({
         milliseconds: performance.now() - started,
         pressed: button.getAttribute("aria-pressed") === "true",
-        folders: list.querySelectorAll("li button.folder").length,
+        rows: [...list.querySelectorAll(".folder-rows")].reduce(
+          (rows, part) => rows + Number(part.dataset.rows),
+          0,
+        ),
+        drawn: list.querySelectorAll(".folder-rows > li").length,
         groups: list.querySelectorAll("section").length,
         first: list.querySelector("li button.folder .folder-name")?.textContent ?? null,
       }),
     ),
   );
+}
+
+/**
+ * Scrolls the folder list from top to bottom to find the folder with the
+ * most items, and leaves the list scrolled to it. The list only draws the
+ * rows in view, so this is the only way to read every row.
+ */
+function showBiggestFolder(done) {
+  const scroller = document.querySelector(".sidebar");
+  const count = (row) =>
+    Number(row.querySelector(".folder-count").textContent.replaceAll(",", ""));
+  const furthest = () => scroller.scrollHeight - scroller.clientHeight;
+  let biggest = null;
+  function look() {
+    for (const row of scroller.querySelectorAll(".folder-rows button.folder")) {
+      if (biggest === null || count(row) > biggest.items) {
+        biggest = {
+          items: count(row),
+          name: row.querySelector(".folder-name").textContent,
+          at: scroller.scrollTop,
+        };
+      }
+    }
+    if (scroller.scrollTop >= furthest() - 1) {
+      if (biggest) scroller.scrollTop = biggest.at;
+      requestAnimationFrame(() => requestAnimationFrame(() => done(biggest ?? { error: "the folder list is empty" })));
+      return;
+    }
+    scroller.scrollTop = Math.min(furthest(), scroller.scrollTop + Math.max(100, scroller.clientHeight));
+    requestAnimationFrame(() => requestAnimationFrame(look));
+  }
+  scroller.scrollTop = 0;
+  requestAnimationFrame(() => requestAnimationFrame(look));
 }
 
 /**
@@ -315,6 +357,7 @@ function timeUntilShown(action, done) {
     sortSmallest: { run: () => chooseSort("size-smallest"), changes: firstItemId },
     openBiggestFolder: {
       run: () => {
+        // The rows in view, which `showBiggestFolder` has scrolled to.
         const rows = [...document.querySelectorAll(".folder-list li button.folder")];
         const count = (row) =>
           Number(row.querySelector(".folder-count").textContent.replaceAll(",", ""));
@@ -549,6 +592,7 @@ async function main() {
     ];
     const firstTiles = {};
     for (const [name, action] of timings) {
+      if (action === "openBiggestFolder") must(await inWindow(showBiggestFolder));
       const shown = must(await inWindow(timeUntilShown, action));
       const status = shown.status.replace(/,? ?Version.*/, "").trim();
       firstTiles[action] = shown.firstTile;
@@ -572,21 +616,21 @@ async function main() {
       fail(`sorting by date, oldest first, again starts with ${firstTiles.sortOldest}, not ${seen.firstTile} as at the start.`);
     }
 
-    const listings = {};
     for (const label of ["Tree", "By date"]) {
       const listed = must(await inWindow(timeFolderListing, label));
-      listings[label] = listed;
       say(
         `  List folders as “${label}”: ${listed.milliseconds.toFixed(0)} ms ` +
-          `(${listed.folders.toLocaleString("en")} folders in ${listed.groups} groups; first ${listed.first})`,
+          `(${listed.rows.toLocaleString("en")} rows in ${listed.groups} groups, ` +
+          `${listed.drawn} of them drawn; first ${listed.first})`,
       );
       if (!listed.pressed) fail(`The folder list did not switch to “${label}”.`);
-    }
-    if (listings.Tree.folders === 0 || listings.Tree.folders !== listings["By date"].folders) {
-      fail(
-        `The tree lists ${listings.Tree.folders} folders and the list by date ${listings["By date"].folders}; ` +
-          "both should list every folder that holds photos or videos.",
-      );
+      if (listed.rows === 0 || listed.drawn === 0) fail(`Listed as “${label}”, the folder list is empty.`);
+      if (listed.drawn > MOST_FOLDER_ROWS_DRAWN) {
+        fail(
+          `Listed as “${label}”, ${listed.drawn} rows of folders are in the page; only the rows in view ` +
+            `should be, at most ${MOST_FOLDER_ROWS_DRAWN}.`,
+        );
+      }
     }
 
     if (options.screenshot) {

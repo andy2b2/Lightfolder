@@ -1,5 +1,7 @@
 // Works out the two ways the folder list can be laid out: "By date", a flat
-// list grouped by year, and "Tree", folders nested as they are on disk.
+// list grouped by year, and "Tree", folders nested as they are on disk. Also
+// works out which rows of a long list are in view, so that only those are
+// drawn.
 
 import type { Folder, LibraryFolder } from "./core";
 
@@ -141,4 +143,64 @@ export function folderTree(libraryFolder: LibraryFolder): TreeNode[] {
   };
   inOrder(top);
   return own ? [own, ...top] : top;
+}
+
+/** One row of the tree as it is drawn: a folder and how deep it is nested. */
+export interface TreeRow {
+  node: TreeNode;
+  /** 0 for the top level. */
+  depth: number;
+}
+
+/**
+ * The tree as the rows to draw, top to bottom: what is inside a closed row
+ * is left out.
+ */
+export function treeRows(
+  nodes: TreeNode[],
+  closed: ReadonlySet<string>,
+): TreeRow[] {
+  const rows: TreeRow[] = [];
+  const add = (level: TreeNode[], depth: number) => {
+    for (const node of level) {
+      rows.push({ node, depth });
+      if (!closed.has(node.key)) add(node.children, depth + 1);
+    }
+  };
+  add(nodes, 0);
+  return rows;
+}
+
+/** Part of a list of rows: from `first` up to, not including, `end`. */
+export interface RowRange {
+  first: number;
+  end: number;
+}
+
+/**
+ * Rows are drawn in steps of this many, so that scrolling by a row or two
+ * does not draw the list again.
+ */
+const ROW_STEP = 10;
+/** Rows kept drawn above and below what is in view, ready to scroll to. */
+const ROWS_TO_SPARE = 20;
+
+/**
+ * Which rows of a list to draw. `top` is how far the top of what is in view
+ * is below the top of the list, in pixels (negative while the list starts
+ * further down than that), and `height` how much is in view.
+ */
+export function rowsInView(
+  top: number,
+  height: number,
+  count: number,
+  rowHeight: number,
+): RowRange {
+  const firstInView = Math.floor(top / rowHeight);
+  const endInView = Math.ceil((top + height) / rowHeight);
+  const first =
+    Math.floor((firstInView - ROWS_TO_SPARE) / ROW_STEP) * ROW_STEP;
+  const end = Math.ceil((endInView + ROWS_TO_SPARE) / ROW_STEP) * ROW_STEP;
+  const clamp = (row: number) => Math.min(count, Math.max(0, row));
+  return { first: clamp(first), end: clamp(end) };
 }

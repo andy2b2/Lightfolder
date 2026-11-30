@@ -147,6 +147,20 @@ input[type="range"] {
   list-style: none;
 }
 
+/* Rows of folders. Only the rows in view are in the page; the list is given
+   the height of all of them, and its top is padded past the rows above. So
+   every row has to be exactly this tall, which FolderList.tsx also knows. */
+.folder-list .folder-rows {
+  box-sizing: border-box;
+}
+
+.folder-rows > li,
+.folder-rows .folder,
+.tree-row {
+  box-sizing: border-box;
+  height: 27px;
+}
+
 .library-folder,
 .folder {
   display: flex;
@@ -220,7 +234,6 @@ input[type="range"] {
   display: flex;
   align-items: center;
   width: 100%;
-  box-sizing: border-box;
 }
 
 .tree-row .folder {

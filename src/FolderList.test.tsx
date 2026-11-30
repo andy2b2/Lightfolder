@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import App from "./App";
 import type { Folder, Library } from "./core";
 import { callsTo, fakeCore } from "./testing/fakeCore";
@@ -65,9 +65,7 @@ function groups(list: HTMLElement): [string | null, string[]][] {
       group.getAttribute("aria-label"),
       within(group)
         .queryAllByRole("listitem")
-        // A row of the tree holds the rows inside it too. Its own text is
-        // that of its first line.
-        .map((row) => row.firstElementChild?.textContent ?? ""),
+        .map((row) => row.textContent ?? ""),
     ]);
 }
 
@@ -139,6 +137,12 @@ test("“Tree” lists folders inside one another, as they are on disk", async (
 
   expect(listing(list, "Tree")).toHaveAttribute("aria-pressed", "true");
   expect(listing(list, "By date")).toHaveAttribute("aria-pressed", "false");
+  // How deep each row is nested.
+  expect(
+    within(within(list).getByRole("region", { name: "Pictures" }))
+      .getAllByRole("listitem")
+      .map((row) => row.getAttribute("aria-level")),
+  ).toEqual(["1", "1", "1", "2", "2", "3"]);
   expect(groups(list)).toEqual([
     [
       "Pictures",
@@ -340,4 +344,120 @@ test("a folder with no date at all is listed last", async () => {
     ["2021", ["Family10"]],
     ["No date", ["Odd5"]],
   ]);
+});
+
+/** A library folder with this many folders, "Folder 0" being the newest. */
+function manyFolders(count: number): Library {
+  return {
+    totalItems: count,
+    libraryFolders: [
+      {
+        id: 1,
+        path: "/Users/me/Pictures",
+        name: "Pictures",
+        itemCount: count,
+        scan: { state: "done" },
+        folders: Array.from({ length: count }, (_, index) => ({
+          id: 100 + index,
+          relPath: `Folder ${index}`,
+          itemCount: 1,
+          dateMs: Date.UTC(2020, 11, 31) - index * 60_000,
+        })),
+      },
+    ],
+  };
+}
+
+const ROW_HEIGHT = 27;
+let style: HTMLStyleElement | null = null;
+
+/**
+ * Stands in for the layout the test browser does not do: the sidebar shows
+ * `height` pixels and scrolls, and the rows of folders start `rowsStart`
+ * pixels down inside it.
+ */
+function layOutSidebar(height: number, rowsStart: number) {
+  style = document.createElement("style");
+  style.textContent = ".sidebar { overflow-y: auto; }";
+  document.head.append(style);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      const sidebar = this.closest(".sidebar");
+      const top = this === sidebar ? 0 : rowsStart - (sidebar?.scrollTop ?? 0);
+      return new DOMRect(0, top, 280, this === sidebar ? height : 0);
+    },
+  );
+}
+
+afterEach(() => {
+  style?.remove();
+  style = null;
+  vi.restoreAllMocks();
+});
+
+function rowNames(list: HTMLElement): string[] {
+  return within(list)
+    .queryAllByRole("listitem")
+    .map((row) => row.textContent ?? "");
+}
+
+test("of a long list, only the folders in view and some either side are drawn", async () => {
+  layOutSidebar(600, 100);
+  fakeCore(manyFolders(3_000));
+  render(<App />);
+  const list = await folderList();
+  const sidebar = list.closest<HTMLElement>(".sidebar")!;
+  const rows = within(list).getByRole("region", { name: "2020" })
+    .lastElementChild as HTMLElement;
+
+  // 500 pixels of the rows are in view: 19 rows, and 20 to spare.
+  expect(rowNames(list)).toHaveLength(40);
+  expect(rowNames(list)[0]).toBe("Folder 01");
+  // The list is as tall as all 3,000 rows, so the scroll bar is right.
+  expect(rows).toHaveStyle({ height: `${3_000 * ROW_HEIGHT}px` });
+
+  // Scroll down to row 1,000.
+  sidebar.scrollTop = 100 + 1_000 * ROW_HEIGHT;
+  fireEvent.scroll(sidebar);
+
+  expect(rowNames(list)).toHaveLength(70);
+  expect(rowNames(list)[0]).toBe("Folder 9801");
+  expect(rowNames(list)[69]).toBe("Folder 10491");
+  // The rows drawn sit where they would if every row above were drawn.
+  expect(rows).toHaveStyle({ paddingTop: `${980 * ROW_HEIGHT}px` });
+
+  // The tree is drawn the same way, and from where the list now is.
+  fireEvent.click(listing(list, "Tree"));
+  expect(rowNames(list)).toHaveLength(70);
+  expect(rowNames(list)[0]).toBe("Folder 9801");
+});
+
+test("closing a folder of a long tree keeps the rows below it in step", async () => {
+  layOutSidebar(600, 100);
+  const library = manyFolders(400);
+  const [pictures] = library.libraryFolders;
+  // Folders 0 to 199 go inside "Early", the rest stay at the top level.
+  pictures.folders = pictures.folders.map((folder, index) =>
+    index < 200 ? { ...folder, relPath: `Early/${folder.relPath}` } : folder,
+  );
+  fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  fireEvent.click(listing(list, "Tree"));
+
+  expect(rowNames(list).slice(0, 3)).toEqual([
+    "▾Early",
+    "Folder 01",
+    "Folder 11",
+  ]);
+  expect(rowNames(list)).toHaveLength(40);
+
+  fireEvent.click(within(list).getByRole("button", { name: /Early/ }));
+
+  expect(rowNames(list).slice(0, 3)).toEqual([
+    "▸Early",
+    "Folder 2001",
+    "Folder 2011",
+  ]);
+  expect(rowNames(list)).toHaveLength(40);
 });

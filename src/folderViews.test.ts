@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import type { Folder, LibraryFolder } from "./core";
-import { folderTree, foldersByDate, type TreeNode } from "./folderViews";
+import {
+  folderTree,
+  foldersByDate,
+  rowsInView,
+  treeRows,
+  type TreeNode,
+} from "./folderViews";
 
 const at = (year: number, month = 6, day = 15) =>
   Date.UTC(year, month - 1, day, 12);
@@ -165,4 +171,67 @@ test("Windows paths keep their backslashes", () => {
   expect(
     folderTree(libraryFolder(2, "D:\\", [["Photos", at(2019)]]))[0].path,
   ).toBe("D:\\Photos");
+});
+
+test("the tree's rows leave out what is inside a closed folder", () => {
+  const tree = folderTree(
+    libraryFolder(1, "/Users/me/Pictures", [
+      ["2018/Skiing", at(2018)],
+      ["2019/Lisbon", at(2019)],
+      ["2019/Lisbon/Day 1", at(2019)],
+      ["2020", at(2020)],
+    ]),
+  );
+  const rows = (closed: string[]) =>
+    treeRows(tree, new Set(closed)).map(
+      ({ node, depth }) => "  ".repeat(depth) + node.name,
+    );
+
+  expect(rows([])).toEqual([
+    "2018",
+    "  Skiing",
+    "2019",
+    "  Lisbon",
+    "    Day 1",
+    "2020",
+  ]);
+  expect(rows(["1/2019"])).toEqual(["2018", "  Skiing", "2019", "2020"]);
+  // Closing a folder inside a closed folder changes nothing until the
+  // outer one is opened again.
+  expect(rows(["1/2019", "1/2019/Lisbon"])).toEqual(rows(["1/2019"]));
+  expect(rows(["1/2019/Lisbon"])).toEqual([
+    "2018",
+    "  Skiing",
+    "2019",
+    "  Lisbon",
+    "2020",
+  ]);
+});
+
+test("only the rows in view, and some either side, are to be drawn", () => {
+  // 5,000 rows of 27 pixels, 600 pixels of them in view: 23 rows.
+  const rows = (top: number, count = 5_000) => rowsInView(top, 600, count, 27);
+
+  expect(rows(0)).toEqual({ first: 0, end: 50 });
+  // Scrolled down to row 1,000.
+  expect(rows(27_000)).toEqual({ first: 980, end: 1_050 });
+  // Scrolling by a row or two draws nothing new.
+  expect(rows(27_054)).toEqual(rows(27_000));
+  expect(rows(27_300)).toEqual({ first: 990, end: 1_060 });
+  // At the very end.
+  expect(rows(5_000 * 27 - 600)).toEqual({ first: 4_950, end: 5_000 });
+  // A short list is drawn whole.
+  expect(rows(0, 7)).toEqual({ first: 0, end: 7 });
+  expect(rows(0, 0)).toEqual({ first: 0, end: 0 });
+});
+
+test("a list that is out of view has no rows to draw", () => {
+  const rows = (top: number) => rowsInView(top, 600, 5_000, 27);
+
+  // The list starts 2,000 pixels below the top of what is in view.
+  expect(rows(-2_000)).toEqual({ first: 0, end: 0 });
+  // It starts just below what is in view: its first rows are ready.
+  expect(rows(-700)).toEqual({ first: 0, end: 20 });
+  // The whole list has been scrolled past.
+  expect(rows(5_000 * 27 + 2_000)).toEqual({ first: 5_000, end: 5_000 });
 });

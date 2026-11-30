@@ -1,10 +1,21 @@
-import { useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Folder, LibraryFolder, View } from "./core";
 import {
   folderTree,
   foldersByDate,
+  rowsInView,
+  treeRows,
   type ListedFolder,
-  type TreeNode,
+  type RowRange,
+  type TreeRow,
 } from "./folderViews";
 import { countOf, formatCount } from "./format";
 
@@ -27,6 +38,9 @@ const LISTINGS: { listing: Listing; label: string; title: string }[] = [
 /** How far each level of the tree is set in from the one above, in pixels. */
 const TREE_INDENT = 14;
 
+/** How tall every row of the list is, in pixels. `App.css` sets the same. */
+const ROW_HEIGHT = 27;
+
 interface FolderListProps {
   libraryFolders: LibraryFolder[];
   totalItems: number;
@@ -40,8 +54,13 @@ interface FolderListProps {
  * The left-hand list: "All photos", then the folders that hold photos or
  * videos, either by date or as a tree. Clicking a folder shows it in the
  * grid.
+ *
+ * A library can have thousands of folders, so only the rows in view (and a
+ * few either side) are drawn; see `Rows`. And the list is only drawn again
+ * when something it shows has changed, not each time the rest of the window
+ * is.
  */
-export default function FolderList({
+export default memo(function FolderList({
   libraryFolders,
   totalItems,
   view,
@@ -118,7 +137,7 @@ export default function FolderList({
       )}
     </nav>
   );
-}
+});
 
 interface FoldersByDateProps {
   libraryFolders: LibraryFolder[];
@@ -153,17 +172,15 @@ function FoldersByDate({
         return (
           <section key={heading} aria-label={heading}>
             <h2 className="year-heading">{heading}</h2>
-            <ul>
-              {folders.map((listed) => (
-                <li key={listed.folder.id}>
-                  <FolderButton
-                    listed={listed}
-                    open={listed.folder.id === openFolderId}
-                    onOpen={onOpen}
-                  />
-                </li>
-              ))}
-            </ul>
+            <Rows rows={folders} keyOf={(listed) => listed.folder.id}>
+              {(listed) => (
+                <FolderButton
+                  listed={listed}
+                  open={listed.folder.id === openFolderId}
+                  onOpen={onOpen}
+                />
+              )}
+            </Rows>
           </section>
         );
       })}
@@ -179,78 +196,177 @@ interface FolderTreeProps {
   onToggle: (key: string) => void;
 }
 
-function FolderTree({ libraryFolder, ...rest }: FolderTreeProps) {
+function FolderTree({
+  libraryFolder,
+  openFolderId,
+  closed,
+  onOpen,
+  onToggle,
+}: FolderTreeProps) {
   const nodes = useMemo(() => folderTree(libraryFolder), [libraryFolder]);
-  if (nodes.length === 0) return null;
-  return <TreeRows nodes={nodes} depth={0} {...rest} />;
-}
-
-interface TreeRowsProps extends Omit<FolderTreeProps, "libraryFolder"> {
-  nodes: TreeNode[];
-  depth: number;
-}
-
-function TreeRows({ nodes, depth, ...rest }: TreeRowsProps) {
-  const { openFolderId, closed, onOpen, onToggle } = rest;
-  const indent = { paddingLeft: 8 + depth * TREE_INDENT };
+  const rows = useMemo(() => treeRows(nodes, closed), [nodes, closed]);
+  if (rows.length === 0) return null;
   return (
-    <ul>
-      {nodes.map((node) => {
-        const hasChildren = node.children.length > 0;
-        const expanded = hasChildren && !closed.has(node.key);
-        const arrow = expanded ? "▾" : "▸";
-        return (
-          <li key={node.key}>
-            {node.folder === null ? (
-              // A folder that only holds other folders: there is nothing
-              // of its own to show, so clicking it opens or closes it.
-              <button
-                type="button"
-                className="tree-row tree-branch"
-                style={indent}
-                title={node.path}
-                aria-expanded={expanded}
-                onClick={() => onToggle(node.key)}
-              >
-                <span className="tree-arrow" aria-hidden="true">
-                  {arrow}
-                </span>
-                <span className="folder-name">{node.name}</span>
-              </button>
-            ) : (
-              <div className="tree-row" style={indent}>
-                {hasChildren ? (
-                  <button
-                    type="button"
-                    className="tree-arrow"
-                    aria-expanded={expanded}
-                    aria-label={`Folders inside ${node.name}`}
-                    onClick={() => onToggle(node.key)}
-                  >
-                    {arrow}
-                  </button>
-                ) : (
-                  <span className="tree-arrow" aria-hidden="true" />
-                )}
-                <FolderButton
-                  listed={{
-                    folder: node.folder,
-                    name: node.name,
-                    path: node.path,
-                  }}
-                  open={node.folder.id === openFolderId}
-                  onOpen={onOpen}
-                />
-              </div>
-            )}
-            {expanded && (
-              <TreeRows nodes={node.children} depth={depth + 1} {...rest} />
-            )}
-          </li>
-        );
-      })}
+    <Rows
+      rows={rows}
+      keyOf={({ node }) => node.key}
+      levelOf={({ depth }) => depth + 1}
+    >
+      {(row) => (
+        <TreeRowContent
+          row={row}
+          expanded={row.node.children.length > 0 && !closed.has(row.node.key)}
+          open={row.node.folder?.id === openFolderId}
+          onOpen={onOpen}
+          onToggle={onToggle}
+        />
+      )}
+    </Rows>
+  );
+}
+
+interface TreeRowContentProps {
+  row: TreeRow;
+  /** Whether the folders inside this one are showing. */
+  expanded: boolean;
+  /** Whether the grid is showing this folder. */
+  open: boolean;
+  onOpen: (folder: Folder) => void;
+  onToggle: (key: string) => void;
+}
+
+function TreeRowContent({
+  row: { node, depth },
+  expanded,
+  open,
+  onOpen,
+  onToggle,
+}: TreeRowContentProps) {
+  const indent = { paddingLeft: 8 + depth * TREE_INDENT };
+  const arrow = expanded ? "▾" : "▸";
+  if (node.folder === null) {
+    // A folder that only holds other folders: there is nothing of its own
+    // to show, so clicking it opens or closes it.
+    return (
+      <button
+        type="button"
+        className="tree-row tree-branch"
+        style={indent}
+        title={node.path}
+        aria-expanded={expanded}
+        onClick={() => onToggle(node.key)}
+      >
+        <span className="tree-arrow" aria-hidden="true">
+          {arrow}
+        </span>
+        <span className="folder-name">{node.name}</span>
+      </button>
+    );
+  }
+  return (
+    <div className="tree-row" style={indent}>
+      {node.children.length > 0 ? (
+        <button
+          type="button"
+          className="tree-arrow"
+          aria-expanded={expanded}
+          aria-label={`Folders inside ${node.name}`}
+          onClick={() => onToggle(node.key)}
+        >
+          {arrow}
+        </button>
+      ) : (
+        <span className="tree-arrow" aria-hidden="true" />
+      )}
+      <FolderButton
+        listed={{ folder: node.folder, name: node.name, path: node.path }}
+        open={open}
+        onOpen={onOpen}
+      />
+    </div>
+  );
+}
+
+interface RowsProps<Row> {
+  rows: Row[];
+  keyOf: (row: Row) => string | number;
+  /** How deep a row is nested, counting from 1, where rows are nested. */
+  levelOf?: (row: Row) => number;
+  /** Draws one row. */
+  children: (row: Row) => ReactNode;
+}
+
+/**
+ * A list of rows that takes the room of all of them but only draws the ones
+ * in view, and a few either side. A list of thousands of folders drawn in
+ * full slowed the whole window down, the grid's scrolling included.
+ */
+function Rows<Row>({ rows, keyOf, levelOf, children }: RowsProps<Row>) {
+  const count = rows.length;
+  const list = useRef<HTMLUListElement>(null);
+  // Nothing is drawn until the list has looked where it is, which it does
+  // before the window is next painted.
+  const [range, setRange] = useState<RowRange>({ first: 0, end: 0 });
+
+  const look = useCallback(() => {
+    const element = list.current;
+    if (!element) return;
+    const view = scrollerOf(element)?.getBoundingClientRect();
+    const top = (view?.top ?? 0) - element.getBoundingClientRect().top;
+    const next = rowsInView(top, view?.height ?? 0, count, ROW_HEIGHT);
+    setRange((previous) =>
+      previous.first === next.first && previous.end === next.end
+        ? previous
+        : next,
+    );
+  }, [count]);
+
+  // Where this list sits can change whenever anything above it does, so it
+  // looks again every time it is drawn.
+  useLayoutEffect(look);
+
+  useLayoutEffect(() => {
+    const scroller = list.current && scrollerOf(list.current);
+    if (!scroller) return;
+    scroller.addEventListener("scroll", look, { passive: true });
+    const observer = new ResizeObserver(look);
+    observer.observe(scroller);
+    return () => {
+      scroller.removeEventListener("scroll", look);
+      observer.disconnect();
+    };
+  }, [look]);
+
+  const end = Math.min(range.end, count);
+  const first = Math.min(range.first, end);
+  return (
+    <ul
+      ref={list}
+      className="folder-rows"
+      // How many rows there are, drawn or not, for the measuring script.
+      data-rows={count}
+      style={{ height: count * ROW_HEIGHT, paddingTop: first * ROW_HEIGHT }}
+    >
+      {rows.slice(first, end).map((row) => (
+        <li key={keyOf(row)} aria-level={levelOf?.(row)}>
+          {children(row)}
+        </li>
+      ))}
     </ul>
   );
+}
+
+/** The element whose scrolling moves `element`, if there is one. */
+function scrollerOf(element: HTMLElement): HTMLElement | null {
+  for (
+    let above = element.parentElement;
+    above !== null;
+    above = above.parentElement
+  ) {
+    const { overflowY } = getComputedStyle(above);
+    if (overflowY === "auto" || overflowY === "scroll") return above;
+  }
+  return null;
 }
 
 interface FolderButtonProps {
