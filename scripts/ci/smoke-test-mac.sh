@@ -324,15 +324,54 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
   report_memory "with every thumbnail made and the first screen showing"
 
   swiftc -O scripts/ci/page-mac-grid.swift -o "$work/page-grid"
-  # Each Page Down brings about six new tiles into this small window. In
-  # rounds, to show whether memory keeps growing or levels off.
-  if "$work/page-grid" 500; then
+
+  # Seconds of processor time used so far by the programs whose command
+  # line matches.
+  processor_seconds() {
+    ps -A -o time=,args= | awk -v which="$1" '
+      function seconds(text,   parts, count, total, i) {
+        count = split(text, parts, ":")
+        total = 0
+        for (i = 1; i <= count; i++) total = total * 60 + parts[i]
+        return total
+      }
+      $0 ~ which { used += seconds($1) }
+      END { printf "%.1f", used }'
+  }
+
+  # One round of 500 Page Downs, then the memory in use. Each Page Down
+  # brings about six new tiles into this small window. Also written down,
+  # so that a run in which the app fell behind the keys can be told from
+  # one in which it kept up: how long the keys took, how much work the app
+  # and the web engine did meanwhile, a picture of where the app had got
+  # to, and what each of the app's threads was doing just afterwards.
+  round_of_paging() {
+    local pages=$(( $1 * 500 )) began took app_before web_before app_used web_used sampling=""
+    app_before=$(processor_seconds 'MacOS/lightfolder$')
+    web_before=$(processor_seconds 'com[.]apple[.]WebKit')
+    began=$(date +%s)
+    "$work/page-grid" 500 || return
+    took=$(( $(date +%s) - began ))
+    if [ -n "${MENU_SCREENSHOTS:-}" ]; then
+      mkdir -p "$MENU_SCREENSHOTS"
+      (sudo -n sample lightfolder 2 -file "$MENU_SCREENSHOTS/threads-after-$pages-pages.txt" >/dev/null 2>&1 || true) &
+      sampling=$!
+    fi
     sleep 3
-    report_memory "after paging down 500 times"
+    [ -z "$sampling" ] || wait "$sampling" || true
+    app_used=$(echo "$(processor_seconds 'MacOS/lightfolder$') $app_before" | awk '{ printf "%.0f", $1 - $2 }')
+    web_used=$(echo "$(processor_seconds 'com[.]apple[.]WebKit') $web_before" | awk '{ printf "%.0f", $1 - $2 }')
+    report_memory "after paging down $pages times"
+    note "Those 500 Page Downs took $took seconds; meanwhile Lightfolder worked for $app_used seconds and the web engine for $web_used"
+    if [ -n "${MENU_SCREENSHOTS:-}" ]; then
+      screencapture -x "$MENU_SCREENSHOTS/after-$pages-pages.png" || true
+    fi
+  }
+
+  # In rounds, to show whether memory keeps growing or levels off.
+  if round_of_paging 1; then
     for round in 2 3 4; do
-      "$work/page-grid" 500
-      sleep 3
-      report_memory "after paging down $(( round * 500 )) times"
+      round_of_paging "$round" || fail "Could not press Page Down in round $round."
     done
     pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself while paging through the grid."
     if [ -n "${GRID_PAGED_SCREENSHOT_PATH:-}" ]; then
