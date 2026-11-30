@@ -37,8 +37,14 @@ const OTHER_PHOTO_EXTENSIONS: &[&str] = &[
     "heic", "heif", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf",
 ];
 
+/// What phones, cameras and camcorders record, what video programs save,
+/// and what came from the web, from DVDs and from television over the
+/// years. The helper program opens them all.
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mov", "avi", "wmv", "mpg", "mpeg", "mts", "m2ts", "mkv", "3gp", "webm",
+    // Added with the wider helper.
+    "3g2", "asf", "divx", "dv", "f4v", "flv", "m2t", "m2v", "mod", "mpe", "mxf", "ogm", "ogv", "qt",
+    "rm", "rmvb", "tod", "ts", "vob", "wtv",
 ];
 
 /// Says whether a file name is a photo, a video, or neither.
@@ -83,6 +89,8 @@ mod tests {
         }
         for name in [
             "a.mp4", "a.MOV", "a.avi", "a.wmv", "a.mpg", "a.mts", "a.mkv", "a.3gp", "a.webm",
+            "a.flv", "a.ogv", "a.VOB", "a.divx", "a.rmvb", "a.MOD", "a.ts", "a.mxf", "a.3g2",
+            "a.dv",
         ] {
             assert_eq!(media_kind(name), Some(MediaKind::Video), "{name}");
         }

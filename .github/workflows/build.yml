@@ -43,7 +43,7 @@ jobs:
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm mingw-w64 libz-mingw-w64-dev zlib1g-dev
+          sudo apt-get install -y nasm meson ninja-build pkg-config mingw-w64 libz-mingw-w64-dev zlib1g-dev
           scripts/ffmpeg/build.sh linux
           scripts/ffmpeg/build.sh windows
 
@@ -170,7 +170,7 @@ jobs:
       - name: Build the video helper for both kinds of Mac
         if: runner.os == 'macOS' && steps.kept.outputs.cache-hit != 'true'
         run: |
-          brew install nasm
+          brew install nasm meson ninja pkgconf
           scripts/ffmpeg/build.sh mac
 
       - name: Check the video helper runs and is under the licence it must be

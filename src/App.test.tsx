@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { expect, test } from "vitest";
 import buildScript from "../scripts/ffmpeg/build.sh?raw";
-import { FFMPEG_VERSION } from "./AboutDialog";
+import { DAV1D_VERSION, FFMPEG_VERSION } from "./AboutDialog";
 import App from "./App";
 import type { Library } from "./core";
 import { callsTo, fakeCore } from "./testing/fakeCore";
@@ -239,6 +239,13 @@ test("the About box gives FFmpeg's licence notice and where its source is", asyn
   expect(about).toHaveTextContent("GNU LESSER GENERAL PUBLIC LICENSE");
   expect(about).toHaveTextContent("END OF TERMS AND CONDITIONS");
 
+  // dav1d, which is built into the helper, asks for its notice too.
+  expect(about).toHaveTextContent(`dav1d ${DAV1D_VERSION}`);
+  expect(about).toHaveTextContent("VideoLAN and dav1d authors");
+  expect(about).toHaveTextContent(
+    "Redistributions in binary form must reproduce the above copyright notice",
+  );
+
   // The source link opens in the web browser, through the core.
   fireEvent.click(
     within(about).getByRole("button", {
@@ -255,8 +262,10 @@ test("the About box gives FFmpeg's licence notice and where its source is", asyn
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-// The About box must name the FFmpeg that is really shipped.
-test("the About box names the version of FFmpeg that the build script builds", () => {
+// The About box must name the FFmpeg and the dav1d that are really shipped.
+test("the About box names the versions of FFmpeg and dav1d that the build script builds", () => {
   const version = /^VERSION=(.+)$/m.exec(buildScript)?.[1];
   expect(version).toBe(FFMPEG_VERSION);
+  const dav1d = /^DAV1D_VERSION=(.+)$/m.exec(buildScript)?.[1];
+  expect(dav1d).toBe(DAV1D_VERSION);
 });
