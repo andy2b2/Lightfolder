@@ -33,6 +33,26 @@ oldest=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$app/Conten
 echo "Oldest supported macOS: $oldest"
 [ "$oldest" = "12.0" ] || fail "Expected the oldest supported macOS to be 12.0, got: $oldest"
 
+note() {
+  echo "$1"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$1" >> "$GITHUB_STEP_SUMMARY"; fi
+}
+
+# The video helper (a small copy of FFmpeg, which opens videos so that they
+# can have thumbnails) is inside the app, beside its program. Like the app
+# it must run on both kinds of Mac, and be the LGPL build the plan requires.
+helper="$app/Contents/MacOS/lightfolder-ffmpeg"
+[ -x "$helper" ] || { ls -l "$app/Contents/MacOS"; fail "Lightfolder.app does not contain the video helper."; }
+helper_kinds=$(lipo -archs "$helper")
+[[ "$helper_kinds" == *arm64* && "$helper_kinds" == *x86_64* ]] || fail "Expected the video helper for both arm64 and x86_64, got: $helper_kinds"
+"$helper" -hide_banner -version > "$work/helper-version.txt" || fail "The video helper inside the app did not run."
+"$helper" -hide_banner -L > "$work/helper-licence.txt"
+grep -q "GNU Lesser General Public" "$work/helper-licence.txt" || fail "The video helper does not say it is under the LGPL."
+[ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "### The Mac installer" >> "$GITHUB_STEP_SUMMARY"
+note "$(awk -v installer="$(stat -f %z "$dmg")" -v helper="$(stat -f %z "$helper")" -v version="$(head -n 1 "$work/helper-version.txt")" 'BEGIN {
+  printf "Installer size: %.1f MB (the plan\047s target: under 60 MB). Of the app, the video helper is %.1f MB for both kinds of Mac: %s, LGPL", installer / 1048576, helper / 1048576, version
+}')"
+
 # Apple Silicon Macs refuse to run an app with no signature at all. The build
 # gives it a free "ad-hoc" one, which this confirms is intact.
 codesign --verify --deep --strict "$app" || fail "The app's ad-hoc signature is not valid."
@@ -94,10 +114,6 @@ pkill -x lightfolder || true
 # is checked by eye: open the app on a ready-made 50,000-file library and
 # take a picture for a person to look at. Then page through the grid, to
 # see how much memory the app uses once many thumbnails have been shown.
-note() {
-  echo "$1"
-  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$1" >> "$GITHUB_STEP_SUMMARY"; fi
-}
 
 # Lightfolder's own process and the Mac web engine's helpers, as Activity
 # Monitor counts them.
@@ -161,6 +177,16 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
     sleep 5
   done
   note "Thumbnails for the whole library: the cache stopped growing at $now MB, $(( $(date +%s) - started )) seconds after the app was opened"
+
+  # The library's videos must have thumbnails too, made by the helper
+  # inside the app. They are slower than photos and may still be going.
+  if video_note=$(python3 scripts/ci/check-video-thumbnails.py "$index" "$cache" --wait-seconds 900); then
+    note "$video_note"
+  else
+    note "$video_note"
+    fail "The videos did not all get thumbnails; see the lines above."
+  fi
+  note "Every video was dealt with $(( $(date +%s) - started )) seconds after the app was opened"
   report_memory "with every thumbnail made and the first screen showing"
 
   swiftc -O scripts/ci/page-mac-grid.swift -o "$work/page-grid"

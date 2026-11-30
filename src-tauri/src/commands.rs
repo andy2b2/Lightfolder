@@ -180,8 +180,11 @@ pub fn open_video(state: State<'_, AppState>, id: u32) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("{} is no longer there.", path.display()));
     }
-    open::that_detached(&path)
-        .map_err(|error| format!("No video player could be started for it ({error})."))
+    open::that_detached(&path).map_err(|error| {
+        eprintln!("could not open {}: {error}", path.display());
+        "No program on this computer could be started to play it. Check that one is set to open this kind of video."
+            .to_owned()
+    })
 }
 
 /// The web pages the About box links to. The window can ask for one of
@@ -207,8 +210,10 @@ impl WebPage {
 /// Opens one of the About box's links in the computer's web browser.
 #[tauri::command(async)]
 pub fn open_web_page(page: WebPage) -> Result<(), String> {
-    open::that_detached(page.address())
-        .map_err(|error| format!("No web browser could be started ({error})."))
+    open::that_detached(page.address()).map_err(|error| {
+        eprintln!("could not open {}: {error}", page.address());
+        "No web browser could be started.".to_owned()
+    })
 }
 
 /// Lowest byte first, which is how the UI's `Uint32Array` reads them on

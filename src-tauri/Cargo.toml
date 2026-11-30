@@ -18,7 +18,7 @@ tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 lightfolder-core = { path = "core" }
-open = "5.4.5"
+open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2.13.0", features = [] }
 tauri-plugin-dialog = { version = "2.8.4", default-features = false, features = ["xdg-portal"] }
