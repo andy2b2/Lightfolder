@@ -41,7 +41,10 @@ pub struct LargePictures(Mutex<()>);
 impl LargePictures {
     fn one_at_a_time<T>(&self, needed: u64, work: impl FnOnce() -> T) -> T {
         if needed > LARGE {
-            let _turn = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _turn = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             work()
         } else {
             work()
@@ -115,9 +118,9 @@ fn open_jpeg_small(
     let (width, height) = (u32::from(width), u32::from(height));
     let wrong_size = || MakeError::Picture("the JPEG is not the size it says".into());
     let picture = match info.pixel_format {
-        PixelFormat::RGB24 => {
-            DynamicImage::ImageRgb8(RgbImage::from_raw(width, height, pixels).ok_or_else(wrong_size)?)
-        }
+        PixelFormat::RGB24 => DynamicImage::ImageRgb8(
+            RgbImage::from_raw(width, height, pixels).ok_or_else(wrong_size)?,
+        ),
         PixelFormat::L8 => DynamicImage::ImageLuma8(
             GrayImage::from_raw(width, height, pixels).ok_or_else(wrong_size)?,
         ),
@@ -299,7 +302,8 @@ mod tests {
 
     #[test]
     fn a_landscape_photo_becomes_320_wide() {
-        let thumbnail = thumbnail_of(&encoded(&red_and_blue(2816, 2112), ImageFormat::Jpeg)).unwrap();
+        let thumbnail =
+            thumbnail_of(&encoded(&red_and_blue(2816, 2112), ImageFormat::Jpeg)).unwrap();
 
         assert_eq!(thumbnail.dimensions(), (320, 240));
         assert!(is_red(thumbnail.get_pixel(40, 120)));
@@ -308,7 +312,8 @@ mod tests {
 
     #[test]
     fn a_portrait_photo_becomes_320_tall() {
-        let thumbnail = thumbnail_of(&encoded(&red_and_blue(1200, 1600), ImageFormat::Jpeg)).unwrap();
+        let thumbnail =
+            thumbnail_of(&encoded(&red_and_blue(1200, 1600), ImageFormat::Jpeg)).unwrap();
 
         assert_eq!(thumbnail.dimensions(), (240, 320));
     }
@@ -349,12 +354,18 @@ mod tests {
         // "8": the top of the scene is on the stored picture's right.
         let turned = thumbnail_of(&with_orientation(&stored, 8)).unwrap();
         assert_eq!(turned.dimensions(), (160, 320));
-        assert!(is_blue(turned.get_pixel(80, 40)), "blue should be at the top");
+        assert!(
+            is_blue(turned.get_pixel(80, 40)),
+            "blue should be at the top"
+        );
 
         // "3": upside down.
         let turned = thumbnail_of(&with_orientation(&stored, 3)).unwrap();
         assert_eq!(turned.dimensions(), (320, 160));
-        assert!(is_blue(turned.get_pixel(40, 80)), "blue should be on the left");
+        assert!(
+            is_blue(turned.get_pixel(40, 80)),
+            "blue should be on the left"
+        );
 
         // "1": already upright.
         let upright = thumbnail_of(&with_orientation(&stored, 1)).unwrap();

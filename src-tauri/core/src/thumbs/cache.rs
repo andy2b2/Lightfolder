@@ -80,9 +80,11 @@ impl ThumbCache {
         let index_id = index_id.to_owned();
         store.write(move |transaction| {
             let found: Option<String> = transaction
-                .query_row("SELECT value FROM about WHERE key = 'index_id'", [], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT value FROM about WHERE key = 'index_id'",
+                    [],
+                    |row| row.get(0),
+                )
                 .optional()?;
             if found.as_deref() != Some(index_id.as_str()) {
                 transaction.execute("DELETE FROM pictures", [])?;
@@ -134,13 +136,7 @@ impl ThumbCache {
     /// Records an item's thumbnail, or with `None` that one could not be
     /// made, replacing whatever was there. Returns when it was made, which
     /// tells one thumbnail of an item from the next.
-    pub fn save(
-        &self,
-        id: u32,
-        size: i64,
-        modified_ns: i64,
-        jpeg: Option<Vec<u8>>,
-    ) -> Result<i64> {
+    pub fn save(&self, id: u32, size: i64, modified_ns: i64, jpeg: Option<Vec<u8>>) -> Result<i64> {
         let made_at_ms = now_ms();
         self.store.write(move |transaction| {
             transaction
@@ -184,7 +180,8 @@ impl ThumbCache {
             return Ok(());
         }
         self.store.write(move |transaction| {
-            let mut picture = transaction.prepare_cached("DELETE FROM pictures WHERE item_id = ?1")?;
+            let mut picture =
+                transaction.prepare_cached("DELETE FROM pictures WHERE item_id = ?1")?;
             let mut facts = transaction.prepare_cached("DELETE FROM thumbs WHERE item_id = ?1")?;
             for id in ids {
                 picture.execute([id])?;

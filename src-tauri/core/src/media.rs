@@ -28,7 +28,8 @@ impl MediaKind {
 }
 
 /// The formats the core decodes itself (v1 plan, section 8).
-const COMMON_PHOTO_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp"];
+const COMMON_PHOTO_EXTENSIONS: &[&str] =
+    &["jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "webp"];
 
 /// iPhone photos and camera RAW files. Listed now; their thumbnails arrive
 /// in a later milestone.

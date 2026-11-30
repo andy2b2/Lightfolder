@@ -304,12 +304,16 @@ impl Thumbnailer {
         // in this answer or announced after it.
         let mut state = self.lock();
         let names = self.library.index.read(|connection| {
-            let mut find =
-                connection.prepare_cached("SELECT name, size, modified_ns FROM items WHERE id = ?1")?;
+            let mut find = connection
+                .prepare_cached("SELECT name, size, modified_ns FROM items WHERE id = ?1")?;
             ids.iter()
                 .map(|id| {
                     find.query_row([id], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
                     })
                     .optional()
                 })
@@ -343,8 +347,8 @@ impl Thumbnailer {
                 .checked
                 .get(&id)
                 .is_some_and(|at| now.duration_since(*at) < recheck_after);
-            let up_to_date =
-                made[position].filter(|made| made.size == *size && made.modified_ns == *modified_ns);
+            let up_to_date = made[position]
+                .filter(|made| made.size == *size && made.modified_ns == *modified_ns);
 
             let (thumb_state, version, needs_work) = if !is_common_photo(name) {
                 // Nothing to make, but the file may be cloud-only, which
@@ -709,8 +713,9 @@ impl Thumbnailer {
         let mut folders: HashMap<i64, Folder> = HashMap::new();
         let mut total = 0u64;
         self.library.index.read(|connection| {
-            let mut all = connection
-                .prepare("SELECT id, folder_id, name, kind, size, modified_ns FROM items ORDER BY id")?;
+            let mut all = connection.prepare(
+                "SELECT id, folder_id, name, kind, size, modified_ns FROM items ORDER BY id",
+            )?;
             let mut rows = all.query([])?;
             while let Some(row) = rows.next()? {
                 let Ok(id) = u32::try_from(row.get::<_, i64>(0)?) else {

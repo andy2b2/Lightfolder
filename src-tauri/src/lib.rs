@@ -185,7 +185,15 @@ mod tests {
     fn the_item_number_is_read_from_a_thumbnail_address() {
         assert_eq!(thumbnail_id("/1234"), Some(1234));
         assert_eq!(thumbnail_id("/0"), Some(0));
-        for bad in ["/", "", "/12/34", "/abc", "/-1", "/../index.db", "/99999999999"] {
+        for bad in [
+            "/",
+            "",
+            "/12/34",
+            "/abc",
+            "/-1",
+            "/../index.db",
+            "/99999999999",
+        ] {
             assert_eq!(thumbnail_id(bad), None, "{bad}");
         }
     }

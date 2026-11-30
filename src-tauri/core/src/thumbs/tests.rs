@@ -212,8 +212,14 @@ fn tiles_on_screen_get_thumbnails_and_the_window_is_told() {
         in_order([(a, ThumbState::Ready), (b, ThumbState::Ready)])
     );
     assert!(told.iter().all(|tile| tile.version > 0));
-    assert_eq!(size_of(&thumbnailer.picture(a).unwrap().unwrap()), (320, 240));
-    assert_eq!(size_of(&thumbnailer.picture(b).unwrap().unwrap()), (240, 320));
+    assert_eq!(
+        size_of(&thumbnailer.picture(a).unwrap().unwrap()),
+        (320, 240)
+    );
+    assert_eq!(
+        size_of(&thumbnailer.picture(b).unwrap().unwrap()),
+        (240, 320)
+    );
 
     // Asked again, the answer is immediate and nothing more is announced.
     let again = thumbnailer.request(&[a, b], &[], None).unwrap();
@@ -243,7 +249,11 @@ fn thumbnails_are_kept_between_runs_and_not_made_twice() {
 
     assert_eq!(second, first);
     assert_eq!(second[0].state, ThumbState::Ready);
-    assert_eq!(fixture.disk.opened(), ["a.jpg"], "the file was opened again");
+    assert_eq!(
+        fixture.disk.opened(),
+        ["a.jpg"],
+        "the file was opened again"
+    );
     assert_eq!(thumbnailer.progress(), Progress { done: 1, total: 1 });
     thumbnailer.shutdown();
 }
@@ -262,16 +272,25 @@ fn the_whole_library_is_done_in_the_background() {
     thumbnailer.wait_until_idle();
 
     for name in ["a.jpg", "b.jpg", "c.JPG"] {
-        assert!(thumbnailer.picture(fixture.id(name)).unwrap().is_some(), "{name}");
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_some(),
+            "{name}"
+        );
     }
     for name in ["clip.mp4", "phone.heic"] {
-        assert!(thumbnailer.picture(fixture.id(name)).unwrap().is_none(), "{name}");
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_none(),
+            "{name}"
+        );
     }
     let mut opened = fixture.disk.opened();
     opened.sort();
     assert_eq!(opened, ["a.jpg", "b.jpg", "c.JPG"]);
     assert_eq!(thumbnailer.progress(), Progress { done: 3, total: 3 });
-    assert_eq!(fixture.last_progress(), Some(Progress { done: 3, total: 3 }));
+    assert_eq!(
+        fixture.last_progress(),
+        Some(Progress { done: 3, total: 3 })
+    );
     thumbnailer.shutdown();
 }
 
@@ -407,7 +426,10 @@ fn a_changed_file_gets_a_new_thumbnail() {
     let after = fixture.told()[0];
     assert_eq!(after.state, ThumbState::Ready);
     assert_ne!(after.version, before.version);
-    assert_eq!(size_of(&thumbnailer.picture(a).unwrap().unwrap()), (240, 320));
+    assert_eq!(
+        size_of(&thumbnailer.picture(a).unwrap().unwrap()),
+        (240, 320)
+    );
     thumbnailer.shutdown();
 }
 
@@ -416,7 +438,10 @@ fn a_file_that_cannot_be_read_is_tried_again_after_the_library_changes() {
     let fixture = Fixture::new(&[("a.jpg", picture(400, 300, [200, 30, 30]))]);
     let a = fixture.id("a.jpg");
     let contents = fs::read(fixture.path("a.jpg")).unwrap();
-    let modified = fs::metadata(fixture.path("a.jpg")).unwrap().modified().unwrap();
+    let modified = fs::metadata(fixture.path("a.jpg"))
+        .unwrap()
+        .modified()
+        .unwrap();
     fs::remove_file(fixture.path("a.jpg")).unwrap();
     let thumbnailer = fixture.thumbnailer(1, false);
 
@@ -540,7 +565,11 @@ fn tiles_on_screen_go_first_then_nearby_then_the_open_folder_then_newest_folders
     let opened = fixture.disk.opened();
     let kinds: Vec<String> = opened
         .iter()
-        .map(|name| name.chars().filter(|c| c.is_ascii_alphabetic()).collect::<String>())
+        .map(|name| {
+            name.chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .collect::<String>()
+        })
         .map(|name| name.trim_end_matches("jpg").to_owned())
         .collect();
     assert_eq!(

@@ -280,8 +280,7 @@ fn camera(
     let mut passed = true;
 
     // A screenful that has never been seen, with the next one just below it.
-    let thumbnailer =
-        open_thumbnailer(scratch, &library, options(workers).without_background())?;
+    let thumbnailer = open_thumbnailer(scratch, &library, options(workers).without_background())?;
     let (visible, nearby) = (&ids[..SCREENFUL], &ids[SCREENFUL..SCREENFUL * 2]);
     let started = Instant::now();
     let answer = thumbnailer
@@ -397,7 +396,8 @@ fn library(
     for step in 0..screenfuls {
         let first = (ids.len().saturating_sub(SCREENFUL * 2)) * step / screenfuls;
         let visible = &ids[first..(first + SCREENFUL).min(ids.len())];
-        let nearby = &ids[(first + SCREENFUL).min(ids.len())..(first + SCREENFUL * 2).min(ids.len())];
+        let nearby =
+            &ids[(first + SCREENFUL).min(ids.len())..(first + SCREENFUL * 2).min(ids.len())];
         let asked = Instant::now();
         thumbnailer
             .request(visible, nearby, None)
