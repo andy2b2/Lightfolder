@@ -747,6 +747,8 @@ test("a moving picture plays in its tile once it has been on screen a moment, ov
     // The pictures are twice as wide as tall. They are laid exactly over
     // the thumbnail: across the middle of the 154 pixel square.
     expect(moving).toHaveClass("playing");
+    // The film is held on to for as long as the tile plays.
+    expect(film).toHaveAttribute("src", "anim://localhost/4?v=1");
     expect(moving).toHaveStyle({
       left: "0px",
       top: "39px",

@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { itemsPlaying } from "./animations";
 import { animationUrl, getAnimation, type AnimationInfo } from "./core";
 
@@ -48,6 +54,17 @@ export default function Film({ id, version, side }: FilmProps) {
   const [loaded, setLoaded] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const film = useRef<HTMLImageElement | null>(null);
+
+  // Lets go of the film as soon as the tile stops playing; see
+  // `releaseWhenGone` in the grid. The same function every time: a new
+  // one would have React let go of the film each time the tile is drawn.
+  const holdFilm = useCallback((image: HTMLImageElement | null) => {
+    film.current = image;
+    return () => {
+      film.current = null;
+      image?.removeAttribute("src");
+    };
+  }, []);
 
   useEffect(() => {
     let gone = false;
@@ -107,15 +124,7 @@ export default function Film({ id, version, side }: FilmProps) {
         aria-hidden="true"
       />
       <img
-        ref={(image) => {
-          film.current = image;
-          // Lets go of the film as soon as the tile stops playing; see
-          // `releaseWhenGone` in the grid.
-          return () => {
-            film.current = null;
-            image?.removeAttribute("src");
-          };
-        }}
+        ref={holdFilm}
         className="tile-film"
         src={animationUrl(id, version)}
         alt=""

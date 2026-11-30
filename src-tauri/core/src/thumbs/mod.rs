@@ -23,7 +23,7 @@ use std::io::{BufReader, Read, Seek};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -247,6 +247,11 @@ struct Films {
     kept: Mutex<VecDeque<(FilmKey, Arc<Film>)>>,
     /// Held while a film is being made.
     turn: Mutex<()>,
+    /// The way to the one thread that makes films, started when the first
+    /// is asked for. One thread of its own, so that the memory used on
+    /// the way is used again for the next film, instead of being left
+    /// with whichever of the app's many threads happened to ask.
+    maker: Mutex<Option<mpsc::Sender<FilmJob>>>,
     /// The tiles last said to be playing or about to; see
     /// `Thumbnailer::film_for_tile`.
     wanted: Mutex<Vec<u32>>,
@@ -260,6 +265,42 @@ impl Films {
     /// More tiles than this are never said to be playing at once; the
     /// grid plays far fewer.
     const MOST_WANTED: usize = 64;
+
+    /// Has the film thread make a film, and waits for it.
+    fn make(&self, disk: &Arc<dyn Disk>, path: PathBuf) -> Option<Film> {
+        let (reply, made) = mpsc::channel();
+        {
+            let mut maker = self
+                .maker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let job = (path, reply);
+            let job = match maker.as_ref() {
+                Some(maker) => match maker.send(job) {
+                    Ok(()) => None,
+                    // The thread has gone: start another.
+                    Err(mpsc::SendError(job)) => Some(job),
+                },
+                None => Some(job),
+            };
+            if let Some(job) = job {
+                let (jobs, waiting) = mpsc::channel::<FilmJob>();
+                let disk = Arc::clone(disk);
+                thread::Builder::new()
+                    .name("films".to_owned())
+                    .spawn(move || {
+                        // Ends when the thumbnail maker is dropped.
+                        for (path, reply) in waiting {
+                            let _ = reply.send(make_film(disk.as_ref(), &path));
+                        }
+                    })
+                    .ok()?;
+                jobs.send(job).ok()?;
+                *maker = Some(jobs);
+            }
+        }
+        made.recv().ok().flatten()
+    }
 
     fn want(&self, playing: &[u32]) {
         let mut wanted = self
@@ -302,6 +343,26 @@ impl Films {
         }
     }
 }
+
+/// Reads a moving picture's file and makes its film.
+fn make_film(disk: &dyn Disk, path: &Path) -> Option<Film> {
+    // On a Mac, reading an online-only file on this thread now fails
+    // instead of downloading it: a second lock behind the check in `open`.
+    disk::forbid_downloads_on_this_thread();
+    let Ok(Opened::File(file)) = disk.open(path) else {
+        return None;
+    };
+    // Never more than a playable picture is long, whatever has become of
+    // the file since it was looked at.
+    let mut contents = Vec::new();
+    file.take(animation::MOST_BYTES + 1)
+        .read_to_end(&mut contents)
+        .ok()?;
+    animation::make_film(&contents)
+}
+
+/// A film to be made, and where to send it.
+type FilmJob = (PathBuf, mpsc::Sender<Option<Film>>);
 
 /// One line of work. There are two: one for videos, and one for photos and
 /// everything else.
@@ -689,24 +750,6 @@ impl Thumbnailer {
         self.film_if(id, || self.films.wants(id))
     }
 
-    /// Reads a moving picture's file and makes its film.
-    fn make_film(&self, path: &Path) -> Option<Film> {
-        // On a Mac, reading an online-only file on this thread now fails
-        // instead of downloading it: a second lock behind the check in
-        // `open`.
-        disk::forbid_downloads_on_this_thread();
-        let Ok(Opened::File(file)) = self.options.disk.open(path) else {
-            return None;
-        };
-        // Never more than a playable picture is long, whatever has become
-        // of the file since it was looked at.
-        let mut contents = Vec::new();
-        file.take(animation::MOST_BYTES + 1)
-            .read_to_end(&mut contents)
-            .ok()?;
-        animation::make_film(&contents)
-    }
-
     fn film_if(&self, id: u32, still_wanted: impl Fn() -> bool) -> Result<Option<Arc<Film>>> {
         let Some(item) = self.item_file(id)? else {
             return Ok(None);
@@ -741,17 +784,7 @@ impl Thumbnailer {
         if !still_wanted() {
             return Ok(None);
         }
-        // Made on a thread of its own, which ends with the film: the
-        // memory used on the way is then handed back, instead of staying
-        // with whichever of the app's many threads happened to ask.
-        let made = thread::scope(|scope| {
-            thread::Builder::new()
-                .name("film".to_owned())
-                .spawn_scoped(scope, || self.make_film(&item.path))
-                .ok()
-                .and_then(|maker| maker.join().ok())
-                .flatten()
-        });
+        let made = self.films.make(&self.options.disk, item.path);
         let Some(film) = made.map(Arc::new) else {
             return Ok(None);
         };
