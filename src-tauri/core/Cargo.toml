@@ -9,6 +9,7 @@ publish = false
 dunce = "1.0.5"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
 jpeg-decoder = { version = "0.3.2", default-features = false }
+memchr = "2.8.3"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 

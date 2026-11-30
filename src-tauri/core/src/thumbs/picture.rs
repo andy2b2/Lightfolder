@@ -2,7 +2,7 @@
 //! 320 pixels on its long side (v1 plan, section 8).
 
 use std::fs::File;
-use std::io::{self, BufReader, Seek};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek};
 use std::sync::Mutex;
 
 use image::codecs::jpeg::JpegEncoder;
@@ -12,6 +12,8 @@ use image::{
     DynamicImage, GrayImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, RgbImage,
 };
 use jpeg_decoder::{CodingProcess, PixelFormat};
+
+use super::quick_jpeg;
 
 /// The long side of a stored thumbnail, in pixels.
 pub const THUMBNAIL_SIDE: u32 = 320;
@@ -24,6 +26,9 @@ const MOST_MEMORY: u64 = 320 * 1024 * 1024;
 /// Pictures needing more than this are opened one at a time, so that
 /// several large ones cannot add up.
 const LARGE: u64 = 48 * 1024 * 1024;
+/// JPEG files up to this size are read into memory in one go, which is the
+/// quickest way to read them. Camera photos are 2 to 25 MB.
+const WHOLE_FILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum MakeError {
@@ -61,14 +66,20 @@ pub fn make_thumbnail(file: File, large: &LargePictures) -> Result<Vec<u8>, Make
 
     let (picture, orientation) = if reader.format() == Some(ImageFormat::Jpeg) {
         let mut file = reader.into_inner();
-        match open_jpeg_small(&mut file, large) {
-            Ok(opened) => opened,
-            Err(MakeError::Disk(error)) => return Err(MakeError::Disk(error)),
-            // The fast JPEG reader does not know every variety of JPEG.
-            // The general one is slower but knows more.
-            Err(MakeError::Picture(_)) => {
-                file.rewind().map_err(MakeError::Disk)?;
-                open_any(ImageReader::with_format(file, ImageFormat::Jpeg), large)?
+        let size = file.get_ref().metadata().map_err(MakeError::Disk)?.len();
+        if size <= WHOLE_FILE {
+            let mut jpeg = Vec::with_capacity(size as usize);
+            file.read_to_end(&mut jpeg).map_err(MakeError::Disk)?;
+            drop(file);
+            open_jpeg_in_memory(&jpeg, large)?
+        } else {
+            match open_jpeg_small(&mut file, large) {
+                Ok(opened) => opened,
+                Err(MakeError::Disk(error)) => return Err(MakeError::Disk(error)),
+                Err(MakeError::Picture(_)) => {
+                    file.rewind().map_err(MakeError::Disk)?;
+                    open_any(ImageReader::with_format(file, ImageFormat::Jpeg), large)?
+                }
             }
         }
     } else {
@@ -78,11 +89,47 @@ pub fn make_thumbnail(file: File, large: &LargePictures) -> Result<Vec<u8>, Make
     encode(upright_and_small(picture, orientation))
 }
 
+/// Opens a JPEG that has been read into memory, trying the quickest way
+/// first.
+fn open_jpeg_in_memory(
+    jpeg: &[u8],
+    large: &LargePictures,
+) -> Result<(DynamicImage, Orientation), MakeError> {
+    // For a large picture, such as a camera photo: straight to an eighth
+    // of its size (see `quick_jpeg`).
+    if let Some(small) = quick_jpeg::open_at_an_eighth(jpeg, THUMBNAIL_SIDE) {
+        let orientation = small
+            .exif
+            .and_then(Orientation::from_exif_chunk)
+            .unwrap_or(Orientation::NoTransforms);
+        let picture = if small.grey {
+            GrayImage::from_raw(small.width, small.height, small.pixels)
+                .map(DynamicImage::ImageLuma8)
+        } else {
+            RgbImage::from_raw(small.width, small.height, small.pixels).map(DynamicImage::ImageRgb8)
+        };
+        if let Some(picture) = picture {
+            return Ok((picture, orientation));
+        }
+    }
+    match open_jpeg_small(&mut Cursor::new(jpeg), large) {
+        Err(MakeError::Picture(_)) => {
+            // The fast JPEG reader does not know every variety of JPEG.
+            // The general one is slower but knows more.
+            open_any(
+                ImageReader::with_format(Cursor::new(jpeg), ImageFormat::Jpeg),
+                large,
+            )
+        }
+        other => other,
+    }
+}
+
 /// Opens a JPEG at an eighth, a quarter, or half of its size, whichever is
 /// the smallest that is still big enough. This is a feature of the format
 /// and many times faster than opening the full picture.
 fn open_jpeg_small(
-    file: &mut BufReader<File>,
+    file: &mut impl Read,
     large: &LargePictures,
 ) -> Result<(DynamicImage, Orientation), MakeError> {
     let mut decoder = jpeg_decoder::Decoder::new(file);
@@ -133,7 +180,7 @@ fn open_jpeg_small(
 
 /// Opens a picture of any format the core knows, at full size.
 fn open_any(
-    mut reader: ImageReader<BufReader<File>>,
+    mut reader: ImageReader<impl BufRead + Seek>,
     large: &LargePictures,
 ) -> Result<(DynamicImage, Orientation), MakeError> {
     let mut limits = Limits::default();
@@ -371,6 +418,23 @@ mod tests {
         let upright = thumbnail_of(&with_orientation(&stored, 1)).unwrap();
         assert_eq!(upright.dimensions(), (320, 160));
         assert!(is_red(upright.get_pixel(40, 80)));
+    }
+
+    #[test]
+    fn a_camera_size_photo_taken_on_its_side_comes_out_upright_too() {
+        // Large enough to go by the shortcut for camera photos.
+        let stored = encoded(&red_and_blue(2800, 1400), ImageFormat::Jpeg);
+        assert!(quick_jpeg::open_at_an_eighth(&stored, THUMBNAIL_SIDE).is_some());
+
+        let turned = thumbnail_of(&with_orientation(&stored, 6)).unwrap();
+        assert_eq!(turned.dimensions(), (160, 320));
+        assert!(is_red(turned.get_pixel(80, 40)), "red should be at the top");
+        assert!(is_blue(turned.get_pixel(80, 280)));
+
+        let upright = thumbnail_of(&stored).unwrap();
+        assert_eq!(upright.dimensions(), (320, 160));
+        assert!(is_red(upright.get_pixel(40, 80)));
+        assert!(is_blue(upright.get_pixel(280, 80)));
     }
 
     #[test]

@@ -9,6 +9,7 @@
 
 pub mod cache;
 pub mod picture;
+mod quick_jpeg;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{self, AssertUnwindSafe};

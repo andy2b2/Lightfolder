@@ -2092,6 +2092,7 @@ dependencies = [
  "dunce",
  "image",
  "jpeg-decoder",
+ "memchr",
  "rusqlite",
  "serde",
  "serde_json",
