@@ -1,0 +1,138 @@
+# Puts the newest installers on one public download page:
+#   https://github.com/andy2b2/Lightfolder/releases/tag/latest-build
+#
+# Runs after every Build of `main` that passed. It takes the two installers
+# that build made and replaces the ones on the page with them. Unlike the
+# files on a build's own page, these need no GitHub sign-in to download and
+# are never deleted. The page is marked "Pre-release" because it is a work
+# in progress, not a finished version.
+name: Publish the latest build
+
+on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
+    branches: [main]
+  # Lets a person re-publish by hand from the Actions tab. It takes the
+  # installers from the newest Build of `main` that passed.
+  workflow_dispatch:
+
+concurrency:
+  group: publish-latest-build
+  cancel-in-progress: false
+
+permissions:
+  # To create the download page and replace its files.
+  contents: write
+  # To fetch the installers from the Build run.
+  actions: read
+
+env:
+  TAG: latest-build
+  WINDOWS_FILE: Lightfolder-Windows-setup.exe
+  MAC_FILE: Lightfolder-Mac.dmg
+
+jobs:
+  publish:
+    name: Publish the installers
+    # Only a build of `main` itself that passed. Builds of proposed changes
+    # never reach the download page.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Find the build to publish
+        id: build
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            run_id="${{ github.event.workflow_run.id }}"
+          else
+            run_id="$(gh run list --workflow Build --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          fi
+          if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
+            echo "No Build of main that passed was found." >&2
+            exit 1
+          fi
+          commit="$(gh api "repos/$GH_REPO/actions/runs/$run_id" --jq .head_sha)"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Publishing build $run_id of commit $commit"
+
+      - name: Fetch the two installers from that build
+        run: |
+          fetch() {
+            # $1: how the installer's name ends; $2: the name to give it.
+            local id
+            id="$(gh api "repos/$GH_REPO/actions/runs/${{ steps.build.outputs.run_id }}/artifacts" \
+              --jq "[.artifacts[] | select(.name | endswith(\"$1\"))][0].id")"
+            if [ -z "$id" ] || [ "$id" = "null" ]; then
+              echo "The build has no file ending in $1." >&2
+              exit 1
+            fi
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$2"
+            ls -l "$2"
+          }
+          fetch "-setup.exe" "$WINDOWS_FILE"
+          fetch ".dmg" "$MAC_FILE"
+
+          # A Windows program starts with the letters MZ. A Mac disk image
+          # ends with a block that starts with "koly". Anything else means
+          # the download went wrong, and must not reach the page.
+          [ "$(head -c 2 "$WINDOWS_FILE")" = "MZ" ] || { echo "$WINDOWS_FILE is not a Windows program." >&2; exit 1; }
+          [ "$(tail -c 512 "$MAC_FILE" | head -c 4)" = "koly" ] || { echo "$MAC_FILE is not a Mac disk image." >&2; exit 1; }
+
+      - name: Write the text for the download page
+        run: |
+          commit="${{ steps.build.outputs.commit }}"
+          cat > notes.md <<EOF
+          The newest build of Lightfolder, replaced automatically every time the code on \`main\` changes. It is a work in progress, not a finished version.
+
+          | Your computer | File to download |
+          |---|---|
+          | Windows 10 or 11 | \`$WINDOWS_FILE\` |
+          | Mac (macOS 12 or later, Apple Silicon or Intel) | \`$MAC_FILE\` |
+
+          Both files are listed under **Assets** below. No GitHub account is needed.
+
+          The installers are not signed yet, so Windows and macOS each show a warning the first time. The [README](https://github.com/$GH_REPO#2-install-and-open-it) explains how to get past it.
+
+          Built from commit [\`${commit:0:7}\`](https://github.com/$GH_REPO/commit/$commit) by [this build](https://github.com/$GH_REPO/actions/runs/${{ steps.build.outputs.run_id }}) on $(date -u '+%-d %B %Y at %H:%M UTC').
+          EOF
+          cat notes.md
+
+      - name: Replace the files on the download page
+        run: |
+          commit="${{ steps.build.outputs.commit }}"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # Move the page's marker to the commit these files were built from.
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$commit" -F force=true > /dev/null
+            gh release upload "$TAG" "$WINDOWS_FILE" "$MAC_FILE" --clobber
+            gh release edit "$TAG" --title "Latest build" --notes-file notes.md --prerelease
+          else
+            gh release create "$TAG" "$WINDOWS_FILE" "$MAC_FILE" \
+              --target "$commit" --title "Latest build" --notes-file notes.md --prerelease
+          fi
+          {
+            echo "### Published"
+            echo "- Page: https://github.com/$GH_REPO/releases/tag/$TAG"
+            echo "- Windows: https://github.com/$GH_REPO/releases/download/$TAG/$WINDOWS_FILE"
+            echo "- Mac: https://github.com/$GH_REPO/releases/download/$TAG/$MAC_FILE"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check that both files download without signing in
+        run: |
+          for file in "$WINDOWS_FILE" "$MAC_FILE"; do
+            url="https://github.com/$GH_REPO/releases/download/$TAG/$file"
+            # No token is sent: this is what a visitor's browser gets.
+            curl --fail --silent --show-error --location --retry 5 --retry-delay 5 --retry-all-errors \
+              --output "check-$file" "$url"
+            cmp "$file" "check-$file"
+            echo "OK: $url"
+          done

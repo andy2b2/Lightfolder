@@ -12,20 +12,27 @@ You do not need to install any developer tools to try the app. GitHub builds the
 
 ### 1. Download the installer
 
-1. Sign in to GitHub. Downloads from build pages only work when you are signed in.
-2. Open the [Build page](https://github.com/andy2b2/Lightfolder/actions/workflows/build.yml) (the **Actions** tab, then **Build** on the left).
-3. Click the newest run in the list that has a green tick.
-4. Scroll to the bottom of the page, to the section named **Artifacts**. "Artifact" is GitHub's word for a file a build produced.
-5. Click the file for your computer:
+Open the [download page](https://github.com/andy2b2/Lightfolder/releases/tag/latest-build) and, under **Assets**, click the file for your computer. Or use these direct links:
 
-   | Your computer | File to download |
-   |---|---|
-   | Windows 10 or 11 | `Lightfolder_0.1.0_x64-setup.exe` |
-   | Mac (macOS 12 or later, Apple Silicon or Intel) | `Lightfolder_0.1.0_universal.dmg` |
+| Your computer | File to download |
+|---|---|
+| Windows 10 or 11 | [`Lightfolder-Windows-setup.exe`](https://github.com/andy2b2/Lightfolder/releases/download/latest-build/Lightfolder-Windows-setup.exe) |
+| Mac (macOS 12 or later, Apple Silicon or Intel) | [`Lightfolder-Mac.dmg`](https://github.com/andy2b2/Lightfolder/releases/download/latest-build/Lightfolder-Mac.dmg) |
 
-   The `.png` files next to them are screenshots the build took of the app running, as proof that it opened and that the grid draws.
+You do not need a GitHub account, and the links never change. The page always holds the newest build: every time the code on `main` changes and passes its checks, the two files are replaced. GitHub marks the page "Pre-release" because Lightfolder is a work in progress, not a finished version. The text on the page says which change the files were built from, and when.
 
-GitHub deletes these files 90 days after the build. If they are gone, open the run and choose **Re-run all jobs** to make fresh ones.
+<details>
+<summary>Installers from one particular build</summary>
+
+Every build also keeps its own copy of the installers, which is useful for trying a change before it reaches `main`.
+
+1. Sign in to GitHub. Downloads from build pages only work when you are signed in; without that, GitHub answers "Not Found".
+2. Open the [Build page](https://github.com/andy2b2/Lightfolder/actions/workflows/build.yml) (the **Actions** tab, then **Build** on the left) and click a run with a green tick.
+3. Scroll to the bottom of the page, to the section named **Artifacts**. "Artifact" is GitHub's word for a file a build produced. The installers there are named with the version number: `Lightfolder_0.1.0_x64-setup.exe` and `Lightfolder_0.1.0_universal.dmg`. The `.png` files next to them are screenshots the build took of the app running, as proof that it opened and that the grid draws.
+
+GitHub deletes these files 90 days after the build.
+
+</details>
 
 ### 2. Install and open it
 
@@ -33,7 +40,7 @@ The installers are "unsigned". Signing is a paid yearly certificate from Microso
 
 **Windows**
 
-1. Double-click `Lightfolder_0.1.0_x64-setup.exe`.
+1. Double-click `Lightfolder-Windows-setup.exe`.
 2. A blue box says "Windows protected your PC". Click **More info**, then **Run anyway**.
 3. Follow the installer. It installs for your user account only and does not ask for an administrator password.
 4. Open **Lightfolder** from the Start menu.
@@ -42,7 +49,7 @@ To remove it: Settings, then Apps, then Installed apps, then Lightfolder, then U
 
 **Mac**
 
-1. Double-click `Lightfolder_0.1.0_universal.dmg`. A window opens showing Lightfolder and your Applications folder.
+1. Double-click `Lightfolder-Mac.dmg`. A window opens showing Lightfolder and your Applications folder.
 2. Drag **Lightfolder** onto **Applications**.
 3. Open Lightfolder from Applications. macOS blocks it the first time and says it could not verify the app. Click **Done**.
 4. Open **System Settings**, then **Privacy & Security**. Scroll down to the message about Lightfolder and click **Open Anyway**, then confirm.
@@ -115,6 +122,7 @@ The grid stays fast with any number of items because it never builds more than t
 | `src-tauri/tauri.conf.json` | App settings: name, window size, and how the installers are built. |
 | `src-tauri/icons/` | A placeholder app icon. `source.svg` is the drawing the other files were made from. |
 | `.github/workflows/build.yml` | The instructions GitHub follows to check the code and build the installers. |
+| `.github/workflows/publish.yml` | The instructions GitHub follows to put the newest installers on the download page. |
 | `scripts/ci/` | Small scripts the automatic build uses to install the app and check that it opens. |
 | `scripts/measure-grid.mjs` | Opens the real app, scrolls and sorts the grid, and reports how smooth and quick it was. See [Measuring speed](#measuring-speed). |
 | `package.json`, `package-lock.json` | The UI's list of libraries, and the exact versions in use. |
@@ -132,6 +140,8 @@ GitHub Actions is GitHub's build service: computers that run a list of instructi
 | Mac installer | Mac | The same, building the `.dmg` for both Apple Silicon and Intel Macs. |
 
 A green tick next to a run means all three passed. The speeds each system measured are printed on the run's Summary page, above the downloads. Lightfolder itself is not offered for Linux; the first job uses Linux only because it is the quickest machine for checks.
+
+When a build of `main` passes, a second, short set of instructions (`.github/workflows/publish.yml`, named "Publish the latest build") copies its two installers to the [download page](https://github.com/andy2b2/Lightfolder/releases/tag/latest-build), replacing the previous ones, and then checks that both download without signing in. Builds of pull requests are never published there.
 
 ## Working on the code
 
