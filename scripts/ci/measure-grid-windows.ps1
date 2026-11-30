@@ -64,12 +64,41 @@ if ($driverVersion -ne $engineVersion) {
   Write-Host "Using Edge WebDriver version $(Get-DriverVersion $driver)."
 }
 
-cargo install tauri-driver --locked
-if ($LASTEXITCODE -ne 0) { throw 'Could not install tauri-driver.' }
+# Start the app with its web engine listening for the driver. Letting the
+# driver start the app was tried on GitHub's Windows machines and did not
+# work: the engine started without that option, and the driver waited a
+# minute for a window that never answered. Why is not known.
+$port = 9222
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port"
+$app = Start-Process -FilePath $program -PassThru
+Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 
-Add-Content $env:GITHUB_STEP_SUMMARY "### The grid in the installed app: Windows`n``````"
-node scripts/measure-grid.mjs $program --expect 50000 --native-driver $driver `
-  --screenshot $env:GRID_SCREENSHOT_PATH --summary $env:GITHUB_STEP_SUMMARY
-$result = $LASTEXITCODE
-Add-Content $env:GITHUB_STEP_SUMMARY '```'
-if ($result -ne 0) { throw 'Measuring the grid failed; see above.' }
+try {
+  $engine = $null
+  $deadline = (Get-Date).AddSeconds(60)
+  while (-not $engine -and (Get-Date) -lt $deadline) {
+    if ($app.HasExited) { throw "Lightfolder closed by itself with exit code $($app.ExitCode)." }
+    try {
+      $engine = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/version" -TimeoutSec 2
+    } catch {
+      Start-Sleep -Seconds 1
+    }
+  }
+  if (-not $engine) {
+    Write-Host 'The web engine was started like this:'
+    Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+      Where-Object { $_.CommandLine -notmatch '--type=' } |
+      ForEach-Object { Write-Host $_.CommandLine }
+    throw "The app's web engine did not listen on port $port within 60 seconds."
+  }
+  Write-Host "The app's web engine ($($engine.Browser)) is listening on port $port."
+
+  Add-Content $env:GITHUB_STEP_SUMMARY "### The grid in the installed app: Windows`n``````"
+  node scripts/measure-grid.mjs --attach "127.0.0.1:$port" --native-driver $driver --expect 50000 `
+    --screenshot $env:GRID_SCREENSHOT_PATH --summary $env:GITHUB_STEP_SUMMARY
+  $result = $LASTEXITCODE
+  Add-Content $env:GITHUB_STEP_SUMMARY '```'
+  if ($result -ne 0) { throw 'Measuring the grid failed; see above.' }
+} finally {
+  if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+}

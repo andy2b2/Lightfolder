@@ -7,13 +7,21 @@
 //   node scripts/measure-grid.mjs <the lightfolder program> [--expect 50000]
 //        [--screenshot grid.png] [--native-driver <path>] [--summary <file>]
 //
-// The app is driven through WebDriver, the standard remote control for web
-// pages, using Tauri's `tauri-driver`. That exists for Windows and Linux
-// only; there is no such driver for the Mac's web engine.
+//   node scripts/measure-grid.mjs --attach 127.0.0.1:9222 --native-driver
+//        <path to msedgedriver.exe> [the other options]
 //
+// The app is driven through WebDriver, the standard remote control for web
+// pages. There are drivers for the web engines Windows and Linux use; there
+// is none for the Mac's.
+//
+// The first form starts the app itself, through Tauri's `tauri-driver`.
 // Before running: build the app, install tauri-driver
 // (`cargo install tauri-driver --locked`), and open the app once to add a
 // folder. Close the app first; only one copy can run.
+//
+// The second form, for Windows, joins an app that is already open and was
+// started with the environment variable
+// WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222.
 
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
@@ -22,8 +30,16 @@ import { setTimeout as sleep } from "node:timers/promises";
 const DRIVER = "http://127.0.0.1:4444";
 
 function parseArguments(argv) {
-  const options = { program: null, expect: null, screenshot: null, nativeDriver: null, summary: null };
+  const options = {
+    program: null,
+    attach: null,
+    expect: null,
+    screenshot: null,
+    nativeDriver: null,
+    summary: null,
+  };
   const names = {
+    "--attach": "attach",
     "--expect": "expect",
     "--screenshot": "screenshot",
     "--native-driver": "nativeDriver",
@@ -35,7 +51,11 @@ function parseArguments(argv) {
     else if (!options.program) options.program = argv[index];
     else throw new Error(`unexpected argument: ${argv[index]}`);
   }
-  if (!options.program) throw new Error("say where the built lightfolder program is");
+  if (options.attach) {
+    if (!options.nativeDriver) throw new Error("--attach needs --native-driver");
+  } else if (!options.program) {
+    throw new Error("say where the built lightfolder program is");
+  }
   if (options.expect !== null) options.expect = Number(options.expect);
   return options;
 }
@@ -316,8 +336,19 @@ async function main() {
     failed = true;
   };
 
-  const driverArguments = options.nativeDriver ? ["--native-driver", options.nativeDriver] : [];
-  const driver = spawn("tauri-driver", driverArguments, { stdio: ["ignore", "pipe", "pipe"] });
+  // Joining an open app needs no tauri-driver: the engine's own driver does it.
+  const [driverProgram, driverArguments, capabilities] = options.attach
+    ? [
+        options.nativeDriver,
+        ["--port=4444"],
+        { browserName: "webview2", "ms:edgeOptions": { debuggerAddress: options.attach } },
+      ]
+    : [
+        "tauri-driver",
+        options.nativeDriver ? ["--native-driver", options.nativeDriver] : [],
+        { browserName: "wry", "tauri:options": { application: options.program } },
+      ];
+  const driver = spawn(driverProgram, driverArguments, { stdio: ["ignore", "pipe", "pipe"] });
   let driverOutput = "";
   for (const stream of [driver.stdout, driver.stderr]) {
     stream.on("data", (text) => {
@@ -332,12 +363,12 @@ async function main() {
 
   try {
     for (let attempt = 0; ; attempt++) {
-      if (driverProblem) throw new Error(`tauri-driver could not start: ${driverProblem.message}`);
+      if (driverProblem) throw new Error(`${driverProgram} could not start: ${driverProblem.message}`);
       try {
         await webdriver("GET", "/status");
         break;
       } catch (error) {
-        if (attempt === 50) throw new Error(`tauri-driver did not answer: ${error.message}`);
+        if (attempt === 50) throw new Error(`${driverProgram} did not answer: ${error.message}`);
         await sleep(200);
       }
     }
@@ -350,11 +381,7 @@ async function main() {
     }, 20_000);
     let created;
     try {
-      created = await webdriver("POST", "/session", {
-        capabilities: {
-          alwaysMatch: { browserName: "wry", "tauri:options": { application: options.program } },
-        },
-      });
+      created = await webdriver("POST", "/session", { capabilities: { alwaysMatch: capabilities } });
     } catch (error) {
       const processes = await running;
       if (processes) console.error(`Running 20 seconds after the app was started:\n${processes}`);
