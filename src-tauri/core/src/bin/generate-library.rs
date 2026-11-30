@@ -360,6 +360,10 @@ fn fill(plan: &FolderPlan, seed: u64, scenes: &Scenes) -> std::io::Result<()> {
         let is_video = (plan.first_file + offset) % 10 == 9;
         let name = if is_video {
             format!("MOV_{:04}.{}", offset + 1, random.pick(VIDEO_EXTENSIONS))
+        } else if offset == 0 {
+            // Each folder starts with a JPEG, so that the top of "All
+            // photos" in name order is a screenful of thumbnails.
+            "IMG_0001.jpg".to_owned()
         } else {
             format!("IMG_{:04}.{}", offset + 1, random.pick(PHOTO_EXTENSIONS))
         };

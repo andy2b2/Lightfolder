@@ -92,7 +92,40 @@ pkill -x lightfolder || true
 
 # There is no tool to drive the Mac's web engine from a script, so the grid
 # is checked by eye: open the app on a ready-made 50,000-file library and
-# take a picture for a person to look at.
+# take a picture for a person to look at. Then page through the grid, to
+# see how much memory the app uses once many thumbnails have been shown.
+note() {
+  echo "$1"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$1" >> "$GITHUB_STEP_SUMMARY"; fi
+}
+
+# Lightfolder's own process and the Mac web engine's helpers, as Activity
+# Monitor counts them.
+report_memory() {
+  note "$(top -l 1 -stats command,mem | awk -v label="$1" '
+    function megabytes(text) {
+      number = text + 0
+      if (text ~ /G/) return number * 1024
+      if (text ~ /K/) return number / 1024
+      if (text ~ /M/) return number
+      return number / 1048576
+    }
+    tolower($1) ~ /^lightfolder/ { core += megabytes($NF) }
+    $1 ~ /^com\.apple\.WebKit/ { web += megabytes($NF) }
+    END {
+      printf "Memory %s: Lightfolder %.0f MB, web engine %.0f MB, together %.0f MB (target: under 400 MB)", label, core, web, core + web
+    }')"
+}
+
+megabytes_of() {
+  local total=0 size
+  for file in "$@"; do
+    size=$(stat -f %z "$file" 2>/dev/null || echo 0)
+    total=$((total + size))
+  done
+  echo $((total / 1048576))
+}
+
 if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
   echo "Opening Lightfolder on a ready-made library ..."
   for _ in $(seq 1 20); do
@@ -102,6 +135,11 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
   pgrep -x lightfolder >/dev/null && fail "Lightfolder did not close."
   rm -f "${index}"*
   cp "$GRID_INDEX" "$index"
+  # Thumbnails are kept in the cache folder, which the system may empty.
+  cache="$HOME/Library/Caches/com.lightfolder.desktop/thumbs.db"
+  rm -f "${cache}"*
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "### The installed app on a 50,000-file library: Mac" >> "$GITHUB_STEP_SUMMARY"
+  started=$(date +%s)
   open "$app"
   wait_for_window
   sleep 8
@@ -110,6 +148,31 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
     echo "Saved a picture of the grid to $GRID_SCREENSHOT_PATH"
   else
     echo "warning: could not take a picture of the grid" >&2
+  fi
+  [ -f "$cache" ] || fail "Expected the thumbnail cache at $cache, but it is not there."
+
+  # The whole library's thumbnails are made in the background. They are
+  # done when the cache has stopped growing.
+  before=-1
+  for _ in $(seq 1 60); do
+    now=$(megabytes_of "$cache" "$cache-wal")
+    [ "$now" = "$before" ] && break
+    before=$now
+    sleep 5
+  done
+  note "Thumbnails for the whole library: the cache stopped growing at $now MB, $(( $(date +%s) - started )) seconds after the app was opened"
+  report_memory "with every thumbnail made and the first screen showing"
+
+  swiftc -O scripts/ci/page-mac-grid.swift -o "$work/page-grid"
+  if "$work/page-grid" 300; then
+    sleep 3
+    report_memory "after paging down 300 times (about 6,000 thumbnails shown)"
+    pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself while paging through the grid."
+    if [ -n "${GRID_PAGED_SCREENSHOT_PATH:-}" ]; then
+      screencapture -x "$GRID_PAGED_SCREENSHOT_PATH" || echo "warning: could not take a picture after paging" >&2
+    fi
+  else
+    note "Memory after paging through the grid was not measured: this build machine does not let a script press keys."
   fi
   pkill -x lightfolder || true
 fi
