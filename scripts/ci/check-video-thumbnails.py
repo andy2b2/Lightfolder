@@ -73,8 +73,13 @@ def main():
     print(
         f"Video thumbnails: {have:,} of {len(videos):,} videos have one; "
         f"{failed:,} could not be opened (the pretend AVI and MTS files, "
-        f"which hold no video); {waiting:,} were still waiting after "
-        f"{time.time() - started:.0f} seconds of checking"
+        f"which hold no video); "
+        + (
+            f"{waiting:,} were still waiting after "
+            f"{time.time() - started:.0f} seconds of checking"
+            if waiting
+            else "none are left waiting"
+        )
     )
 
     problems = []

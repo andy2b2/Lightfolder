@@ -38,9 +38,13 @@ if (-not (Test-Path $helper)) {
   Get-ChildItem $installFolder | Out-Host
   throw "Expected the video helper at $helper after installing, but it is not there."
 }
-$helperVersion = (& $helper -hide_banner -version | Select-Object -First 1)
+# All of its output is taken before the first line is picked out: stopping
+# a program early leaves PowerShell without its exit code.
+$helperSays = @(& $helper -hide_banner -version)
 if ($LASTEXITCODE -ne 0) { throw "The installed video helper did not run (exit code $LASTEXITCODE)." }
+$helperVersion = $helperSays[0]
 $helperLicence = (& $helper -hide_banner -L | Out-String)
+if ($LASTEXITCODE -ne 0) { throw "The installed video helper did not print its licence (exit code $LASTEXITCODE)." }
 if ($helperLicence -notmatch 'GNU Lesser General Public') {
   throw "The installed video helper does not say it is under the LGPL: $helperLicence"
 }

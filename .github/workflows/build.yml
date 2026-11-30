@@ -216,7 +216,9 @@ jobs:
       # manage, to catch a change that makes thumbnails much slower. The
       # 50,000-file library's thumbnails are made with its 5,000 videos
       # included; the plan sets no target for videos, which are measured on
-      # their own as well, on Full HD video as a phone records it. Each
+      # their own as well, on Full HD video as a phone records it. That
+      # run's screenful limit is looser still, because some of its
+      # screenfuls are nothing but videos, which are made two at a time. Each
       # result says in words whether the plan's own target was met. The
       # Windows machines are slowest at opening files that are brand new,
       # as the test library's are; most likely the virus scanner looking
@@ -237,7 +239,7 @@ jobs:
             npm run --silent metadata-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --max-seconds 480 --sort-target-seconds 0.8
             npm run --silent thumbnail-benchmark -- camera --megapixels 12 --min-per-second 30 --max-screenful-seconds 2
             npm run --silent thumbnail-benchmark -- camera --megapixels 24 --photos 300 --min-per-second 15 --max-screenful-seconds 3
-            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 3 --video-helper "${{ matrix.video-helper }}"
+            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 6 --video-helper "${{ matrix.video-helper }}"
             npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k" --max-screenful-seconds 3
             npm run --silent thumbnail-benchmark -- videos --videos 200 --video-helper "${{ matrix.video-helper }}"
             echo '```'
