@@ -60,6 +60,36 @@ const MIGRATIONS: &[&str] = &[
 
     INSERT INTO about (key, value) VALUES ('index_id', lower(hex(randomblob(16))));
     ",
+    // Version 3: the details read from inside each file (v1 plan, section
+    // 15). All empty until the file has been read.
+    "
+    -- 0 = not read yet, 1 = read
+    ALTER TABLE items ADD COLUMN meta_state INTEGER NOT NULL DEFAULT 0;
+    -- The date the item is sorted by, as the clock on the wall showed it:
+    -- milliseconds from the start of 1970 to that date and time of day.
+    ALTER TABLE items ADD COLUMN date_ms INTEGER;
+    -- Where that date came from: 1 = the date taken written by the camera,
+    -- 2 = a video's recording date, 3 = the file's modified time.
+    ALTER TABLE items ADD COLUMN date_source INTEGER;
+    -- As stored in the file, before any turning.
+    ALTER TABLE items ADD COLUMN width INTEGER;
+    ALTER TABLE items ADD COLUMN height INTEGER;
+    -- The camera's note of which way up it was held, 1 to 8.
+    ALTER TABLE items ADD COLUMN orientation INTEGER;
+    ALTER TABLE items ADD COLUMN duration_ms INTEGER;
+    ALTER TABLE items ADD COLUMN camera_make TEXT;
+    ALTER TABLE items ADD COLUMN camera_model TEXT;
+    ALTER TABLE items ADD COLUMN lens TEXT;
+    ALTER TABLE items ADD COLUMN exposure_s REAL;
+    ALTER TABLE items ADD COLUMN f_number REAL;
+    ALTER TABLE items ADD COLUMN iso INTEGER;
+    ALTER TABLE items ADD COLUMN focal_length_mm REAL;
+    ALTER TABLE items ADD COLUMN latitude REAL;
+    ALTER TABLE items ADD COLUMN longitude REAL;
+
+    -- Lists the items still to be read without looking through the rest.
+    CREATE INDEX items_not_read ON items (folder_id, modified_ns) WHERE meta_state = 0;
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;

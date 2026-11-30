@@ -5,64 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use image::{ImageFormat, Rgb, RgbImage};
 
 use super::*;
-
-/// The real disk, with three additions: named files can be made to look
-/// cloud-only, every file opened is written down, and opening can be held
-/// up until the test lets it go.
-#[derive(Default)]
-struct TestDisk {
-    cloud_only: Mutex<HashSet<String>>,
-    opened: Mutex<Vec<String>>,
-    held: Mutex<bool>,
-    released: Condvar,
-}
-
-impl TestDisk {
-    fn name(path: &Path) -> String {
-        path.file_name().unwrap().to_string_lossy().into_owned()
-    }
-
-    fn is_marked(&self, path: &Path) -> bool {
-        self.cloud_only.lock().unwrap().contains(&Self::name(path))
-    }
-
-    fn mark_cloud_only(&self, name: &str) {
-        self.cloud_only.lock().unwrap().insert(name.to_owned());
-    }
-
-    fn download(&self, name: &str) {
-        self.cloud_only.lock().unwrap().remove(name);
-    }
-
-    fn opened(&self) -> Vec<String> {
-        self.opened.lock().unwrap().clone()
-    }
-
-    fn hold(&self) {
-        *self.held.lock().unwrap() = true;
-    }
-
-    fn release(&self) {
-        *self.held.lock().unwrap() = false;
-        self.released.notify_all();
-    }
-}
-
-impl Disk for TestDisk {
-    fn open(&self, path: &Path) -> io::Result<Opened> {
-        if self.is_marked(path) {
-            return Ok(Opened::CloudOnly);
-        }
-        self.opened.lock().unwrap().push(Self::name(path));
-        let held = self.held.lock().unwrap();
-        drop(self.released.wait_while(held, |held| *held).unwrap());
-        RealDisk.open(path)
-    }
-
-    fn is_cloud_only(&self, path: &Path) -> io::Result<bool> {
-        Ok(self.is_marked(path))
-    }
-}
+use crate::disk::testing::TestDisk;
 
 struct Fixture {
     folder: tempfile::TempDir,

@@ -1,8 +1,7 @@
 //! What the grid shows: the ordered list of items in a view, and the details
 //! of the few items that are on screen (v1 plan, section 9).
 
-use std::cmp::Ordering;
-
+use chrono::Local;
 use serde::{Deserialize, Serialize};
 
 use crate::library::Library;
@@ -27,6 +26,10 @@ pub enum View {
 #[serde(rename_all = "camelCase")]
 pub enum SortBy {
     Name,
+    /// The date taken; for a video, its recording date; for a file that
+    /// holds neither, its modified time (v1 plan, section 15).
+    Date,
+    Size,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -49,20 +52,39 @@ impl Library {
     /// The item numbers of everything in `view`, in the order `sort` asks
     /// for. Four bytes per item, so 50,000 items is 200 KB.
     pub fn view_items(&self, view: View, sort: Sort) -> Result<Vec<u32>> {
-        let rows: Vec<(i64, String)> = self.index.read(|connection| match view {
+        match sort.by {
+            SortBy::Name => sorted_by_name(self.view_rows::<i64>(view, "0")?, sort.descending),
+            SortBy::Date => {
+                // An item whose file has not been read yet has no date of
+                // its own. Until it has, it is placed by its modified time
+                // as this computer's clock shows it.
+                let offset_ms = i64::from(Local::now().offset().local_minus_utc()) * 1000;
+                let date = format!("COALESCE(date_ms, modified_ns / 1000000 + {offset_ms})");
+                sorted_by_number(self.view_rows(view, &date)?, sort.descending)
+            }
+            SortBy::Size => sorted_by_number(self.view_rows(view, "size")?, sort.descending),
+        }
+    }
+
+    /// The number and name of every item in `view`, each with the value of
+    /// `sort_value`, which is a column of the index or a sum over columns.
+    fn view_rows<T>(&self, view: View, sort_value: &str) -> Result<Vec<(i64, String, T)>>
+    where
+        T: rusqlite::types::FromSql,
+    {
+        let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+        self.index.read(|connection| match view {
             View::All => connection
-                .prepare_cached("SELECT id, name FROM items")?
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .prepare_cached(&format!("SELECT id, name, {sort_value} FROM items"))?
+                .query_map([], row)?
                 .collect(),
             View::Folder { folder_id } => connection
-                .prepare_cached("SELECT id, name FROM items WHERE folder_id = ?1")?
-                .query_map([folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .prepare_cached(&format!(
+                    "SELECT id, name, {sort_value} FROM items WHERE folder_id = ?1"
+                ))?
+                .query_map([folder_id], row)?
                 .collect(),
-        })?;
-
-        match sort.by {
-            SortBy::Name => sorted_by_name(rows, sort.descending),
-        }
+        })
     }
 
     /// Details of the given items, in the order asked. Items that no longer
@@ -91,27 +113,65 @@ impl Library {
 /// Orders items the way a file manager does: ignoring upper and lower case,
 /// and with numbers in number order, so "IMG_9" comes before "IMG_10".
 /// Items with equal names are ordered by when they were found.
-fn sorted_by_name(rows: Vec<(i64, String)>, descending: bool) -> Result<Vec<u32>> {
+fn sorted_by_name(rows: Vec<(i64, String, i64)>, descending: bool) -> Result<Vec<u32>> {
+    let mut entries: Vec<(u32, usize)> = Vec::with_capacity(rows.len());
+    for (position, (id, _, _)) in rows.iter().enumerate() {
+        let id = u32::try_from(*id).map_err(|_| Error::TooManyItems)?;
+        entries.push((id, position));
+    }
+    sort_by_name(&mut entries, &rows);
+    if descending {
+        entries.reverse();
+    }
+    Ok(entries.into_iter().map(|(id, _)| id).collect())
+}
+
+/// Puts `entries`, each an item number and its place in `rows`, in name
+/// order.
+fn sort_by_name<T>(entries: &mut [(u32, usize)], rows: &[(i64, String, T)]) {
     // All the sort keys live end to end in one buffer; each entry notes
     // where its key starts and ends. This avoids 50,000 small allocations.
-    let mut keys: Vec<u8> = Vec::with_capacity(rows.len() * 16);
-    let mut entries: Vec<(usize, usize, u32)> = Vec::with_capacity(rows.len());
-    for (id, name) in &rows {
-        let id = u32::try_from(*id).map_err(|_| Error::TooManyItems)?;
+    let mut keys: Vec<u8> = Vec::with_capacity(entries.len() * 16);
+    let mut keyed: Vec<(usize, usize, u32, usize)> = Vec::with_capacity(entries.len());
+    for &(id, position) in entries.iter() {
         let start = keys.len();
-        push_name_sort_key(&mut keys, name);
-        entries.push((start, keys.len(), id));
+        push_name_sort_key(&mut keys, &rows[position].1);
+        keyed.push((start, keys.len(), id, position));
     }
+    keyed.sort_unstable_by(|a, b| keys[a.0..a.1].cmp(&keys[b.0..b.1]).then(a.2.cmp(&b.2)));
+    for (entry, (_, _, id, position)) in entries.iter_mut().zip(keyed) {
+        *entry = (id, position);
+    }
+}
 
-    let compare = |a: &(usize, usize, u32), b: &(usize, usize, u32)| -> Ordering {
-        keys[a.0..a.1].cmp(&keys[b.0..b.1]).then(a.2.cmp(&b.2))
-    };
-    if descending {
-        entries.sort_unstable_by(|a, b| compare(b, a));
-    } else {
-        entries.sort_unstable_by(compare);
+/// Orders items by a number: a date or a size. Items with equal numbers,
+/// such as photos taken in one burst, are put in name order.
+fn sorted_by_number(rows: Vec<(i64, String, i64)>, descending: bool) -> Result<Vec<u32>> {
+    let mut entries: Vec<(i64, u32, usize)> = Vec::with_capacity(rows.len());
+    for (position, (id, _, number)) in rows.iter().enumerate() {
+        let id = u32::try_from(*id).map_err(|_| Error::TooManyItems)?;
+        entries.push((*number, id, position));
     }
-    Ok(entries.into_iter().map(|(_, _, id)| id).collect())
+    entries.sort_unstable();
+
+    let mut sorted: Vec<(u32, usize)> = entries.iter().map(|&(_, id, at)| (id, at)).collect();
+    let mut start = 0;
+    while start < entries.len() {
+        let number = entries[start].0;
+        let end = start
+            + entries[start..]
+                .iter()
+                .take_while(|entry| entry.0 == number)
+                .count();
+        if end - start > 1 {
+            sort_by_name(&mut sorted[start..end], &rows);
+        }
+        start = end;
+    }
+    if descending {
+        sorted.reverse();
+    }
+    Ok(sorted.into_iter().map(|(id, _)| id).collect())
 }
 
 /// Appends bytes that sort, compared plainly, in file-manager name order.
@@ -273,6 +333,86 @@ mod tests {
     }
 
     #[test]
+    fn sorting_by_size_puts_the_smallest_first_and_equal_sizes_in_name_order() {
+        let home = tempfile::tempdir().unwrap();
+        let photos = home.path().join("Photos");
+        fs::create_dir_all(photos.join("deeper")).unwrap();
+        for (name, size) in [
+            ("large.jpg", 3000),
+            ("small.jpg", 10),
+            ("same_10.jpg", 500),
+            ("same_9.jpg", 500),
+            ("deeper/Same_1.mov", 500),
+            ("medium.png", 800),
+        ] {
+            fs::write(photos.join(name), vec![0u8; size]).unwrap();
+        }
+        let library = Library::open(&home.path().join("index.db"), Arc::new(|| {})).unwrap();
+        library.add_folder(&photos).unwrap();
+        library.wait_for_scans();
+
+        let by_size = |descending| Sort {
+            by: SortBy::Size,
+            descending,
+        };
+        assert_eq!(
+            names(&library, View::All, by_size(false)),
+            [
+                "small.jpg",
+                "Same_1.mov",
+                "same_9.jpg",
+                "same_10.jpg",
+                "medium.png",
+                "large.jpg"
+            ]
+        );
+        assert_eq!(
+            names(&library, View::All, by_size(true)),
+            [
+                "large.jpg",
+                "medium.png",
+                "same_10.jpg",
+                "same_9.jpg",
+                "Same_1.mov",
+                "small.jpg"
+            ]
+        );
+    }
+
+    #[test]
+    fn before_any_file_is_read_sorting_by_date_goes_by_modified_time() {
+        let (home, library) = library_with(&["c.jpg", "a.jpg", "b.jpg"]);
+        for (name, year) in [("a.jpg", 2010), ("b.jpg", 2001), ("c.jpg", 2020)] {
+            fs::File::options()
+                .write(true)
+                .open(home.path().join("Photos").join(name))
+                .unwrap()
+                .set_modified(
+                    std::time::UNIX_EPOCH
+                        + std::time::Duration::from_secs((year - 1970) * 31_557_600),
+                )
+                .unwrap();
+        }
+        // The folder is listed again, as it is when the app next starts.
+        let library_folder = library.snapshot().unwrap().library_folders[0].id;
+        library.rescan_for_tests(library_folder);
+        library.wait_for_scans();
+
+        let by_date = |descending| Sort {
+            by: SortBy::Date,
+            descending,
+        };
+        assert_eq!(
+            names(&library, View::All, by_date(false)),
+            ["b.jpg", "a.jpg", "c.jpg"]
+        );
+        assert_eq!(
+            names(&library, View::All, by_date(true)),
+            ["c.jpg", "a.jpg", "b.jpg"]
+        );
+    }
+
+    #[test]
     fn an_empty_or_unknown_view_is_an_empty_list() {
         let (_home, library) = library_with(&["notes.txt"]);
 
@@ -320,6 +460,10 @@ mod tests {
         assert_eq!(view, View::Folder { folder_id: 7 });
         let sort: Sort = serde_json::from_str(r#"{ "by": "name", "descending": true }"#).unwrap();
         assert_eq!(sort, BY_NAME_REVERSED);
+        let sort: Sort = serde_json::from_str(r#"{ "by": "date", "descending": false }"#).unwrap();
+        assert_eq!(sort.by, SortBy::Date);
+        let sort: Sort = serde_json::from_str(r#"{ "by": "size", "descending": false }"#).unwrap();
+        assert_eq!(sort.by, SortBy::Size);
 
         let details = ItemDetails {
             id: 3,
@@ -334,9 +478,9 @@ mod tests {
 
     #[test]
     fn a_large_view_is_sorted_correctly() {
-        let rows: Vec<(i64, String)> = (1..=20_000)
+        let rows: Vec<(i64, String, i64)> = (1..=20_000)
             .rev()
-            .map(|number| (number, format!("IMG_{number}.jpg")))
+            .map(|number| (number, format!("IMG_{number}.jpg"), 0))
             .collect();
 
         let sorted = sorted_by_name(rows, false).unwrap();

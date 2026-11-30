@@ -303,6 +303,24 @@ impl Library {
             .unwrap();
     }
 
+    /// Lists a library folder again, as the catch-up check of a later
+    /// milestone will.
+    #[cfg(test)]
+    pub(crate) fn rescan_for_tests(self: &Arc<Self>, library_folder_id: i64) {
+        let path: String = self
+            .index
+            .read(|connection| {
+                connection.query_row(
+                    "SELECT path FROM library_folders WHERE id = ?1",
+                    [library_folder_id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        let mut scans = self.scans.lock().unwrap();
+        self.start_scan(&mut scans, library_folder_id, PathBuf::from(path));
+    }
+
     fn start_scan(
         self: &Arc<Self>,
         scans: &mut HashMap<i64, Arc<Scan>>,
@@ -411,7 +429,11 @@ impl Library {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT (folder_id, name)
                  DO UPDATE SET kind = excluded.kind, size = excluded.size,
-                     modified_ns = excluded.modified_ns, file_id = excluded.file_id",
+                     modified_ns = excluded.modified_ns, file_id = excluded.file_id,
+                     -- A file that has changed has its details read again.
+                     meta_state = CASE
+                         WHEN size = excluded.size AND modified_ns = excluded.modified_ns
+                         THEN meta_state ELSE 0 END",
             )?;
             for folder in &batch {
                 // Fails, undoing the whole batch, if the library folder was

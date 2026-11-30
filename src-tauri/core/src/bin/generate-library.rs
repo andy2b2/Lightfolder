@@ -5,9 +5,14 @@
 //!
 //! One file in ten is a video. JPEG, PNG, TIFF and WebP files are real
 //! pictures, small ones, drawn here: a hundred or so different scenes shared
-//! out among the files. About one JPEG in 400 is damaged on purpose. The
-//! other formats (HEIC, camera RAW, videos) hold placeholder bytes, which is
-//! all the scan looks at.
+//! out among the files. About one JPEG in 400 is damaged on purpose.
+//!
+//! JPEGs and camera RAW files carry the notes a camera writes: the date
+//! taken, the camera and lens, the exposure, which way up the camera was
+//! held, and for phone photos where they were taken. MP4 and MOV videos
+//! carry a recording date, a length and a size. The RAW files and videos
+//! hold those notes and nothing to look at; HEIC photos and the other
+//! videos hold placeholder bytes only.
 
 use std::fs::{self, File};
 use std::io::{Cursor, Write};
@@ -67,6 +72,68 @@ const PHOTO_EXTENSIONS: &[(&str, u64)] = &[
     ("webp", 1),
 ];
 const VIDEO_EXTENSIONS: &[(&str, u64)] = &[("mp4", 60), ("mov", 30), ("avi", 5), ("mts", 5)];
+
+/// The cameras the pretend photos were taken with, one to a folder.
+struct Camera {
+    make: &'static str,
+    model: &'static str,
+    lens: Option<&'static str>,
+    /// The focal lengths its lens offers, in millimetres.
+    focal_lengths: &'static [u32],
+    /// Whether it notes where each photo was taken, as phones do.
+    knows_where_it_is: bool,
+}
+
+const CAMERAS: &[Camera] = &[
+    Camera {
+        make: "Canon",
+        model: "Canon EOS 5D Mark II",
+        lens: Some("EF24-105mm f/4L IS USM"),
+        focal_lengths: &[24, 35, 50, 70, 105],
+        knows_where_it_is: false,
+    },
+    Camera {
+        make: "Apple",
+        model: "iPhone 12",
+        lens: Some("iPhone 12 back dual wide camera 4.2mm f/1.6"),
+        focal_lengths: &[4],
+        knows_where_it_is: true,
+    },
+    Camera {
+        make: "NIKON CORPORATION",
+        model: "NIKON D750",
+        lens: Some("24.0-70.0 mm f/2.8"),
+        focal_lengths: &[24, 28, 35, 50, 70],
+        knows_where_it_is: false,
+    },
+    Camera {
+        make: "Canon",
+        model: "Canon PowerShot S95",
+        lens: None,
+        focal_lengths: &[6, 10, 15, 22],
+        knows_where_it_is: false,
+    },
+    Camera {
+        make: "SONY",
+        model: "ILCE-7M3",
+        lens: Some("FE 24-70mm F2.8 GM"),
+        focal_lengths: &[24, 35, 50, 70],
+        knows_where_it_is: false,
+    },
+];
+/// One over these is the exposure time in seconds.
+const SHUTTER_SPEEDS: &[u32] = &[30, 60, 125, 250, 500, 1000, 2000];
+/// Ten times the f-number.
+const APERTURES: &[u32] = &[18, 28, 40, 56, 80, 110];
+const ISOS: &[u16] = &[100, 200, 400, 800, 1600, 3200];
+/// (latitude, longitude) in degrees of a few places phones took photos.
+const PLACES: &[(f64, f64)] = &[
+    (38.7223, -9.1393),
+    (46.0207, 7.7491),
+    (-33.8568, 151.2153),
+    (40.7829, -73.9654),
+    (64.1466, -21.9426),
+];
 
 struct FolderPlan {
     path: PathBuf,
@@ -229,7 +296,9 @@ fn plan_folders(root: &Path, files: u64, seed: u64) -> Vec<FolderPlan> {
 
 /// The pictures the library's files are filled with.
 struct Scenes {
-    jpeg: Vec<Vec<u8>>,
+    /// Each with the camera's note of which way up it was held: 1 for the
+    /// usual way, 6 and 8 for on its side.
+    jpeg: Vec<(Vec<u8>, u16)>,
     png: Vec<Vec<u8>>,
     tiff: Vec<Vec<u8>>,
     webp: Vec<Vec<u8>>,
@@ -242,11 +311,19 @@ impl Scenes {
             .map(|number| {
                 let (width, height) = JPEG_SHAPES[number as usize % JPEG_SHAPES.len()];
                 let picture = scene(width, height, &mut random, false);
+                // A camera held on its side stores the picture lying down
+                // and notes which way to turn it. Half of the upright
+                // scenes are stored like that, turned one way or the other.
+                let (picture, held) = match number % 12 {
+                    2 => (image::imageops::rotate270(&picture), 6),
+                    8 => (image::imageops::rotate90(&picture), 8),
+                    _ => (picture, 1),
+                };
                 let mut bytes = Vec::new();
                 JpegEncoder::new_with_quality(&mut bytes, 72)
                     .encode_image(&picture)
                     .expect("writing a JPEG to memory cannot fail");
-                bytes
+                (bytes, held)
             })
             .collect();
         let mut others = |format: ImageFormat, width: u32, height: u32| -> Vec<Vec<u8>> {
@@ -273,21 +350,431 @@ impl Scenes {
         }
     }
 
-    /// The bytes for a file with this name, or `None` for a format that
-    /// gets placeholder bytes.
-    fn for_file(&self, name: &str, random: &mut Random) -> Option<&[u8]> {
+    /// The picture for a file with this name and which way up the camera
+    /// was held, or `None` for a format that holds no picture.
+    fn for_file(&self, name: &str, random: &mut Random) -> Option<(&[u8], u16)> {
         let extension = name.rsplit('.').next()?.to_ascii_lowercase();
-        let scenes = match extension.as_str() {
-            // A damaged photo now and then, as real libraries have.
-            "jpg" if random.below(400) == 0 => return None,
-            "jpg" => &self.jpeg,
-            "png" => &self.png,
-            "tif" => &self.tiff,
-            "webp" => &self.webp,
-            _ => return None,
+        let pick = |scenes: &'_ [Vec<u8>], random: &mut Random| -> usize {
+            random.below(scenes.len() as u64) as usize
         };
-        Some(&scenes[random.below(scenes.len() as u64) as usize])
+        match extension.as_str() {
+            // A damaged photo now and then, as real libraries have.
+            "jpg" if random.below(400) == 0 => None,
+            "jpg" => {
+                let (jpeg, held) = &self.jpeg[random.below(self.jpeg.len() as u64) as usize];
+                Some((jpeg, *held))
+            }
+            "png" => Some((&self.png[pick(&self.png, random)], 1)),
+            "tif" => Some((&self.tiff[pick(&self.tiff, random)], 1)),
+            "webp" => Some((&self.webp[pick(&self.webp, random)], 1)),
+            _ => None,
+        }
     }
+}
+
+/// What a file with this name holds. `taken_at` is the moment it was taken
+/// or recorded, in seconds since 1970.
+fn contents(
+    name: &str,
+    scenes: &Scenes,
+    camera: &Camera,
+    place: (f64, f64),
+    taken_at: u64,
+    random: &mut Random,
+) -> Vec<u8> {
+    let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let picture = scenes.for_file(name, random);
+    match (extension.as_str(), picture) {
+        ("jpg", Some((jpeg, held))) => {
+            let notes = camera_notes(camera, place, taken_at, jpeg_size(jpeg), held, random);
+            jpeg_with_notes(jpeg, &notes)
+        }
+        (_, Some((picture, _))) => picture.to_vec(),
+        ("cr2" | "nef" | "arw" | "dng", None) => {
+            // Camera RAW files are built the way the notes are, so the
+            // notes alone make a file that can be read for its details.
+            let mut raw = camera_notes(camera, place, taken_at, (6000, 4000), 1, random);
+            raw.extend_from_slice(PLACEHOLDER);
+            raw
+        }
+        ("mp4" | "mov", None) => {
+            let length_ms = 5_000 + random.below(175_000);
+            let size = if random.below(4) == 0 {
+                (3840, 2160)
+            } else {
+                (1920, 1080)
+            };
+            let quicktime = extension == "mov";
+            let phone_notes = if quicktime && camera.knows_where_it_is {
+                phone_video_notes(camera, place, taken_at)
+            } else {
+                Vec::new()
+            };
+            video(quicktime, taken_at, length_ms, size, &phone_notes)
+        }
+        _ => PLACEHOLDER.to_vec(),
+    }
+}
+
+/// Width and height of a JPEG made by `Scenes::draw`.
+fn jpeg_size(jpeg: &[u8]) -> (u32, u32) {
+    image::ImageReader::new(Cursor::new(jpeg))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .unwrap_or((0, 0))
+}
+
+/// A JPEG with the camera's notes put where cameras put them: straight
+/// after the two bytes every JPEG starts with.
+fn jpeg_with_notes(jpeg: &[u8], notes: &[u8]) -> Vec<u8> {
+    let length = (2 + 6 + notes.len()) as u16;
+    let mut file = Vec::with_capacity(jpeg.len() + notes.len() + 10);
+    file.extend_from_slice(&jpeg[..2]);
+    file.extend_from_slice(&[0xFF, 0xE1]);
+    file.extend_from_slice(&length.to_be_bytes());
+    file.extend_from_slice(b"Exif\0\0");
+    file.extend_from_slice(notes);
+    file.extend_from_slice(&jpeg[2..]);
+    file
+}
+
+/// One value in a camera's notes.
+enum Note {
+    Text(String),
+    Short(u16),
+    Long(u32),
+    /// Fractions, each a number over another.
+    Fractions(Vec<(u32, u32)>),
+}
+
+impl Note {
+    /// (the format's number for this kind of value, how many, the bytes)
+    fn encoded(&self) -> (u16, u32, Vec<u8>) {
+        match self {
+            Note::Text(text) => {
+                let mut bytes = text.as_bytes().to_vec();
+                bytes.push(0);
+                (2, bytes.len() as u32, bytes)
+            }
+            Note::Short(value) => (3, 1, value.to_le_bytes().to_vec()),
+            Note::Long(value) => (4, 1, value.to_le_bytes().to_vec()),
+            Note::Fractions(fractions) => (
+                5,
+                fractions.len() as u32,
+                fractions
+                    .iter()
+                    .flat_map(|(over, under)| [over.to_le_bytes(), under.to_le_bytes()].concat())
+                    .collect(),
+            ),
+        }
+    }
+}
+
+/// How many bytes a list of notes takes up once written.
+fn notes_length(notes: &[(u16, Note)]) -> u32 {
+    let spilled: u32 = notes
+        .iter()
+        .map(|(_, note)| note.encoded().2.len() as u32)
+        .filter(|length| *length > 4)
+        .map(|length| length.next_multiple_of(2))
+        .sum();
+    2 + 12 * notes.len() as u32 + 4 + spilled
+}
+
+/// Writes one list of notes (an "IFD" in the EXIF format) that starts
+/// `at` bytes into the block. `notes` must be in order of their numbers.
+fn write_notes(block: &mut Vec<u8>, at: u32, notes: &[(u16, Note)]) {
+    debug_assert_eq!(block.len() as u32, at);
+    let mut spill_at = at + 2 + 12 * notes.len() as u32 + 4;
+    let mut spilled = Vec::new();
+    block.extend_from_slice(&(notes.len() as u16).to_le_bytes());
+    for (number, note) in notes {
+        let (kind, count, mut bytes) = note.encoded();
+        block.extend_from_slice(&number.to_le_bytes());
+        block.extend_from_slice(&kind.to_le_bytes());
+        block.extend_from_slice(&count.to_le_bytes());
+        if bytes.len() <= 4 {
+            // Small values sit in the list itself.
+            bytes.resize(4, 0);
+            block.extend_from_slice(&bytes);
+        } else {
+            // Larger ones follow the list, which says where.
+            block.extend_from_slice(&spill_at.to_le_bytes());
+            bytes.resize(bytes.len().next_multiple_of(2), 0);
+            spill_at += bytes.len() as u32;
+            spilled.extend_from_slice(&bytes);
+        }
+    }
+    block.extend_from_slice(&0u32.to_le_bytes());
+    block.extend_from_slice(&spilled);
+}
+
+/// The notes a camera writes into a photo (EXIF), as the block of bytes
+/// that goes inside a JPEG and that a camera RAW file starts with.
+fn camera_notes(
+    camera: &Camera,
+    place: (f64, f64),
+    taken_at: u64,
+    (width, height): (u32, u32),
+    held: u16,
+    random: &mut Random,
+) -> Vec<u8> {
+    let mut pick = |from: usize| random.below(from as u64) as usize;
+    let shutter = SHUTTER_SPEEDS[pick(SHUTTER_SPEEDS.len())];
+    let aperture = APERTURES[pick(APERTURES.len())];
+    let iso = ISOS[pick(ISOS.len())];
+    let focal_length = camera.focal_lengths[pick(camera.focal_lengths.len())];
+
+    let mut settings = vec![
+        (0x829A, Note::Fractions(vec![(1, shutter)])),
+        (0x829D, Note::Fractions(vec![(aperture, 10)])),
+        (0x8827, Note::Short(iso)),
+        (0x9003, Note::Text(date_and_time(taken_at))),
+        (0x920A, Note::Fractions(vec![(focal_length, 1)])),
+        (0xA002, Note::Long(width)),
+        (0xA003, Note::Long(height)),
+    ];
+    if let Some(lens) = camera.lens {
+        settings.push((0xA434, Note::Text(lens.to_owned())));
+    }
+    let position = camera.knows_where_it_is.then(|| {
+        // Within a few hundred metres of the place.
+        let nudge = |random: &mut Random| random.below(600) as f64 / 100_000.0 - 0.003;
+        let (latitude, longitude) = (place.0 + nudge(random), place.1 + nudge(random));
+        vec![
+            (1, Note::Text(if latitude < 0.0 { "S" } else { "N" }.into())),
+            (2, Note::Fractions(degrees(latitude))),
+            (
+                3,
+                Note::Text(if longitude < 0.0 { "W" } else { "E" }.into()),
+            ),
+            (4, Note::Fractions(degrees(longitude))),
+        ]
+    });
+
+    let mut main = vec![
+        (0x010F, Note::Text(camera.make.to_owned())),
+        (0x0110, Note::Text(camera.model.to_owned())),
+        (0x0112, Note::Short(held)),
+        (0x8769, Note::Long(0)),
+    ];
+    if position.is_some() {
+        main.push((0x8825, Note::Long(0)));
+    }
+    // The main list says where the other two start.
+    let settings_at = 8 + notes_length(&main);
+    let position_at = settings_at + notes_length(&settings);
+    main[3].1 = Note::Long(settings_at);
+    if position.is_some() {
+        main[4].1 = Note::Long(position_at);
+    }
+
+    let mut block = Vec::with_capacity(512);
+    block.extend_from_slice(b"II");
+    block.extend_from_slice(&42u16.to_le_bytes());
+    block.extend_from_slice(&8u32.to_le_bytes());
+    write_notes(&mut block, 8, &main);
+    write_notes(&mut block, settings_at, &settings);
+    if let Some(position) = position {
+        write_notes(&mut block, position_at, &position);
+    }
+    block
+}
+
+/// Degrees, minutes and seconds, as cameras write a position.
+fn degrees(position: f64) -> Vec<(u32, u32)> {
+    let position = position.abs();
+    let whole = position.floor();
+    let minutes = ((position - whole) * 60.0).floor();
+    let seconds = (position - whole - minutes / 60.0) * 3600.0;
+    vec![
+        (whole as u32, 1),
+        (minutes as u32, 1),
+        ((seconds * 100.0).round() as u32, 100),
+    ]
+}
+
+/// A moment written the way cameras write it: "2019:03:12 14:05:09".
+fn date_and_time(seconds_since_1970: u64) -> String {
+    let (year, month, day, hour, minute, second) = calendar(seconds_since_1970);
+    format!("{year:04}:{month:02}:{day:02} {hour:02}:{minute:02}:{second:02}")
+}
+
+/// Year, month, day, hour, minute and second of a moment.
+fn calendar(seconds_since_1970: u64) -> (u64, u64, u64, u64, u64, u64) {
+    let days = seconds_since_1970 / 86_400;
+    let in_day = seconds_since_1970 % 86_400;
+    // Days to a date in the calendar, by Howard Hinnant's well-known sums.
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    (
+        year,
+        month,
+        day,
+        in_day / 3600,
+        in_day / 60 % 60,
+        in_day % 60,
+    )
+}
+
+/// How far ahead of universal time the clocks were where the pretend
+/// phone videos were recorded, in seconds.
+const PHONE_CLOCK_AHEAD: u64 = 2 * 3600;
+
+/// The notes an iPhone adds to its videos: what the clock showed where the
+/// video was recorded, the phone, and the place.
+fn phone_video_notes(camera: &Camera, place: (f64, f64), recorded_at: u64) -> Vec<u8> {
+    let (year, month, day, hour, minute, second) = calendar(recorded_at + PHONE_CLOCK_AHEAD);
+    let notes = [
+        (
+            "com.apple.quicktime.creationdate",
+            format!(
+                "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+{:02}00",
+                PHONE_CLOCK_AHEAD / 3600
+            ),
+        ),
+        ("com.apple.quicktime.make", camera.make.to_owned()),
+        ("com.apple.quicktime.model", camera.model.to_owned()),
+        (
+            "com.apple.quicktime.location.ISO6709",
+            format!("{:+08.4}{:+09.4}+010.000/", place.0, place.1),
+        ),
+    ];
+
+    let mut handler = vec![0u8; 8];
+    handler.extend_from_slice(b"mdta");
+    handler.extend_from_slice(&[0; 14]);
+    let mut names = vec![0u8; 4];
+    names.extend_from_slice(&(notes.len() as u32).to_be_bytes());
+    let mut values = Vec::new();
+    for (number, (name, value)) in notes.iter().enumerate() {
+        names.extend_from_slice(&(name.len() as u32 + 8).to_be_bytes());
+        names.extend_from_slice(b"mdta");
+        names.extend_from_slice(name.as_bytes());
+
+        values.extend_from_slice(&(value.len() as u32 + 24).to_be_bytes());
+        values.extend_from_slice(&(number as u32 + 1).to_be_bytes());
+        values.extend_from_slice(&(value.len() as u32 + 16).to_be_bytes());
+        values.extend_from_slice(b"data");
+        // 1 means text.
+        values.extend_from_slice(&1u32.to_be_bytes());
+        values.extend_from_slice(&[0; 4]);
+        values.extend_from_slice(value.as_bytes());
+    }
+    section(
+        b"meta",
+        &[
+            section(b"hdlr", &handler),
+            section(b"keys", &names),
+            section(b"ilst", &values),
+        ]
+        .concat(),
+    )
+}
+
+/// One named section of a video file, with its length in front.
+fn section(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
+    let mut section = Vec::with_capacity(contents.len() + 8);
+    section.extend_from_slice(&(contents.len() as u32 + 8).to_be_bytes());
+    section.extend_from_slice(name);
+    section.extend_from_slice(contents);
+    section
+}
+
+/// The opening of an MP4 or MOV video: when it was recorded, how long it
+/// lasts and how large its picture is, with no picture or sound after it.
+/// `more` is added to those notes.
+fn video(
+    quicktime: bool,
+    recorded_at: u64,
+    length_ms: u64,
+    (width, height): (u32, u32),
+    more: &[u8],
+) -> Vec<u8> {
+    // Videos count seconds from the start of 1904.
+    let recorded = (recorded_at + 2_082_844_800) as u32;
+    let length = length_ms as u32;
+    let unturned: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+    let unturned: Vec<u8> = unturned
+        .iter()
+        .flat_map(|part| part.to_be_bytes())
+        .collect();
+
+    let mut movie = vec![0u8; 4];
+    movie.extend_from_slice(&recorded.to_be_bytes());
+    movie.extend_from_slice(&recorded.to_be_bytes());
+    // Time is counted in thousandths of a second.
+    movie.extend_from_slice(&1000u32.to_be_bytes());
+    movie.extend_from_slice(&length.to_be_bytes());
+    movie.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    movie.extend_from_slice(&0x0100u16.to_be_bytes());
+    movie.extend_from_slice(&[0; 10]);
+    movie.extend_from_slice(&unturned);
+    movie.extend_from_slice(&[0; 24]);
+    movie.extend_from_slice(&2u32.to_be_bytes());
+
+    let mut track = vec![0, 0, 0, 3];
+    track.extend_from_slice(&recorded.to_be_bytes());
+    track.extend_from_slice(&recorded.to_be_bytes());
+    track.extend_from_slice(&1u32.to_be_bytes());
+    track.extend_from_slice(&[0; 4]);
+    track.extend_from_slice(&length.to_be_bytes());
+    track.extend_from_slice(&[0; 16]);
+    track.extend_from_slice(&unturned);
+    track.extend_from_slice(&(width << 16).to_be_bytes());
+    track.extend_from_slice(&(height << 16).to_be_bytes());
+
+    let mut media = vec![0u8; 4];
+    media.extend_from_slice(&recorded.to_be_bytes());
+    media.extend_from_slice(&recorded.to_be_bytes());
+    media.extend_from_slice(&1000u32.to_be_bytes());
+    media.extend_from_slice(&length.to_be_bytes());
+    media.extend_from_slice(&[0x55, 0xC4, 0, 0]);
+    let mut handler = vec![0u8; 8];
+    handler.extend_from_slice(b"vide");
+    handler.extend_from_slice(&[0; 12]);
+    handler.extend_from_slice(b"Video\0");
+
+    let kind: &[u8] = if quicktime {
+        b"qt  \0\0\0\0qt  "
+    } else {
+        b"isom\0\0\x02\0isomiso2mp41"
+    };
+    let mut file = section(b"ftyp", kind);
+    file.extend(section(
+        b"moov",
+        &[
+            section(b"mvhd", &movie),
+            section(
+                b"trak",
+                &[
+                    section(b"tkhd", &track),
+                    section(
+                        b"mdia",
+                        &[section(b"mdhd", &media), section(b"hdlr", &handler)].concat(),
+                    ),
+                ]
+                .concat(),
+            ),
+            more.to_vec(),
+        ]
+        .concat(),
+    ));
+    file.extend(section(b"mdat", PLACEHOLDER));
+    file
 }
 
 /// A simple landscape: sky, a sun, and two lines of hills, in colours
@@ -356,6 +843,8 @@ fn fill(plan: &FolderPlan, seed: u64, scenes: &Scenes) -> std::io::Result<()> {
     let mut random = Random((seed ^ (plan.number + 1).wrapping_mul(0xD6E8_FEB8_6659_FD93)) | 1);
     fs::create_dir_all(&plan.path)?;
     let padding = [0u8; 1024];
+    let camera = &CAMERAS[plan.number as usize % CAMERAS.len()];
+    let place = PLACES[(plan.number / CAMERAS.len() as u64) as usize % PLACES.len()];
 
     for offset in 0..plan.files {
         // Every tenth file overall is a video.
@@ -369,11 +858,19 @@ fn fill(plan: &FolderPlan, seed: u64, scenes: &Scenes) -> std::io::Result<()> {
         } else {
             format!("IMG_{:04}.{}", offset + 1, random.pick(PHOTO_EXTENSIONS))
         };
+        let taken_at = plan.starts_at + offset * 37;
         let mut file = File::create(plan.path.join(&name))?;
-        file.write_all(scenes.for_file(&name, &mut random).unwrap_or(PLACEHOLDER))?;
+        file.write_all(&contents(
+            &name,
+            scenes,
+            camera,
+            place,
+            taken_at,
+            &mut random,
+        ))?;
         // Extra bytes after the end, so that sizes differ from file to file.
         file.write_all(&padding[..random.below(padding.len() as u64) as usize])?;
-        file.set_modified(UNIX_EPOCH + Duration::from_secs(plan.starts_at + offset * 37))?;
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(taken_at))?;
 
         // A few companion files, which the scan must not count.
         if offset.is_multiple_of(50) && !is_video {
@@ -399,4 +896,147 @@ fn fill(plan: &FolderPlan, seed: u64, scenes: &Scenes) -> std::io::Result<()> {
         fs::write(hidden.join("cached.jpg"), TINY_JPEG)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lightfolder_core::metadata::{DateSource, FileDetails, Reader, Zone};
+
+    /// 12 March 2019, 14:05:09.
+    const MOMENT: u64 = 1_552_399_509;
+
+    fn details_of(name: &str, camera: &Camera) -> FileDetails {
+        let scenes = Scenes::draw(1);
+        let mut random = Random(3);
+        let bytes = contents(name, &scenes, camera, PLACES[0], MOMENT, &mut random);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        let zone = Zone::Fixed(chrono::FixedOffset::east_opt(3600).unwrap());
+        Reader::default()
+            .read(&File::open(path).unwrap(), name, zone)
+            .unwrap()
+    }
+
+    #[test]
+    fn dates_are_written_the_way_cameras_write_them() {
+        assert_eq!(date_and_time(MOMENT), "2019:03:12 14:05:09");
+        assert_eq!(date_and_time(0), "1970:01:01 00:00:00");
+        assert_eq!(date_and_time(951_782_400), "2000:02:29 00:00:00");
+        assert_eq!(date_and_time(1_798_761_599), "2026:12:31 23:59:59");
+    }
+
+    #[test]
+    fn a_generated_jpeg_holds_what_a_camera_writes() {
+        let details = details_of("IMG_0002.jpg", &CAMERAS[0]);
+
+        assert_eq!(
+            details.date,
+            Some((MOMENT as i64 * 1000, DateSource::Taken))
+        );
+        assert_eq!(details.camera_make.as_deref(), Some("Canon"));
+        assert_eq!(
+            details.camera_model.as_deref(),
+            Some("Canon EOS 5D Mark II")
+        );
+        assert_eq!(details.lens.as_deref(), Some("EF24-105mm f/4L IS USM"));
+        assert!(
+            details
+                .exposure_s
+                .is_some_and(|time| time > 0.0 && time < 0.1)
+        );
+        assert!(
+            details
+                .f_number
+                .is_some_and(|number| (1.8..=11.0).contains(&number))
+        );
+        assert!(details.iso.is_some_and(|iso| (100..=3200).contains(&iso)));
+        assert!(
+            details
+                .focal_length_mm
+                .is_some_and(|length| (24.0..=105.0).contains(&length))
+        );
+        assert!(matches!(details.orientation, Some(1 | 6 | 8)));
+        // A photo taken with the camera on its side is stored lying down.
+        let (width, height) = (details.width.unwrap(), details.height.unwrap());
+        let stored_as = if details.orientation == Some(1) {
+            (width, height)
+        } else {
+            (height, width)
+        };
+        assert!(JPEG_SHAPES.contains(&stored_as), "{width} x {height}");
+        assert_eq!((details.latitude, details.longitude), (None, None));
+    }
+
+    #[test]
+    fn a_generated_phone_photo_says_where_it_was_taken() {
+        let details = details_of("IMG_0002.jpg", &CAMERAS[1]);
+
+        let (latitude, longitude) = (details.latitude.unwrap(), details.longitude.unwrap());
+        assert!((latitude - PLACES[0].0).abs() < 0.01, "{latitude}");
+        assert!((longitude - PLACES[0].1).abs() < 0.01, "{longitude}");
+        assert_eq!(details.camera_model.as_deref(), Some("iPhone 12"));
+    }
+
+    #[test]
+    fn a_generated_raw_file_holds_the_camera_notes_and_no_picture() {
+        let details = details_of("IMG_0002.nef", &CAMERAS[2]);
+
+        assert_eq!(
+            details.date,
+            Some((MOMENT as i64 * 1000, DateSource::Taken))
+        );
+        assert_eq!(details.camera_model.as_deref(), Some("NIKON D750"));
+        assert_eq!((details.width, details.height), (Some(6000), Some(4000)));
+    }
+
+    #[test]
+    fn generated_videos_hold_a_recording_date_a_length_and_a_size() {
+        for name in ["MOV_0010.mp4", "MOV_0010.mov"] {
+            let details = details_of(name, &CAMERAS[0]);
+
+            // Videos give the moment in universal time; the zone the test
+            // reads them in is an hour ahead.
+            assert_eq!(
+                details.date,
+                Some(((MOMENT as i64 + 3600) * 1000, DateSource::Recorded)),
+                "{name}"
+            );
+            assert!(
+                details
+                    .duration_ms
+                    .is_some_and(|length| (5_000..180_000).contains(&length))
+            );
+            assert!(matches!(
+                (details.width, details.height),
+                (Some(1920), Some(1080)) | (Some(3840), Some(2160))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_generated_phone_video_says_what_the_clock_showed_where_it_was_recorded() {
+        let details = details_of("MOV_0010.mov", &CAMERAS[1]);
+
+        // Two hours ahead of universal time, whatever zone it is read in.
+        assert_eq!(
+            details.date,
+            Some(((MOMENT as i64 + 7200) * 1000, DateSource::Recorded))
+        );
+        assert_eq!(details.camera_make.as_deref(), Some("Apple"));
+        assert_eq!(details.camera_model.as_deref(), Some("iPhone 12"));
+        let (latitude, longitude) = (details.latitude.unwrap(), details.longitude.unwrap());
+        assert!((latitude - PLACES[0].0).abs() < 0.001, "{latitude}");
+        assert!((longitude - PLACES[0].1).abs() < 0.001, "{longitude}");
+    }
+
+    #[test]
+    fn other_generated_files_hold_no_details() {
+        for name in ["IMG_0002.heic", "MOV_0010.avi", "IMG_0002.png"] {
+            let details = details_of(name, &CAMERAS[0]);
+            assert_eq!(details.date, None, "{name}");
+            assert_eq!(details.camera_model, None, "{name}");
+        }
+    }
 }
