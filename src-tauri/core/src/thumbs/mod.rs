@@ -6,10 +6,14 @@
 //! the folder being looked at, then every other folder, newest first. Each
 //! time the window says what it is showing, the first two lists are
 //! replaced, so tiles that have scrolled away stop being worked on.
+//!
+//! Videos are worked through in the same order but in a line of their own,
+//! two at a time, so that slow ones never hold up the photos (see `video`).
 
 pub mod cache;
 pub mod picture;
 mod quick_jpeg;
+pub mod video;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
@@ -28,6 +32,7 @@ use crate::library::Library;
 use crate::media::{MediaKind, is_common_photo};
 use cache::{CacheLag, ThumbCache};
 use picture::{LargePictures, MakeError, make_thumbnail};
+use video::{VideoError, VideoHelper};
 
 /// The window is told about finished thumbnails in batches, this often at
 /// most, while there are more on the way.
@@ -42,6 +47,8 @@ const MOST_CHECK_TIMES: usize = 20_000;
 /// How long background work holds off before looking again whether the
 /// cache's disk has caught up.
 const BEHIND_WAIT: Duration = Duration::from_millis(20);
+/// How many videos are worked on at once (v1 plan, section 8).
+const VIDEOS_AT_ONCE: usize = 2;
 
 /// What a tile should show in place of, or as, its thumbnail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -51,13 +58,15 @@ pub enum ThumbState {
     Ready,
     /// The thumbnail is being made.
     Pending,
-    /// The file could not be read as a picture.
+    /// The file could not be read as a picture, or no frame could be had
+    /// from the video.
     Failed,
     /// The file's contents are online only (OneDrive, iCloud). It is never
     /// opened, because that would download it.
     Cloud,
-    /// A kind of file that has no thumbnails yet: videos, iPhone HEIC
-    /// photos, and camera RAW files.
+    /// A kind of file that has no thumbnails yet: iPhone HEIC photos and
+    /// camera RAW files. Videos too, if the helper program that opens them
+    /// is missing.
     Unsupported,
 }
 
@@ -81,9 +90,9 @@ pub struct ThumbInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
-    /// Photos that need nothing more done.
+    /// Photos and videos that need nothing more done.
     pub done: u64,
-    /// Photos of a kind that can have a thumbnail.
+    /// Photos and videos of a kind that can have a thumbnail.
     pub total: u64,
 }
 
@@ -105,6 +114,8 @@ pub struct ThumbnailerOptions {
     pub(crate) tile_workers: usize,
     /// Whether to work through the whole library when no tile is waiting.
     pub background: bool,
+    /// The program that opens videos. Without it videos have no thumbnails.
+    pub(crate) video: Option<Arc<VideoHelper>>,
     pub(crate) disk: Arc<dyn Disk>,
     /// While the library keeps changing (a scan is running), the list of
     /// background work is redrawn this often at most.
@@ -125,6 +136,12 @@ impl ThumbnailerOptions {
         self.background = false;
         self
     }
+
+    /// Videos get thumbnails, made by the helper program at `program`.
+    pub fn with_video_helper(mut self, program: impl Into<PathBuf>) -> Self {
+        self.video = Some(Arc::new(VideoHelper::new(program)));
+        self
+    }
 }
 
 impl Default for ThumbnailerOptions {
@@ -137,6 +154,7 @@ impl Default for ThumbnailerOptions {
             workers: processors.saturating_sub(1).clamp(1, 16),
             tile_workers: 1,
             background: true,
+            video: None,
             disk: Arc::new(RealDisk),
             replan_after: Duration::from_secs(1),
             recheck_after: Duration::from_secs(3),
@@ -195,23 +213,48 @@ pub struct Thumbnailer {
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
-struct State {
+/// One line of work. There are two: one for videos, and one for photos and
+/// everything else.
+#[derive(Default)]
+struct Queue {
     /// Tiles on screen, then tiles just off screen, still to be worked on.
     visible: VecDeque<u32>,
     nearby: VecDeque<u32>,
+    /// The rest of the library, a folder at a time, newest folder first.
+    background: VecDeque<FolderJobs>,
+}
+
+impl Queue {
+    fn has_tiles(&self) -> bool {
+        !self.visible.is_empty() || !self.nearby.is_empty()
+    }
+}
+
+/// What a worker thread takes on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// Photos, wherever they are in the line, and drawing up the list of
+    /// background work.
+    Photos,
+    /// Only the photos whose tiles the window is showing.
+    PhotoTiles,
+    Videos,
+}
+
+struct State {
+    photos: Queue,
+    videos: Queue,
     /// What the window was last told about each tile it is showing.
     shown: HashMap<u32, ThumbInfo>,
     /// The `seq` of the last thing the window was told.
     told: u64,
     current_folder: Option<i64>,
 
-    /// The rest of the library, a folder at a time, newest folder first.
-    background: VecDeque<FolderJobs>,
-    /// Every item still in `background`.
+    /// Every item still in either line's `background`.
     waiting: HashSet<u32>,
     total: u64,
     /// Goes up each time the library changes; `planned_version` is the
-    /// value `background` was last drawn up for.
+    /// value the background work was last drawn up for.
     library_version: u64,
     planned_version: u64,
     planning: bool,
@@ -257,7 +300,8 @@ enum Outcome {
 }
 
 struct Plan {
-    background: VecDeque<FolderJobs>,
+    photos: VecDeque<FolderJobs>,
+    videos: VecDeque<FolderJobs>,
     waiting: HashSet<u32>,
     total: u64,
 }
@@ -267,6 +311,8 @@ struct ItemFile {
     kind: MediaKind,
     size: i64,
     modified_ns: i64,
+    /// How long a video lasts, if the index knows.
+    length_ms: Option<u64>,
     path: PathBuf,
 }
 
@@ -288,12 +334,11 @@ impl Thumbnailer {
             large: LargePictures::default(),
             step_times: StepTimes::default(),
             state: Mutex::new(State {
-                visible: VecDeque::new(),
-                nearby: VecDeque::new(),
+                photos: Queue::default(),
+                videos: Queue::default(),
                 shown: HashMap::new(),
                 told: 0,
                 current_folder: None,
-                background: VecDeque::new(),
                 waiting: HashSet::new(),
                 total: 0,
                 library_version: 1,
@@ -318,13 +363,25 @@ impl Thumbnailer {
 
         let mut workers = thumbnailer.workers.lock().unwrap();
         let general = thumbnailer.options.workers.max(1);
-        for number in 0..general + thumbnailer.options.tile_workers {
+        let tiles = thumbnailer.options.tile_workers;
+        let videos = if thumbnailer.options.video.is_some() {
+            VIDEOS_AT_ONCE
+        } else {
+            0
+        };
+        for number in 0..general + tiles + videos {
             let thumbnailer = thumbnailer.clone();
-            let tiles_only = number >= general;
+            let role = if number < general {
+                Role::Photos
+            } else if number < general + tiles {
+                Role::PhotoTiles
+            } else {
+                Role::Videos
+            };
             workers.push(
                 thread::Builder::new()
                     .name(format!("thumbnails-{number}"))
-                    .spawn(move || thumbnailer.run_worker(tiles_only))?,
+                    .spawn(move || thumbnailer.run_worker(role))?,
             );
         }
         drop(workers);
@@ -357,7 +414,7 @@ impl Thumbnailer {
         let mut state = self.lock();
         let names = self.library.index.read(|connection| {
             let mut find = connection
-                .prepare_cached("SELECT name, size, modified_ns FROM items WHERE id = ?1")?;
+                .prepare_cached("SELECT name, size, modified_ns, kind FROM items WHERE id = ?1")?;
             ids.iter()
                 .map(|id| {
                     find.query_row([id], |row| {
@@ -365,6 +422,7 @@ impl Thumbnailer {
                             row.get::<_, String>(0)?,
                             row.get::<_, i64>(1)?,
                             row.get::<_, i64>(2)?,
+                            MediaKind::from_index_value(row.get(3)?),
                         ))
                     })
                     .optional()
@@ -373,8 +431,11 @@ impl Thumbnailer {
         })?;
         let made = self.cache.lookup(&ids)?;
 
-        state.visible.clear();
-        state.nearby.clear();
+        let State { photos, videos, .. } = &mut *state;
+        for queue in [photos, videos] {
+            queue.visible.clear();
+            queue.nearby.clear();
+        }
         state.shown.clear();
         state.outbox.clear();
         if state.current_folder != folder {
@@ -391,7 +452,7 @@ impl Thumbnailer {
         let seq = state.told;
         let mut answer = Vec::with_capacity(ids.len());
         for (position, &id) in ids.iter().enumerate() {
-            let Some((name, size, modified_ns)) = &names[position] else {
+            let Some((name, size, modified_ns, kind)) = &names[position] else {
                 continue;
             };
             if state.shown.contains_key(&id) {
@@ -404,7 +465,7 @@ impl Thumbnailer {
             let up_to_date = made[position]
                 .filter(|made| made.size == *size && made.modified_ns == *modified_ns);
 
-            let (thumb_state, version, needs_work) = if !is_common_photo(name) {
+            let (thumb_state, version, needs_work) = if !self.can_have_thumbnail(name, *kind) {
                 // Nothing to make, but the file may be cloud-only, which
                 // the tile shows.
                 let thumb_state = if state.cloud.contains(&id) {
@@ -438,10 +499,15 @@ impl Thumbnailer {
             state.shown.insert(id, info);
             answer.push(info);
             if needs_work && !state.in_progress.contains(&id) {
-                if position < visible.len() {
-                    state.visible.push_back(id);
+                let queue = if self.is_for_video_workers(*kind) {
+                    &mut state.videos
                 } else {
-                    state.nearby.push_back(id);
+                    &mut state.photos
+                };
+                if position < visible.len() {
+                    queue.visible.push_back(id);
+                } else {
+                    queue.nearby.push_back(id);
                 }
             }
         }
@@ -520,20 +586,40 @@ impl Thumbnailer {
         if state.stop {
             return true;
         }
-        let tiles_done = state.busy == 0 && state.visible.is_empty() && state.nearby.is_empty();
+        let tiles_done = state.busy == 0 && !state.photos.has_tiles() && !state.videos.has_tiles();
         let background_done = !self.options.background
-            || (state.planned_version == state.library_version && state.background.is_empty());
+            || (state.planned_version == state.library_version
+                && state.photos.background.is_empty()
+                && state.videos.background.is_empty());
         tiles_done && background_done
     }
 
-    fn run_worker(&self, tiles_only: bool) {
+    /// Whether an item is of a kind that can have a thumbnail: a photo in
+    /// a common format, or a video when the helper program is at hand.
+    fn can_have_thumbnail(&self, name: &str, kind: MediaKind) -> bool {
+        match kind {
+            MediaKind::Photo => is_common_photo(name),
+            MediaKind::Video => self
+                .options
+                .video
+                .as_ref()
+                .is_some_and(|helper| helper.works()),
+        }
+    }
+
+    /// Videos go to the threads kept for them, if there are any.
+    fn is_for_video_workers(&self, kind: MediaKind) -> bool {
+        kind == MediaKind::Video && self.options.video.is_some()
+    }
+
+    fn run_worker(&self, role: Role) {
         disk::forbid_downloads_on_this_thread();
         let mut state = self.lock();
         loop {
             if state.stop {
                 return;
             }
-            match self.next_job(&mut state, tiles_only) {
+            match self.next_job(&mut state, role) {
                 Next::Item(id) => {
                     drop(state);
                     let outcome = self.make(id);
@@ -552,7 +638,8 @@ impl Thumbnailer {
                     let plan = self.plan();
                     state = self.lock();
                     if let Ok(plan) = plan {
-                        state.background = plan.background;
+                        state.photos.background = plan.photos;
+                        state.videos.background = plan.videos;
                         state.waiting = plan.waiting;
                         state.total = plan.total;
                         bring_current_folder_first(&mut state);
@@ -585,23 +672,29 @@ impl Thumbnailer {
 
     /// Picks what a free worker should do: a tile on screen, else a tile
     /// just off screen, else the background work.
-    fn next_job(&self, state: &mut State, tiles_only: bool) -> Next {
-        while let Some(id) = state
+    fn next_job(&self, state: &mut State, role: Role) -> Next {
+        let queue = if role == Role::Videos {
+            &mut state.videos
+        } else {
+            &mut state.photos
+        };
+        while let Some(id) = queue
             .visible
             .pop_front()
-            .or_else(|| state.nearby.pop_front())
+            .or_else(|| queue.nearby.pop_front())
         {
             if state.in_progress.insert(id) {
                 state.busy += 1;
                 return Next::Item(id);
             }
         }
-        if tiles_only || !self.options.background {
+        if role == Role::PhotoTiles || !self.options.background {
             return Next::Wait(None);
         }
 
         let mut wait = None;
-        if state.planned_version != state.library_version && !state.planning {
+        if role == Role::Photos && state.planned_version != state.library_version && !state.planning
+        {
             let due_in = state.last_planned.map_or(Duration::ZERO, |at| {
                 self.options.replan_after.saturating_sub(at.elapsed())
             });
@@ -616,14 +709,19 @@ impl Thumbnailer {
         // When the cache's disk cannot keep up, the background holds off,
         // so that what has been made does not pile up in memory. Tiles on
         // screen were dealt with above and carry on.
-        if !state.background.is_empty() && self.cache.is_behind() {
+        let queue = if role == Role::Videos {
+            &mut state.videos
+        } else {
+            &mut state.photos
+        };
+        if !queue.background.is_empty() && self.cache.is_behind() {
             return Next::Wait(Some(wait.map_or(BEHIND_WAIT, |wait| wait.min(BEHIND_WAIT))));
         }
 
-        while let Some(folder) = state.background.front_mut() {
+        while let Some(folder) = queue.background.front_mut() {
             match folder.ids.pop_front() {
                 None => {
-                    state.background.pop_front();
+                    queue.background.pop_front();
                 }
                 // Skipped if a tile request got there first.
                 Some(id) => {
@@ -685,7 +783,7 @@ impl Thumbnailer {
         }
 
         let mut events = Vec::new();
-        let no_more_tiles = state.visible.is_empty() && state.nearby.is_empty();
+        let no_more_tiles = !state.photos.has_tiles() && !state.videos.has_tiles();
         if !state.outbox.is_empty()
             && (no_more_tiles || now.duration_since(state.last_sent) >= SEND_INTERVAL)
         {
@@ -709,12 +807,19 @@ impl Thumbnailer {
         let Ok(Some(item)) = self.item_file(id) else {
             return Outcome::Gone;
         };
-        if item.kind != MediaKind::Photo || !is_common_photo(&item.name) {
-            return match self.options.disk.is_cloud_only(&item.path) {
-                Ok(true) => Outcome::Cloud,
-                _ => Outcome::Unsupported,
-            };
+        // Nothing to make, but the file may be cloud-only, which the tile
+        // shows.
+        let nothing_to_make = || match self.options.disk.is_cloud_only(&item.path) {
+            Ok(true) => Outcome::Cloud,
+            _ => Outcome::Unsupported,
+        };
+        if !self.can_have_thumbnail(&item.name, item.kind) {
+            return nothing_to_make();
         }
+        let video = match item.kind {
+            MediaKind::Photo => None,
+            MediaKind::Video => self.options.video.as_deref(),
+        };
         if let Ok(found) = self.cache.lookup(&[id])
             && let Some(made) = found[0]
             && made.size == item.size
@@ -734,8 +839,23 @@ impl Thumbnailer {
             Err(_) => return Outcome::Unreadable,
         };
         note_step(&self.step_times.opening, &mut since);
+        let mut helper_missing = false;
         // A damaged file must not be able to take the app down with it.
-        let made = panic::catch_unwind(AssertUnwindSafe(|| make_thumbnail(file, &self.large)));
+        let made = panic::catch_unwind(AssertUnwindSafe(|| match video {
+            None => make_thumbnail(file, &self.large),
+            Some(helper) => match helper.thumbnail(file, item.length_ms) {
+                Ok(made) => {
+                    self.note_length(id, &item, made.length_ms);
+                    Ok(made.jpeg)
+                }
+                Err(VideoError::Disk(error)) => Err(MakeError::Disk(error)),
+                Err(VideoError::Video(problem)) => Err(MakeError::Picture(problem)),
+                Err(VideoError::Helper(_)) => {
+                    helper_missing = true;
+                    Err(MakeError::Picture(String::new()))
+                }
+            },
+        }));
         note_step(&self.step_times.making, &mut since);
         let jpeg = match made {
             Ok(Ok(jpeg)) => Some(jpeg),
@@ -746,6 +866,9 @@ impl Thumbnailer {
                     Outcome::Unreadable
                 };
             }
+            // The helper could not be started. That is no fault of the
+            // video, so nothing is remembered against it.
+            Ok(Err(MakeError::Picture(_))) if helper_missing => return nothing_to_make(),
             Ok(Err(MakeError::Picture(_))) | Err(_) => None,
         };
         let ok = jpeg.is_some();
@@ -758,12 +881,36 @@ impl Thumbnailer {
         }
     }
 
+    /// Keeps the length the helper found for a video, if the index has
+    /// none: the file's own details are silent on it for the older kinds
+    /// of video. Failing to keep it costs only the tile its length badge.
+    fn note_length(&self, id: u32, item: &ItemFile, found_ms: Option<u64>) {
+        let (None, Some(found_ms)) = (item.length_ms, found_ms) else {
+            return;
+        };
+        let (size, modified_ns) = (item.size, item.modified_ns);
+        let _ = self.library.index.write(move |transaction| {
+            transaction
+                .prepare_cached(
+                    "UPDATE items SET duration_ms = ?1
+                     WHERE id = ?2 AND size = ?3 AND modified_ns = ?4 AND duration_ms IS NULL",
+                )?
+                .execute(rusqlite::params![
+                    i64::try_from(found_ms).unwrap_or(i64::MAX),
+                    id,
+                    size,
+                    modified_ns
+                ])?;
+            Ok(())
+        });
+    }
+
     fn item_file(&self, id: u32) -> Result<Option<ItemFile>> {
         self.library.index.read(|connection| {
             connection
                 .prepare_cached(
                     "SELECT items.name, items.kind, items.size, items.modified_ns,
-                            folders.rel_path, library_folders.path
+                            folders.rel_path, library_folders.path, items.duration_ms
                      FROM items
                      JOIN folders ON folders.id = items.folder_id
                      JOIN library_folders ON library_folders.id = folders.library_folder_id
@@ -780,6 +927,9 @@ impl Thumbnailer {
                         kind: MediaKind::from_index_value(row.get(1)?),
                         size: row.get(2)?,
                         modified_ns: row.get(3)?,
+                        length_ms: row
+                            .get::<_, Option<i64>>(6)?
+                            .and_then(|length| u64::try_from(length).ok()),
                         path,
                     })
                 })
@@ -787,10 +937,11 @@ impl Thumbnailer {
         })
     }
 
-    /// Draws up the background work: every photo that can have a thumbnail
-    /// and has none that is up to date, grouped by folder, the folder with
-    /// the newest file first. Thumbnails of items that have left the index
-    /// are dropped from the cache.
+    /// Draws up the background work: every photo and video that can have a
+    /// thumbnail and has none that is up to date, grouped by folder, the
+    /// folder with the newest file first. Photos and videos are listed
+    /// apart. Thumbnails of items that have left the index are dropped from
+    /// the cache.
     fn plan(&self) -> Result<Plan> {
         // The cache is read first. An item added in between is then merely
         // planned for; read the other way round, its new thumbnail could be
@@ -802,7 +953,8 @@ impl Thumbnailer {
             newest: i64,
             ids: VecDeque<u32>,
         }
-        let mut folders: HashMap<i64, Folder> = HashMap::new();
+        // Photos under `false`, videos under `true`.
+        let mut folders: HashMap<(bool, i64), Folder> = HashMap::new();
         let mut total = 0u64;
         self.library.index.read(|connection| {
             let mut all = connection.prepare(
@@ -815,13 +967,14 @@ impl Thumbnailer {
                 };
                 orphans.remove(&id);
                 let kind = MediaKind::from_index_value(row.get(3)?);
-                if kind != MediaKind::Photo || !is_common_photo(row.get_ref(2)?.as_str()?) {
+                if !self.can_have_thumbnail(row.get_ref(2)?.as_str()?, kind) {
                     continue;
                 }
                 total += 1;
                 let size: i64 = row.get(4)?;
                 let modified_ns: i64 = row.get(5)?;
-                let folder = folders.entry(row.get(1)?).or_insert(Folder {
+                let line = (self.is_for_video_workers(kind), row.get(1)?);
+                let folder = folders.entry(line).or_insert(Folder {
                     newest: i64::MIN,
                     ids: VecDeque::new(),
                 });
@@ -834,23 +987,27 @@ impl Thumbnailer {
         })?;
         self.cache.forget(orphans.into_iter().collect())?;
 
-        let mut folders: Vec<(i64, Folder)> = folders
+        let mut folders: Vec<((bool, i64), Folder)> = folders
             .into_iter()
             .filter(|(_, folder)| !folder.ids.is_empty())
             .collect();
-        folders.sort_by_key(|(folder_id, folder)| (std::cmp::Reverse(folder.newest), *folder_id));
+        folders
+            .sort_by_key(|((_, folder_id), folder)| (std::cmp::Reverse(folder.newest), *folder_id));
         let waiting = folders
             .iter()
             .flat_map(|(_, folder)| folder.ids.iter().copied())
             .collect();
+        let (mut photos, mut videos) = (VecDeque::new(), VecDeque::new());
+        for ((video, folder_id), folder) in folders {
+            let line = if video { &mut videos } else { &mut photos };
+            line.push_back(FolderJobs {
+                folder_id,
+                ids: folder.ids,
+            });
+        }
         Ok(Plan {
-            background: folders
-                .into_iter()
-                .map(|(folder_id, folder)| FolderJobs {
-                    folder_id,
-                    ids: folder.ids,
-                })
-                .collect(),
+            photos,
+            videos,
             waiting,
             total,
         })
@@ -869,15 +1026,18 @@ fn bring_current_folder_first(state: &mut State) {
     let Some(current) = state.current_folder else {
         return;
     };
-    let found = state
-        .background
-        .iter()
-        .position(|folder| folder.folder_id == current);
-    if let Some(position) = found
-        && position > 0
-        && let Some(folder) = state.background.remove(position)
-    {
-        state.background.push_front(folder);
+    let State { photos, videos, .. } = state;
+    for queue in [photos, videos] {
+        let found = queue
+            .background
+            .iter()
+            .position(|folder| folder.folder_id == current);
+        if let Some(position) = found
+            && position > 0
+            && let Some(folder) = queue.background.remove(position)
+        {
+            queue.background.push_front(folder);
+        }
     }
 }
 

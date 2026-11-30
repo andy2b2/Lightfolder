@@ -20,3 +20,6 @@ src-tauri/gen/schemas/
 .DS_Store
 Thumbs.db
 *.swp
+
+# The video helper (rebuilt by "scripts/ffmpeg/build.sh")
+src-tauri/binaries/

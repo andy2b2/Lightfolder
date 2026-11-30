@@ -4,6 +4,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use image::{ImageFormat, Rgb, RgbImage};
 
+use super::video::testing::clip;
 use super::*;
 use crate::disk::testing::TestDisk;
 
@@ -11,6 +12,8 @@ struct Fixture {
     folder: tempfile::TempDir,
     library: Arc<Library>,
     disk: Arc<TestDisk>,
+    /// The program that opens videos, for the tests that have videos.
+    video: Option<Arc<VideoHelper>>,
     events: Arc<Mutex<Vec<ThumbEvent>>>,
 }
 
@@ -39,8 +42,31 @@ impl Fixture {
             folder,
             library,
             disk: Arc::new(TestDisk::default()),
+            video: None,
             events: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Gives the thumbnailers made from here on the program that opens
+    /// videos. False if this computer has none, in which case the test is
+    /// skipped (see `video::testing::helper_program`).
+    fn with_videos(&mut self) -> bool {
+        self.video = video::testing::helper().map(Arc::new);
+        self.video.is_some()
+    }
+
+    /// How long the index says a video lasts.
+    fn length_ms(&self, name: &str) -> Option<i64> {
+        self.library
+            .index
+            .read(|connection| {
+                connection.query_row(
+                    "SELECT duration_ms FROM items WHERE name = ?1",
+                    [name],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap()
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -57,6 +83,7 @@ impl Fixture {
                 workers,
                 tile_workers: 0,
                 background,
+                video: self.video.clone(),
                 disk: self.disk.clone(),
                 replan_after: Duration::ZERO,
                 recheck_after: Duration::ZERO,
@@ -612,6 +639,7 @@ fn tiles_on_screen_go_first_then_nearby_then_the_open_folder_then_newest_folders
         folder,
         library,
         disk: Arc::new(TestDisk::default()),
+        video: None,
         events: Arc::new(Mutex::new(Vec::new())),
     };
 
@@ -698,5 +726,324 @@ fn photos_found_later_join_the_background_work() {
 
     assert!(thumbnailer.picture(fixture.id("z.jpg")).unwrap().is_some());
     assert_eq!(thumbnailer.progress(), Progress { done: 2, total: 2 });
+    thumbnailer.shutdown();
+}
+
+fn clip_bytes(name: &str) -> Vec<u8> {
+    fs::read(clip(name)).unwrap()
+}
+
+/// A stand-in for the program that opens videos, which notes each time it
+/// is started and then does whatever `then` says (a line of shell).
+#[cfg(unix)]
+struct CountingHelper {
+    folder: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl CountingHelper {
+    fn new(then: &str) -> CountingHelper {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let program = folder.path().join("helper");
+        let log = folder.path().join("started");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\necho started >> '{}'\n{then}\n", log.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        CountingHelper { folder }
+    }
+
+    /// One that hands the work on to the real helper.
+    fn real() -> Option<CountingHelper> {
+        let real = video::testing::helper_program()?;
+        Some(CountingHelper::new(&format!(
+            "exec '{}' \"$@\"",
+            real.display()
+        )))
+    }
+
+    fn helper(&self) -> Arc<VideoHelper> {
+        Arc::new(VideoHelper::new(self.folder.path().join("helper")))
+    }
+
+    fn times_started(&self) -> usize {
+        fs::read_to_string(self.folder.path().join("started"))
+            .map(|log| log.lines().count())
+            .unwrap_or(0)
+    }
+}
+
+#[test]
+fn videos_get_thumbnails_and_the_lengths_found_on_the_way_are_kept() {
+    let mut fixture = Fixture::new(&[
+        ("phone.mp4", clip_bytes("phone.mp4")),
+        ("old-camera.avi", clip_bytes("old-camera.avi")),
+        ("upright.mp4", clip_bytes("phone-upright.mp4")),
+        ("a.jpg", picture(800, 600, [200, 30, 30])),
+    ]);
+    if !fixture.with_videos() {
+        return;
+    }
+    let ids = ["phone.mp4", "old-camera.avi", "upright.mp4", "a.jpg"].map(|name| fixture.id(name));
+    let [phone, old_camera, upright, photo] = ids;
+    let thumbnailer = fixture.thumbnailer(2, false);
+
+    let answer = thumbnailer.request(&ids, &[], None).unwrap();
+    assert!(answer.iter().all(|tile| tile.state == ThumbState::Pending));
+    thumbnailer.wait_until_idle();
+
+    assert_eq!(
+        states(&fixture.told()),
+        in_order(ids.map(|id| (id, ThumbState::Ready)))
+    );
+    for id in [phone, old_camera, photo] {
+        assert_eq!(
+            size_of(&thumbnailer.picture(id).unwrap().unwrap()),
+            (320, 240)
+        );
+    }
+    assert_eq!(
+        size_of(&thumbnailer.picture(upright).unwrap().unwrap()),
+        (240, 320)
+    );
+    // Nothing had read the videos' details, so the index had no lengths.
+    for name in ["phone.mp4", "old-camera.avi", "upright.mp4"] {
+        let length_ms = fixture.length_ms(name).unwrap();
+        assert!((9_500..=10_500).contains(&length_ms), "{name}: {length_ms}");
+    }
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_length_the_index_already_has_is_left_alone() {
+    let mut fixture = Fixture::new(&[("phone.mp4", clip_bytes("phone.mp4"))]);
+    if !fixture.with_videos() {
+        return;
+    }
+    let phone = fixture.id("phone.mp4");
+    fixture
+        .library
+        .index
+        .write(move |transaction| {
+            transaction.execute("UPDATE items SET duration_ms = 9000 WHERE id = ?1", [phone])?;
+            Ok(())
+        })
+        .unwrap();
+    let thumbnailer = fixture.thumbnailer(1, true);
+
+    thumbnailer.wait_until_idle();
+
+    assert!(thumbnailer.picture(phone).unwrap().is_some());
+    assert_eq!(fixture.length_ms("phone.mp4"), Some(9000));
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn the_whole_library_includes_its_videos() {
+    let mut fixture = Fixture::new(&[
+        ("a.jpg", picture(400, 300, [200, 30, 30])),
+        ("2019/b.jpg", picture(400, 300, [30, 200, 30])),
+        ("2019/clip.mp4", clip_bytes("phone.mp4")),
+        ("2019/Lisbon/tape.mts", clip_bytes("camcorder.mts")),
+        ("2019/phone.heic", b"not looked at".to_vec()),
+    ]);
+    if !fixture.with_videos() {
+        return;
+    }
+    let thumbnailer = fixture.thumbnailer(2, true);
+
+    thumbnailer.wait_until_idle();
+
+    for name in ["a.jpg", "b.jpg", "clip.mp4", "tape.mts"] {
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_some(),
+            "{name}"
+        );
+    }
+    let mut opened = fixture.disk.opened();
+    opened.sort();
+    assert_eq!(opened, ["a.jpg", "b.jpg", "clip.mp4", "tape.mts"]);
+    assert_eq!(thumbnailer.progress(), Progress { done: 4, total: 4 });
+    assert_eq!(
+        fixture.last_progress(),
+        Some(Progress { done: 4, total: 4 })
+    );
+    thumbnailer.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_video_that_cannot_be_opened_is_remembered_and_not_tried_again() {
+    let Some(counting) = CountingHelper::real() else {
+        return;
+    };
+    let mut fixture = Fixture::new(&[("broken.mp4", b"this is not a video".to_vec())]);
+    fixture.video = Some(counting.helper());
+    let broken = fixture.id("broken.mp4");
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    thumbnailer.request(&[broken], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(broken, ThumbState::Failed)]);
+    assert_eq!(thumbnailer.picture(broken).unwrap(), None);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+    let started = counting.times_started();
+    assert!(started > 0);
+
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    let answer = thumbnailer.request(&[broken], &[], None).unwrap();
+    assert_eq!(states(&answer), [(broken, ThumbState::Failed)]);
+    assert_eq!(fixture.disk.opened(), ["broken.mp4"], "it was tried again");
+    assert_eq!(counting.times_started(), started, "it was tried again");
+    assert_eq!(thumbnailer.progress(), Progress { done: 1, total: 1 });
+    thumbnailer.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cloud_only_video_is_never_opened_or_handed_to_the_helper() {
+    let Some(counting) = CountingHelper::real() else {
+        return;
+    };
+    let mut fixture = Fixture::new(&[("online.mp4", clip_bytes("phone.mp4"))]);
+    fixture.video = Some(counting.helper());
+    fixture.disk.mark_cloud_only("online.mp4");
+    let online = fixture.id("online.mp4");
+    // The background pass meets the file, and so does the window.
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+    thumbnailer.request(&[online], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+
+    let answer = thumbnailer.request(&[online], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&answer), [(online, ThumbState::Cloud)]);
+    assert_eq!(thumbnailer.picture(online).unwrap(), None);
+    assert_eq!(fixture.disk.opened(), [] as [&str; 0]);
+    assert_eq!(counting.times_started(), 0, "the helper was started");
+    assert_eq!(fixture.length_ms("online.mp4"), None);
+    // Nothing is left waiting, so the status bar's count can finish.
+    assert_eq!(thumbnailer.progress(), Progress { done: 1, total: 1 });
+
+    // The user (not Lightfolder) brings the file onto this computer.
+    fixture.disk.download("online.mp4");
+    fixture.told();
+    thumbnailer.request(&[online], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(online, ThumbState::Ready)]);
+    assert!(thumbnailer.picture(online).unwrap().is_some());
+    assert!(counting.times_started() > 0);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_helper_that_cannot_be_started_leaves_videos_as_they_were() {
+    let mut fixture = Fixture::new(&[
+        ("clip.mp4", clip_bytes("phone.mp4")),
+        ("a.jpg", picture(400, 300, [200, 30, 30])),
+    ]);
+    let (clip, photo) = (fixture.id("clip.mp4"), fixture.id("a.jpg"));
+    fixture.video = Some(Arc::new(VideoHelper::new(
+        fixture.folder.path().join("no-such-program"),
+    )));
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+
+    // The video's tile shows what it showed before videos had thumbnails,
+    // and the count in the status bar is not left hanging.
+    assert_eq!(
+        states_once_settled(&thumbnailer, &[clip, photo]),
+        in_order([(clip, ThumbState::Unsupported), (photo, ThumbState::Ready)])
+    );
+    thumbnailer.wait_until_idle();
+    let progress = thumbnailer.progress();
+    assert_eq!(progress.done, progress.total);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // Nothing was remembered against the video: with the helper back, it
+    // gets its thumbnail.
+    if !fixture.with_videos() {
+        return;
+    }
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    assert!(thumbnailer.picture(clip).unwrap().is_some());
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn without_the_helper_videos_are_not_opened() {
+    let fixture = Fixture::new(&[("clip.mp4", clip_bytes("phone.mp4"))]);
+    let clip = fixture.id("clip.mp4");
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+
+    assert_eq!(
+        states_once_settled(&thumbnailer, &[clip]),
+        [(clip, ThumbState::Unsupported)]
+    );
+    assert_eq!(fixture.disk.opened(), [] as [&str; 0]);
+    assert_eq!(thumbnailer.progress(), Progress { done: 0, total: 0 });
+    thumbnailer.shutdown();
+}
+
+/// Videos have a line of their own, so a slow one holds up no photo.
+#[cfg(unix)]
+#[test]
+fn photos_do_not_wait_for_slow_videos() {
+    let slow = CountingHelper::new("exec sleep 30");
+    let mut fixture = Fixture::new(&[
+        ("1.mp4", clip_bytes("phone.mp4")),
+        ("2.mp4", clip_bytes("phone.mp4")),
+        ("3.mp4", clip_bytes("phone.mp4")),
+        ("a.jpg", picture(400, 300, [200, 30, 30])),
+        ("b.jpg", picture(400, 300, [30, 200, 30])),
+    ]);
+    fixture.video = Some(Arc::new(
+        VideoHelper::new(slow.folder.path().join("helper")).with_limit(Duration::from_secs(2)),
+    ));
+    let ids = ["1.mp4", "2.mp4", "3.mp4", "a.jpg", "b.jpg"].map(|name| fixture.id(name));
+    // One thread for photos; the videos are asked for first.
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&ids, &[], None).unwrap();
+
+    let started = Instant::now();
+    loop {
+        let answer = thumbnailer.request(&ids, &[], None).unwrap();
+        let ready = |id: u32| {
+            answer
+                .iter()
+                .any(|tile| tile.id == id && tile.state == ThumbState::Ready)
+        };
+        if ready(ids[3]) && ready(ids[4]) {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "the photos were kept waiting"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Two videos at a time, and no more.
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(slow.times_started(), 2);
+
+    // Each is given up on at its limit and shown as failed.
+    thumbnailer.wait_until_idle();
+    assert_eq!(
+        states_once_settled(&thumbnailer, &ids[..3]),
+        in_order([
+            (ids[0], ThumbState::Failed),
+            (ids[1], ThumbState::Failed),
+            (ids[2], ThumbState::Failed)
+        ])
+    );
     thumbnailer.shutdown();
 }
