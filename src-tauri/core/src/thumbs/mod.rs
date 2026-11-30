@@ -30,6 +30,7 @@ use crate::Result;
 use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
 use crate::media::{MediaKind, is_common_photo};
+use crate::metadata::{Reader, Zone};
 use cache::{CacheLag, ThumbCache};
 use picture::{LargePictures, MakeError, make_thumbnail};
 use video::{VideoError, VideoHelper};
@@ -843,18 +844,28 @@ impl Thumbnailer {
         // A damaged file must not be able to take the app down with it.
         let made = panic::catch_unwind(AssertUnwindSafe(|| match video {
             None => make_thumbnail(file, &self.large),
-            Some(helper) => match helper.thumbnail(file, item.length_ms) {
-                Ok(made) => {
-                    self.note_length(id, &item, made.length_ms);
-                    Ok(made.jpeg)
+            Some(helper) => {
+                // The length is usually in the index by now. When the
+                // thumbnail is wanted before the file's details were read,
+                // the file's own notes are asked here: that is far quicker
+                // than having the helper open the video twice, once to
+                // learn the length and once for the frame.
+                let length_ms = item
+                    .length_ms
+                    .or_else(|| length_in_notes(&file, &item.name));
+                match helper.thumbnail(file, length_ms) {
+                    Ok(made) => {
+                        self.note_length(id, &item, length_ms.or(made.length_ms));
+                        Ok(made.jpeg)
+                    }
+                    Err(VideoError::Disk(error)) => Err(MakeError::Disk(error)),
+                    Err(VideoError::Video(problem)) => Err(MakeError::Picture(problem)),
+                    Err(VideoError::Helper(_)) => {
+                        helper_missing = true;
+                        Err(MakeError::Picture(String::new()))
+                    }
                 }
-                Err(VideoError::Disk(error)) => Err(MakeError::Disk(error)),
-                Err(VideoError::Video(problem)) => Err(MakeError::Picture(problem)),
-                Err(VideoError::Helper(_)) => {
-                    helper_missing = true;
-                    Err(MakeError::Picture(String::new()))
-                }
-            },
+            }
         }));
         note_step(&self.step_times.making, &mut since);
         let jpeg = match made {
@@ -1012,6 +1023,17 @@ impl Thumbnailer {
             total,
         })
     }
+}
+
+/// How long a video lasts according to the notes in its own file, which
+/// MP4 and MOV videos have. `None` for the other kinds, and for a file
+/// that cannot be read: the helper then finds out for itself.
+fn length_in_notes(file: &std::fs::File, name: &str) -> Option<u64> {
+    Reader::default()
+        .read(file, name, Zone::Computer)
+        .ok()?
+        .duration_ms
+        .filter(|length_ms| *length_ms > 0)
 }
 
 fn progress(state: &State) -> Progress {

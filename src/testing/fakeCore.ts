@@ -20,7 +20,14 @@ export interface FakeCore {
    * What the core says about an item's thumbnail. To begin with, every
    * photo has one and no video does.
    */
-  thumbStateOf: (item: ItemDetails) => ThumbState;
+  thumbStateOf: (item: FakeItem) => ThumbState;
+  /**
+   * How long the core says a video lasts, for its tile's badge. To begin
+   * with it does not know, as before the file has been read.
+   */
+  lengthOf: (item: FakeItem) => number | null;
+  /** Set to make opening a video fail, with this as the reason. */
+  openVideoProblem: string | null;
   /**
    * What the core says about an item for the properties panel. To begin
    * with, every photo was taken with the same camera a minute after the
@@ -48,7 +55,7 @@ export interface FakeCore {
   items: () => FakeItem[];
 }
 
-export interface FakeItem extends ItemDetails {
+export interface FakeItem extends Omit<ItemDetails, "durationMs"> {
   folderId: number;
   /** The full path of the folder. */
   folder: string;
@@ -103,6 +110,8 @@ export function fakeCore(library: Library): FakeCore {
     library,
     addFolderResult: { outcome: "cancelled" },
     thumbStateOf: (item) => (item.kind === "photo" ? "ready" : "unsupported"),
+    lengthOf: () => null,
+    openVideoProblem: null,
     propertiesOf: (item) => ({
       id: item.id,
       name: item.name,
@@ -180,7 +189,15 @@ export function fakeCore(library: Library): FakeCore {
           return ids.flatMap((id) => {
             const item = all[id - 1];
             return item
-              ? [{ id: item.id, name: item.name, kind: item.kind }]
+              ? [
+                  {
+                    id: item.id,
+                    name: item.name,
+                    kind: item.kind,
+                    durationMs:
+                      item.kind === "video" ? core.lengthOf(item) : null,
+                  },
+                ]
               : [];
           });
         }
@@ -207,6 +224,11 @@ export function fakeCore(library: Library): FakeCore {
           const item = currentItems()[id - 1];
           return item ? core.propertiesOf(item) : null;
         }
+        case "open_video":
+          if (core.openVideoProblem !== null) throw core.openVideoProblem;
+          return null;
+        case "open_web_page":
+          return null;
         default:
           throw new Error(`the UI called an unknown command: ${command}`);
       }

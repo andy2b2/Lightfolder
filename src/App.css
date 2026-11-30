@@ -478,8 +478,9 @@ button[aria-pressed="true"] {
   opacity: 1;
 }
 
-/* The cloud on a file that is online only, and the crossed-out picture on a
-   file that could not be read. */
+/* The cloud on a file that is online only, the crossed-out picture on a
+   photo that could not be read, and the strip of film on a video that no
+   picture could be had from. */
 .tile-mark {
   position: absolute;
   top: 50%;
@@ -494,18 +495,31 @@ button[aria-pressed="true"] {
   stroke-linejoin: round;
 }
 
-/* A play triangle marks a video until video thumbnails arrive. It is drawn
-   with borders, so no picture file has to be loaded for it. */
-.tile-picture.video::after {
-  content: "";
+/* The badge in the corner of a video's tile: a play triangle and, once it
+   is known, the video's length. The triangle is drawn with borders, so no
+   picture file has to be loaded for it. */
+.tile-video {
   position: absolute;
-  top: 50%;
-  left: 50%;
+  right: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 0.68);
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+
+.tile-video::before {
+  content: "";
   border-style: solid;
-  border-color: transparent transparent transparent var(--text-muted);
-  border-width: calc(var(--tile-size) * 0.09) 0 calc(var(--tile-size) * 0.09)
-    calc(var(--tile-size) * 0.15);
-  transform: translate(-40%, -50%);
+  border-color: transparent transparent transparent #fff;
+  border-width: 4px 0 4px 6px;
 }
 
 .tile-name {
@@ -550,6 +564,24 @@ button[aria-pressed="true"] {
   margin-left: auto;
 }
 
+/* A button that reads as a link: "About" in the status bar, and the web
+   addresses in the About box. */
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+button.link:hover:not(:disabled) {
+  background: none;
+}
+
 .dialog-backdrop {
   position: fixed;
   inset: 0;
@@ -590,4 +622,31 @@ button[aria-pressed="true"] {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 16px;
+}
+
+.dialog.about {
+  max-width: 560px;
+  max-height: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+.dialog h3 {
+  margin: 16px 0 6px;
+  font-size: 13px;
+}
+
+.dialog summary {
+  cursor: pointer;
+}
+
+.licence {
+  max-height: 180px;
+  margin: 8px 0 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: pre-wrap;
 }

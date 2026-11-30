@@ -331,51 +331,59 @@ fn length_in(messages: &str) -> Option<u64> {
     (length_ms > 0).then_some(length_ms)
 }
 
+/// The helper that tests and speed measurements run against on a
+/// developer's computer and on the build machines: the file named by
+/// `LIGHTFOLDER_FFMPEG`, or else the one `scripts/ffmpeg/build.sh` leaves
+/// in `src-tauri/binaries`. The installed app does not use this; it looks
+/// beside its own program.
+///
+/// Without either, the answer is `None` and the caller skips what needs
+/// the helper, except on the build machines (where `CI` is set), which
+/// must always have it.
+#[doc(hidden)]
+pub fn development_helper() -> Option<PathBuf> {
+    if let Some(named) = std::env::var_os("LIGHTFOLDER_FFMPEG") {
+        let named = PathBuf::from(named);
+        assert!(
+            named.is_file(),
+            "LIGHTFOLDER_FFMPEG names {}, which is not there",
+            named.display()
+        );
+        return Some(named);
+    }
+    let name = if cfg!(windows) {
+        "lightfolder-ffmpeg-x86_64-pc-windows-msvc.exe".to_owned()
+    } else if cfg!(target_os = "macos") {
+        "lightfolder-ffmpeg-universal-apple-darwin".to_owned()
+    } else {
+        format!(
+            "lightfolder-ffmpeg-{}-unknown-linux-gnu",
+            std::env::consts::ARCH
+        )
+    };
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../binaries")
+        .join(name);
+    if built.is_file() {
+        return Some(built);
+    }
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "the video helper is missing at {}; build it with scripts/ffmpeg/build.sh",
+        built.display()
+    );
+    eprintln!("skipped: the video helper is not built (scripts/ffmpeg/build.sh builds it)");
+    None
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use std::path::PathBuf;
 
     use super::VideoHelper;
 
-    /// The helper this computer's tests run against: the file named by
-    /// `LIGHTFOLDER_FFMPEG`, or else the one `scripts/ffmpeg/build.sh`
-    /// leaves in `src-tauri/binaries`.
-    ///
-    /// Without either, tests that need the helper are skipped, except on
-    /// the build machines (where `CI` is set), which must always have it.
     pub(crate) fn helper_program() -> Option<PathBuf> {
-        if let Some(named) = std::env::var_os("LIGHTFOLDER_FFMPEG") {
-            let named = PathBuf::from(named);
-            assert!(
-                named.is_file(),
-                "LIGHTFOLDER_FFMPEG names {}, which is not there",
-                named.display()
-            );
-            return Some(named);
-        }
-        let name = if cfg!(windows) {
-            "lightfolder-ffmpeg-x86_64-pc-windows-msvc.exe".to_owned()
-        } else if cfg!(target_os = "macos") {
-            "lightfolder-ffmpeg-universal-apple-darwin".to_owned()
-        } else {
-            format!(
-                "lightfolder-ffmpeg-{}-unknown-linux-gnu",
-                std::env::consts::ARCH
-            )
-        };
-        let built = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../binaries")
-            .join(name);
-        if built.is_file() {
-            return Some(built);
-        }
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the video helper is missing at {}; build it with scripts/ffmpeg/build.sh",
-            built.display()
-        );
-        eprintln!("skipped: the video helper is not built (scripts/ffmpeg/build.sh builds it)");
-        None
+        super::development_helper()
     }
 
     pub(crate) fn helper() -> Option<VideoHelper> {
@@ -385,7 +393,7 @@ pub(crate) mod testing {
     /// One of the short videos kept with the tests.
     pub(crate) fn clip(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/videos")
+            .join("assets/videos")
             .join(name)
     }
 }

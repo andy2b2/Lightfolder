@@ -67,6 +67,11 @@ export interface ItemDetails {
   id: number;
   name: string;
   kind: "photo" | "video";
+  /**
+   * A video's length in milliseconds, or `null` until it is known: it is
+   * found when the file's details are read or its thumbnail is made.
+   */
+  durationMs: number | null;
 }
 
 /**
@@ -74,11 +79,13 @@ export interface ItemDetails {
  *
  * - `ready`: the thumbnail can be loaded from `thumbnailUrl`.
  * - `pending`: it is being made; "thumbnails-changed" will say when.
- * - `failed`: the file could not be read as a picture.
+ * - `failed`: the file could not be read as a picture, or no frame could
+ *   be had from the video.
  * - `cloud`: the file's contents are online only (OneDrive, iCloud).
  *   Lightfolder never downloads it; the thumbnail is made once the file is
  *   on this computer.
- * - `unsupported`: a kind of file that has no thumbnails yet.
+ * - `unsupported`: a kind of file that has no thumbnails yet (iPhone HEIC
+ *   photos and camera RAW files).
  */
 export type ThumbState =
   "ready" | "pending" | "failed" | "cloud" | "unsupported";
@@ -229,6 +236,23 @@ export function requestThumbnails(
  */
 export function getItemProperties(id: number): Promise<ItemProperties | null> {
   return invoke<ItemProperties | null>("get_item_properties", { id });
+}
+
+/**
+ * Opens a video in the computer's default video player. Lightfolder does
+ * not play video itself. Fails, with a sentence to show, if the video has
+ * gone or no player could be started.
+ */
+export function openVideo(id: number): Promise<void> {
+  return invoke<void>("open_video", { id });
+}
+
+/** The web pages the About box links to. */
+export type WebPage = "ffmpegSource" | "lightfolderCode";
+
+/** Opens one of the About box's links in the computer's web browser. */
+export function openWebPage(page: WebPage): Promise<void> {
+  return invoke<void>("open_web_page", { page });
 }
 
 /**

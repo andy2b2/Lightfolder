@@ -8,6 +8,8 @@ import {
   within,
 } from "@testing-library/react";
 import { expect, test } from "vitest";
+import buildScript from "../scripts/ffmpeg/build.sh?raw";
+import { FFMPEG_VERSION } from "./AboutDialog";
 import App from "./App";
 import type { Library } from "./core";
 import { callsTo, fakeCore } from "./testing/fakeCore";
@@ -214,4 +216,47 @@ test("explains when the index cannot be opened", async () => {
   expect(alert).toHaveTextContent("Lightfolder could not open its index");
   expect(alert).toHaveTextContent("the index is damaged");
   expect(screen.getByRole("button", { name: "Add folder" })).toBeDisabled();
+});
+
+// FFmpeg's licence asks that the app says it is included, under which
+// licence, and where its source is (v1 plan, sections 8 and 18).
+test("the About box gives FFmpeg's licence notice and where its source is", async () => {
+  const core = fakeCore(scannedLibrary);
+  render(<App />);
+  await screen.findByText("Version 9.8.7");
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "About" }));
+
+  const about = screen.getByRole("dialog", { name: "About Lightfolder" });
+  expect(about).toHaveTextContent("Version 9.8.7");
+  expect(about).toHaveTextContent(`FFmpeg ${FFMPEG_VERSION}`);
+  expect(about).toHaveTextContent(
+    "GNU Lesser General Public License (LGPL), version 2.1 or later",
+  );
+  expect(about).toHaveTextContent("scripts/ffmpeg/build.sh");
+  // The licence itself is in the app, not only linked to.
+  expect(about).toHaveTextContent("GNU LESSER GENERAL PUBLIC LICENSE");
+  expect(about).toHaveTextContent("END OF TERMS AND CONDITIONS");
+
+  // The source link opens in the web browser, through the core.
+  fireEvent.click(
+    within(about).getByRole("button", {
+      name: `https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz`,
+    }),
+  );
+  await waitFor(() =>
+    expect(callsTo(core, "open_web_page").map(([, args]) => args)).toEqual([
+      { page: "ffmpegSource" },
+    ]),
+  );
+
+  fireEvent.click(within(about).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+// The About box must name the FFmpeg that is really shipped.
+test("the About box names the version of FFmpeg that the build script builds", () => {
+  const version = /^VERSION=(.+)$/m.exec(buildScript)?.[1];
+  expect(version).toBe(FFMPEG_VERSION);
 });

@@ -6,6 +6,8 @@
 //!     thumbnail-benchmark library <folder> [--expect-photos 39000]
 //!                                [--max-plan-seconds 2]
 //!                                [--max-screenful-seconds 1] [--workers N]
+//!                                [--video-helper <program>]
+//!     thumbnail-benchmark videos [--videos 200] [--video-helper <program>]
 //!
 //! `camera` makes its own folder of camera-sized JPEGs, because what takes
 //! the time is reading a large photo, and the pretend libraries hold tiny
@@ -21,7 +23,16 @@
 //! the list of work for the whole library, answering the window while the
 //! background is busy, and how large the cache grows.
 //!
-//! Both leave nothing behind: the index and thumbnail cache they make are
+//! Given the video helper, its videos get thumbnails as well. Their
+//! pictures are tiny too, so that measures starting the helper thousands
+//! of times, not reading real video.
+//!
+//! `videos` makes its own folder of Full HD videos as a phone records
+//! them, and measures how many get a thumbnail each second. The plan sets
+//! no target for that. Without `--video-helper` it uses the helper that
+//! `scripts/ffmpeg/build.sh` built.
+//!
+//! All leave nothing behind: the index and thumbnail cache they make are
 //! in a scratch folder that is deleted at the end.
 
 use std::fs;
@@ -35,6 +46,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{Rgb, RgbImage};
 use lightfolder_core::library::Library;
 use lightfolder_core::thumbs::picture::{LargePictures, make_thumbnail};
+use lightfolder_core::thumbs::video::development_helper;
 use lightfolder_core::thumbs::{ThumbState, Thumbnailer, ThumbnailerOptions};
 use lightfolder_core::views::{Sort, SortBy, View};
 
@@ -49,10 +61,14 @@ const ORIGINALS: usize = 6;
 /// camera photos made there. Drawing a photo takes far more memory than
 /// making its thumbnail, and would hide what the thumbnails need.
 const MAKE_ORIGINALS: &str = "make-originals";
+/// One second of Full HD video (H.264), whose one whole picture is about
+/// as much to read as a phone's.
+const FULL_HD_VIDEO: &[u8] = include_bytes!("../../assets/videos/full-hd.mp4");
 
 struct Arguments {
     mode: Mode,
     workers: Option<usize>,
+    video_helper: Option<PathBuf>,
 }
 
 enum Mode {
@@ -67,6 +83,9 @@ enum Mode {
         expect_photos: Option<u64>,
         max_plan_seconds: f64,
         max_screenful_seconds: f64,
+    },
+    Videos {
+        videos: usize,
     },
 }
 
@@ -89,7 +108,10 @@ fn main() -> ExitCode {
                 "usage: thumbnail-benchmark camera [--photos 600] [--megapixels 12] [--min-per-second 100] [--max-screenful-seconds 1] [--workers N]"
             );
             eprintln!(
-                "       thumbnail-benchmark library <folder> [--expect-photos N] [--max-plan-seconds 2] [--max-screenful-seconds 1] [--workers N]"
+                "       thumbnail-benchmark library <folder> [--expect-photos N] [--max-plan-seconds 2] [--max-screenful-seconds 1] [--workers N] [--video-helper <program>]"
+            );
+            eprintln!(
+                "       thumbnail-benchmark videos [--videos 200] [--video-helper <program>]"
             );
             return ExitCode::FAILURE;
         }
@@ -130,6 +152,13 @@ fn main() -> ExitCode {
                 *max_plan_seconds,
                 *max_screenful_seconds,
                 arguments.workers,
+                arguments.video_helper.as_deref(),
+            ),
+            Mode::Videos { videos } => self::videos(
+                &scratch,
+                *videos,
+                arguments.workers,
+                arguments.video_helper.as_deref(),
             ),
         });
     let _ = fs::remove_dir_all(&scratch);
@@ -146,7 +175,9 @@ fn main() -> ExitCode {
 
 fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
     let mut arguments = arguments.into_iter();
-    let mode = arguments.next().ok_or("say `camera` or `library`")?;
+    let mode = arguments
+        .next()
+        .ok_or("say `camera`, `library` or `videos`")?;
     let mut photos = 600usize;
     let mut megapixels = 12.0f64;
     let mut min_per_second = PER_SECOND;
@@ -155,6 +186,8 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
     let mut expect_photos: Option<u64> = None;
     let mut max_plan_seconds = 2.0f64;
     let mut workers: Option<usize> = None;
+    let mut videos = 200usize;
+    let mut video_helper: Option<PathBuf> = None;
 
     while let Some(argument) = arguments.next() {
         let mut number = |name: &str| -> Result<f64, String> {
@@ -173,6 +206,14 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
             "--expect-photos" => expect_photos = Some(number("--expect-photos")? as u64),
             "--max-plan-seconds" => max_plan_seconds = number("--max-plan-seconds")?,
             "--workers" => workers = Some(number("--workers")? as usize),
+            "--videos" => videos = number("--videos")? as usize,
+            "--video-helper" => {
+                video_helper = Some(PathBuf::from(
+                    arguments
+                        .next()
+                        .ok_or("--video-helper needs the helper program after it")?,
+                ));
+            }
             _ if folder.is_none() && !argument.starts_with("--") => {
                 folder = Some(PathBuf::from(argument));
             }
@@ -194,15 +235,30 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
             max_screenful_seconds,
         },
         ("library", None) => return Err("say which folder holds the library".into()),
-        _ => return Err("say `camera` or `library`".into()),
+        ("videos", None) => Mode::Videos {
+            videos: videos.max(1),
+        },
+        _ => return Err("say `camera`, `library` or `videos`".into()),
     };
-    Ok(Arguments { mode, workers })
+    Ok(Arguments {
+        mode,
+        workers,
+        video_helper,
+    })
 }
 
 fn options(workers: Option<usize>) -> ThumbnailerOptions {
     match workers {
         Some(workers) => ThumbnailerOptions::default().with_workers(workers),
         None => ThumbnailerOptions::default(),
+    }
+}
+
+/// The same, with videos given thumbnails too if there is a helper.
+fn options_with_videos(workers: Option<usize>, helper: Option<&Path>) -> ThumbnailerOptions {
+    match helper {
+        Some(helper) => options(workers).with_video_helper(helper),
+        None => options(workers),
     }
 }
 
@@ -508,8 +564,17 @@ fn library(
     max_plan_seconds: f64,
     max_screenful_seconds: f64,
     workers: Option<usize>,
+    video_helper: Option<&Path>,
 ) -> Result<bool, String> {
-    println!("Making thumbnails for {}", folder.display());
+    println!(
+        "Making thumbnails for {}{}",
+        folder.display(),
+        if video_helper.is_some() {
+            ", videos included"
+        } else {
+            ""
+        }
+    );
     let library = open_library(scratch, folder)?;
     let ids = everything(&library)?;
     let mut passed = true;
@@ -518,7 +583,11 @@ fn library(
     // busy, as scrolling does. Each answer must come back at once, and the
     // tiles asked for must jump the queue.
     let started = Instant::now();
-    let thumbnailer = open_thumbnailer(scratch, &library, options(workers))?;
+    let thumbnailer = open_thumbnailer(
+        scratch,
+        &library,
+        options_with_videos(workers, video_helper),
+    )?;
     let mut slowest_answer = Duration::ZERO;
     let screenfuls = 40;
     let mut timings: Vec<Screenful> = Vec::with_capacity(screenfuls);
@@ -568,8 +637,13 @@ fn library(
     let seconds = started.elapsed().as_secs_f64();
     let progress = thumbnailer.progress();
     println!(
-        "  {} thumbnails of small pictures in {seconds:.1} s ({:.0} per second); this measures the queue and the cache, not reading large photos",
+        "  {} thumbnails of small pictures{} in {seconds:.1} s ({:.0} per second); this measures the queue and the cache, not reading large photos",
         progress.done,
+        if video_helper.is_some() {
+            " and small videos"
+        } else {
+            ""
+        },
         progress.done as f64 / seconds
     );
     if progress.done != progress.total {
@@ -583,7 +657,7 @@ fn library(
             &mut passed,
             progress.total == expect,
             format!(
-                "{} photos can have thumbnails; expected {expect}",
+                "{} files can have thumbnails; expected {expect}",
                 progress.total
             ),
         );
@@ -659,7 +733,11 @@ fn library(
     // Starting again with everything made: the list of work is drawn up for
     // the whole library and found to be empty.
     let started = Instant::now();
-    let thumbnailer = open_thumbnailer(scratch, &library, options(workers))?;
+    let thumbnailer = open_thumbnailer(
+        scratch,
+        &library,
+        options_with_videos(workers, video_helper),
+    )?;
     thumbnailer.wait_until_idle();
     let plan_seconds = started.elapsed().as_secs_f64();
     check(
@@ -677,6 +755,63 @@ fn library(
         "  The cache holds {megabytes:.1} MB for {} thumbnails of small pictures",
         progress.total
     );
+    report_memory();
+    Ok(passed)
+}
+
+fn videos(
+    scratch: &Path,
+    videos: usize,
+    workers: Option<usize>,
+    video_helper: Option<&Path>,
+) -> Result<bool, String> {
+    let helper = match video_helper {
+        Some(helper) => helper.to_path_buf(),
+        None => development_helper().ok_or(
+            "the video helper is not built; build it with scripts/ffmpeg/build.sh or name one with --video-helper",
+        )?,
+    };
+    // Separate files, not links to one: each is opened and read afresh, as
+    // a library's videos are.
+    let folder = scratch.join("Videos");
+    fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    for number in 0..videos {
+        fs::write(folder.join(format!("MOV_{number:04}.mp4")), FULL_HD_VIDEO)
+            .map_err(|error| error.to_string())?;
+    }
+    println!(
+        "Making thumbnails for {videos} Full HD videos (H.264, {:.0} KB each), two at a time",
+        FULL_HD_VIDEO.len() as f64 / 1024.0
+    );
+    let library = open_library(scratch, &folder)?;
+    let ids = everything(&library)?;
+    let mut passed = true;
+
+    let started = Instant::now();
+    let thumbnailer = open_thumbnailer(
+        scratch,
+        &library,
+        options(workers).with_video_helper(helper),
+    )?;
+    thumbnailer.wait_until_idle();
+    let seconds = started.elapsed().as_secs_f64();
+    let ready = thumbnailer
+        .request(&ids, &[], None)
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|tile| tile.state == ThumbState::Ready)
+        .count();
+    check(
+        &mut passed,
+        ready == videos,
+        format!("{ready} of {videos} videos got a thumbnail"),
+    );
+    println!(
+        "  {:.1} videos a second ({:.0} ms each, two at a time); the plan sets no target for videos. A real video's opening picture can be several times larger than this one's, and a 4K video's larger still, so expect a real library's videos to go slower.",
+        videos as f64 / seconds,
+        seconds * 1000.0 / videos as f64 * 2.0,
+    );
+    close(thumbnailer);
     report_memory();
     Ok(passed)
 }

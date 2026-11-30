@@ -875,6 +875,40 @@ fn the_whole_library_includes_its_videos() {
     thumbnailer.shutdown();
 }
 
+// Starting the helper is what takes the time, most of all on Windows.
+#[cfg(unix)]
+#[test]
+fn the_helper_is_started_once_for_a_video_whose_own_notes_give_its_length() {
+    let Some(counting) = CountingHelper::real() else {
+        return;
+    };
+    let mut fixture = Fixture::new(&[
+        ("phone.mp4", clip_bytes("phone.mp4")),
+        ("old-camera.avi", clip_bytes("old-camera.avi")),
+    ]);
+    fixture.video = Some(counting.helper());
+    let phone = fixture.id("phone.mp4");
+    let old_camera = fixture.id("old-camera.avi");
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    // Nothing has read the file's details yet: the index has no length.
+    assert_eq!(fixture.length_ms("phone.mp4"), None);
+    thumbnailer.request(&[phone], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(phone, ThumbState::Ready)]);
+    assert_eq!(counting.times_started(), 1);
+    let length_ms = fixture.length_ms("phone.mp4").unwrap();
+    assert!((9_500..=10_500).contains(&length_ms), "{length_ms}");
+
+    // An AVI's notes do not say how long it lasts. The helper finds out,
+    // then goes back for the frame.
+    thumbnailer.request(&[old_camera], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(old_camera, ThumbState::Ready)]);
+    assert_eq!(counting.times_started(), 3);
+    thumbnailer.shutdown();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_video_that_cannot_be_opened_is_remembered_and_not_tried_again() {

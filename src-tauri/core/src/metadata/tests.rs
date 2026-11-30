@@ -674,6 +674,48 @@ fn a_changed_file_is_read_again() {
     reader.shutdown();
 }
 
+/// The older kinds of video say nothing of their length where the reader
+/// looks. The program that makes their thumbnails finds it and writes it
+/// to the index, before or after the file's details are read.
+#[test]
+fn a_video_length_found_while_making_its_thumbnail_is_kept_until_the_file_changes() {
+    let fixture = Fixture::new(&[("clip.avi", CLIP_AVI), ("clip.mp4", CLIP_MP4)]);
+    let (avi, mp4) = (fixture.id("clip.avi"), fixture.id("clip.mp4"));
+    let set_length = |id: u32, length_ms: i64| {
+        fixture
+            .library
+            .index
+            .write(move |transaction| {
+                transaction.execute(
+                    "UPDATE items SET duration_ms = ?1 WHERE id = ?2",
+                    params![length_ms, id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    set_length(avi, 7_000);
+    set_length(mp4, 7_000);
+    let reader = fixture.reader(true);
+    reader.wait_until_idle();
+
+    // Kept where the file gives none; replaced where the file gives one.
+    let length_of = |id: u32| reader.properties(id).unwrap().unwrap().duration_ms;
+    assert_eq!(length_of(avi), Some(7_000));
+    assert_eq!(length_of(mp4), Some(2_000));
+
+    // The file is replaced by another: the old length no longer holds.
+    fs::write(fixture.path("clip.avi"), b"another video altogether").unwrap();
+    let library_folder = fixture.library.snapshot().unwrap().library_folders[0].id;
+    fixture.library.rescan_for_tests(library_folder);
+    fixture.library.wait_for_scans();
+    reader.library_changed();
+    reader.wait_until_idle();
+    assert_eq!(length_of(avi), None);
+    assert_eq!(length_of(mp4), Some(2_000));
+    reader.shutdown();
+}
+
 #[test]
 fn details_of_a_file_that_changed_while_it_was_read_are_not_kept() {
     let fixture = Fixture::new(&[("photo.jpg", CAMERA_JPG)]);

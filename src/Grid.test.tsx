@@ -126,7 +126,7 @@ test("scrolling shows the tiles for that part of the view, to the very end", asy
   scrollTo(grid, 12_500 * 190 + 8 - 600);
   await waitForNames();
   // Videos are named MOV_, which sorts after every IMG_.
-  expect(tile(50_000)).toHaveAttribute("aria-label", "MOV_49980.mp4");
+  expect(tile(50_000)).toHaveAttribute("aria-label", "MOV_49980.mp4, video");
 });
 
 test("the Sort box reverses the order", async () => {
@@ -137,12 +137,12 @@ test("the Sort box reverses the order", async () => {
   });
 
   await waitFor(() =>
-    expect(tile(1)).toHaveAttribute("aria-label", "MOV_49980.mp4"),
+    expect(tile(1)).toHaveAttribute("aria-label", "MOV_49980.mp4, video"),
   );
   expect(tileNames().slice(0, 3)).toEqual([
-    "MOV_49980.mp4",
-    "MOV_49970.mp4",
-    "MOV_49960.mp4",
+    "MOV_49980.mp4, video",
+    "MOV_49970.mp4, video",
+    "MOV_49960.mp4, video",
   ]);
   expect(callsTo(core, "get_view_items").at(-1)).toEqual([
     "get_view_items",
@@ -306,7 +306,10 @@ test("clicking a folder shows just that folder and starts a fresh selection", as
   expect(await screen.findByText("12 items")).toBeInTheDocument();
   await waitForNames();
   expect(tiles()).toHaveLength(12);
-  expect(tileNames().slice(-2)).toEqual(["IMG_0012.jpg", "MOV_0010.mp4"]);
+  expect(tileNames().slice(-2)).toEqual([
+    "IMG_0012.jpg",
+    "MOV_0010.mp4, video",
+  ]);
   expect(screen.queryByText(/selected$/)).toBeNull();
   expect(
     screen.getByRole("button", { name: /^Skiing/ }),
@@ -329,10 +332,10 @@ test("videos are marked, so they can be told from photos before thumbnails exist
   await screen.findByText("12 items");
   await waitForNames();
 
-  const video = screen.getByRole("option", { name: "MOV_0010.mp4" });
+  const video = screen.getByRole("option", { name: "MOV_0010.mp4, video" });
   const photo = screen.getByRole("option", { name: "IMG_0009.jpg" });
-  expect(video.querySelector(".tile-picture")).toHaveClass("video");
-  expect(photo.querySelector(".tile-picture")).not.toHaveClass("video");
+  expect(video.querySelector(".tile-video")).not.toBeNull();
+  expect(photo.querySelector(".tile-video")).toBeNull();
 });
 
 test("the grid follows a scan: new items appear and the selection stays", async () => {
@@ -455,7 +458,7 @@ test("a photo's tile loads its thumbnail from the core, and a video's does not",
   expect(photo.querySelector(".tile-picture")).toHaveClass("has-image");
 
   expect(
-    imageOf(screen.getByRole("option", { name: "MOV_0010.mp4" })),
+    imageOf(screen.getByRole("option", { name: "MOV_0010.mp4, video" })),
   ).toBeNull();
 });
 
@@ -626,4 +629,133 @@ test("the status bar says how far the thumbnails have got, and stops when they a
   await waitFor(() =>
     expect(screen.queryByText(/Making thumbnails/)).toBeNull(),
   );
+});
+
+// Video thumbnails (milestone 6).
+
+const videoTile = () => screen.getByRole("option", { name: /^MOV_0010\.mp4/ });
+
+test("a video's tile shows its thumbnail and how long it lasts", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = () => "ready";
+    core.lengthOf = () => 42_000;
+  });
+
+  const video = await screen.findByRole("option", {
+    name: "MOV_0010.mp4, video, 0:42",
+  });
+  await waitFor(() =>
+    expect(imageOf(video)).toHaveAttribute("src", "thumb://localhost/10?v=1"),
+  );
+  expect(video.querySelector(".tile-video")).toHaveTextContent("0:42");
+  // Photos carry no badge.
+  expect(
+    screen.getByRole("option", { name: "IMG_0009.jpg" }).querySelector(
+      ".tile-video",
+    ),
+  ).toBeNull();
+});
+
+test("a long video's badge counts hours", async () => {
+  await openSkiing((core) => {
+    core.lengthOf = () => 3_723_000;
+  });
+
+  expect(
+    await screen.findByRole("option", { name: "MOV_0010.mp4, video, 1:02:03" }),
+  ).toBeInTheDocument();
+});
+
+// A video's length is read from the file some time after its tile is
+// first shown. The tile must not wait for a scroll to show it.
+test("a video's length appears on its tile once the core has found it", async () => {
+  const core = await openSkiing();
+  expect(videoTile().querySelector(".tile-video")).toHaveTextContent("");
+  const asked = () =>
+    callsTo(core, "get_item_details").flatMap(
+      ([, args]) => (args as { ids: number[] }).ids,
+    );
+  const before = asked().length;
+
+  // Found while reading the files' details…
+  core.lengthOf = () => 42_000;
+  await emit("details-progress", { done: 12, total: 12 });
+  expect(
+    await screen.findByRole("option", { name: "MOV_0010.mp4, video, 0:42" }),
+  ).toBeInTheDocument();
+  // …and only the video was asked about again, not the eleven photos.
+  expect(asked().slice(before)).toEqual([10]);
+
+  // Now that it is known, later news does not ask again.
+  await emit("details-progress", { done: 12, total: 12 });
+  await emit("thumbnails-changed", [
+    { id: 10, state: "ready", version: 5, seq: core.newsSeq() },
+  ]);
+  await waitFor(() => expect(imageOf(videoTile())).not.toBeNull());
+  expect(asked().slice(before)).toEqual([10]);
+});
+
+test("a length found while the thumbnail was made appears with the thumbnail", async () => {
+  const core = await openSkiing((core) => {
+    core.thumbStateOf = () => "pending";
+  });
+  await waitFor(() =>
+    expect(videoTile()).toHaveAttribute("data-thumb", "pending"),
+  );
+
+  core.lengthOf = () => 7_000;
+  await emit("thumbnails-changed", [
+    { id: 10, state: "ready", version: 5, seq: core.newsSeq() },
+  ]);
+
+  const video = await screen.findByRole("option", {
+    name: "MOV_0010.mp4, video, 0:07",
+  });
+  await waitFor(() =>
+    expect(imageOf(video)).toHaveAttribute("src", "thumb://localhost/10?v=5"),
+  );
+});
+
+test("a video that no picture could be had from shows a strip of film and says it may still play", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = (item) => (item.kind === "video" ? "failed" : "ready");
+    core.lengthOf = () => 42_000;
+  });
+
+  const video = await screen.findByRole("option", {
+    name: "MOV_0010.mp4, video, 0:42, could not be read",
+  });
+  expect(imageOf(video)).toBeNull();
+  expect(video.querySelector("svg.tile-mark")).not.toBeNull();
+  expect(video.querySelector(".tile-picture")).toHaveAttribute(
+    "title",
+    expect.stringContaining("double-click"),
+  );
+  // The badge stays, so it is still plainly a video.
+  expect(video.querySelector(".tile-video")).toHaveTextContent("0:42");
+});
+
+test("double-clicking a video opens it in the video player, and a photo does nothing", async () => {
+  const core = await openSkiing();
+
+  fireEvent.doubleClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  fireEvent.doubleClick(videoTile().querySelector(".tile-picture")!);
+
+  await waitFor(() => expect(callsTo(core, "open_video")).toHaveLength(1));
+  expect(callsTo(core, "open_video")[0][1]).toEqual({ id: 10 });
+  expect(screen.queryByText(/could not be opened/)).toBeNull();
+});
+
+test("a video that cannot be opened says why", async () => {
+  await openSkiing((core) => {
+    core.openVideoProblem = "C:\\Pictures\\MOV_0010.mp4 is no longer there.";
+  });
+
+  fireEvent.doubleClick(videoTile());
+
+  expect(
+    await screen.findByText(
+      "The video could not be opened. C:\\Pictures\\MOV_0010.mp4 is no longer there.",
+    ),
+  ).toBeInTheDocument();
 });

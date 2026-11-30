@@ -448,10 +448,14 @@ impl Library {
                  ON CONFLICT (folder_id, name)
                  DO UPDATE SET kind = excluded.kind, size = excluded.size,
                      modified_ns = excluded.modified_ns, file_id = excluded.file_id,
-                     -- A file that has changed has its details read again.
+                     -- A file that has changed has its details read again, and
+                     -- is no longer known to last as long as it did.
                      meta_state = CASE
                          WHEN size = excluded.size AND modified_ns = excluded.modified_ns
-                         THEN meta_state ELSE 0 END",
+                         THEN meta_state ELSE 0 END,
+                     duration_ms = CASE
+                         WHEN size = excluded.size AND modified_ns = excluded.modified_ns
+                         THEN duration_ms END",
             )?;
             for folder in &batch {
                 // Fails, undoing the whole batch, if the library folder was
