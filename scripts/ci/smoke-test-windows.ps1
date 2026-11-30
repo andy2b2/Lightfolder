@@ -159,7 +159,10 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
 
   Write-Host 'Opening Lightfolder on the prepared library ...'
   $started = Get-Date
-  $app = Start-Process -FilePath $program -PassThru
+  # What Lightfolder says when something goes wrong is kept, to be shown
+  # if a step below fails.
+  $said = Join-Path $env:RUNNER_TEMP 'lightfolder-said.txt'
+  $app = Start-Process -FilePath $program -PassThru -RedirectStandardError $said
   try {
     Wait-ForWindow $app
     Start-Sleep -Seconds 8
@@ -301,7 +304,11 @@ public struct RECT { public int Left, Top, Right, Bottom; }
           Start-Sleep -Milliseconds 500
         }
         Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '2-show-in-explorer.png')
-        if ($selected.Count -ne 1) { throw "Explorer opened $($explorer.Document.Folder.Self.Path) with $($selected.Count) files selected; expected the one that was right-clicked." }
+        if ($selected.Count -ne 1) {
+          $focused = try { $explorer.Document.FocusedItem.Path } catch { '(could not be asked)' }
+          $saidSoFar = if (Test-Path $said) { (Get-Content $said -Raw) } else { '' }
+          throw "Explorer opened $($explorer.Document.Folder.Self.Path) with $($selected.Count) files selected; expected the one that was right-clicked. The file with the focus there is $focused. Lightfolder said: [$saidSoFar]"
+        }
         $original = Get-Item -LiteralPath $selected[0].Path
         $explorer.Quit()
         Start-Sleep -Seconds 1

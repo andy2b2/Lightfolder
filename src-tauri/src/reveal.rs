@@ -17,13 +17,18 @@ pub const FILE_MANAGER: &str = if cfg!(windows) {
 pub fn reveal(path: &Path) -> io::Result<()> {
     let plain = plain_windows_path(&path.to_string_lossy());
     // Asked of the Windows shell itself, on a thread of its own because the
-    // shell wants its caller set up in a particular way.
-    let asked = {
+    // shell wants its caller set up in a particular way, and because the
+    // asking goes on for a moment after this returns.
+    let (tell, heard) = std::sync::mpsc::channel();
+    {
         let plain = plain.clone();
-        std::thread::spawn(move || ask_the_shell_to_select(&plain))
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("asking the shell failed")))
-    };
+        std::thread::Builder::new()
+            .name("show-in-explorer".into())
+            .spawn(move || ask_the_shell_to_select(&plain, &tell))?;
+    }
+    let asked = heard
+        .recv()
+        .unwrap_or_else(|_| Err(io::Error::other("asking the shell failed")));
     match asked {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -33,15 +38,27 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The reliable way: the shell opens the folder, or brings forward the
-/// window already showing it, and selects the file.
+/// How long after Explorer was first asked it is asked again.
 #[cfg(windows)]
-fn ask_the_shell_to_select(path: &str) -> io::Result<()> {
+const ASK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The shell opens the folder, or brings forward the window already
+/// showing it, and selects the file. `tell` hears how the asking went.
+///
+/// It is asked twice. An Explorer window that has only just opened does
+/// not always select the file it was opened for: the folder appears with
+/// nothing selected. Asked again once the window is there, Explorer
+/// selects the file in that same window.
+#[cfg(windows)]
+fn ask_the_shell_to_select(path: &str, tell: &std::sync::mpsc::Sender<io::Result<()>>) {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
     };
-    use windows_sys::Win32::UI::Shell::{ILFree, SHOpenFolderAndSelectItems, SHParseDisplayName};
+    use windows_sys::Win32::UI::Shell::{
+        ILClone, ILFindLastID, ILFree, ILRemoveLastID, SHOpenFolderAndSelectItems,
+        SHParseDisplayName,
+    };
 
     let failed = |what: &str, code: i32| {
         Err(io::Error::other(format!(
@@ -50,29 +67,56 @@ fn ask_the_shell_to_select(path: &str) -> io::Result<()> {
         )))
     };
     let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: `wide` ends in a zero and outlives the calls; `item` is
-    // filled in by the shell and given back to it to free; the shell's
-    // set-up of this thread is undone before the thread ends.
+    // SAFETY: `wide` ends in a zero and outlives the calls. `item` and
+    // `folder` are made by the shell, used only while they live, and given
+    // back to it to free; `file` points into `item`. The shell's set-up of
+    // this thread is undone before the thread ends.
     unsafe {
         let set_up = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
         if set_up < 0 {
-            return failed("CoInitializeEx", set_up);
+            let _ = tell.send(failed("CoInitializeEx", set_up));
+            return;
         }
         let mut item = null_mut();
         let found = SHParseDisplayName(wide.as_ptr(), null_mut(), &mut item, 0, null_mut());
-        let outcome = if found < 0 || item.is_null() {
-            failed("SHParseDisplayName", found)
-        } else {
-            let shown = SHOpenFolderAndSelectItems(item, 0, null(), 0);
-            ILFree(item);
-            if shown < 0 {
-                failed("SHOpenFolderAndSelectItems", shown)
+        if found < 0 || item.is_null() {
+            let _ = tell.send(failed("SHParseDisplayName", found));
+            CoUninitialize();
+            return;
+        }
+        // The folder, and the file as it is named within that folder.
+        let folder = ILClone(item);
+        let split = !folder.is_null() && ILRemoveLastID(folder) != 0;
+        let file = ILFindLastID(item).cast_const();
+        let select = || {
+            if split && !file.is_null() {
+                SHOpenFolderAndSelectItems(folder, 1, &file, 0)
             } else {
-                Ok(())
+                SHOpenFolderAndSelectItems(item, 0, null(), 0)
             }
         };
+
+        let shown = select();
+        let _ = tell.send(if shown < 0 {
+            failed("SHOpenFolderAndSelectItems", shown)
+        } else {
+            Ok(())
+        });
+        if shown >= 0 {
+            std::thread::sleep(ASK_AGAIN_AFTER);
+            let again = select();
+            if again < 0 {
+                eprintln!(
+                    "Asking Explorer a second time to select {path} failed with {:#010x}.",
+                    again as u32
+                );
+            }
+        }
+        if !folder.is_null() {
+            ILFree(folder);
+        }
+        ILFree(item);
         CoUninitialize();
-        outcome
     }
 }
 
