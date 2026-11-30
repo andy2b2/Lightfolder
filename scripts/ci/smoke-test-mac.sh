@@ -61,6 +61,26 @@ echo "A Lightfolder window is open: $("$work/list-windows" | grep -i "^lightfold
 sleep 5
 pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself."
 
+# The plan promises the index lives here, outside any photo folder.
+index="$HOME/Library/Application Support/com.lightfolder.desktop/index.db"
+[ -f "$index" ] || fail "Expected the index at $index, but it is not there."
+echo "The index is at $index"
+
+# Only one copy may run: opening the app again ("-n" insists on a new copy)
+# must hand over to the copy that is already open, then close by itself.
+echo "Opening Lightfolder a second time ..."
+open -n "$app"
+copies=""
+for _ in $(seq 1 20); do
+  sleep 1
+  copies=$( (pgrep -x lightfolder || true) | wc -l | tr -d ' ')
+  [ "$copies" = "1" ] && break
+done
+[ "$copies" = "1" ] || fail "Expected exactly one copy of Lightfolder to be running, found $copies."
+windows=$("$work/list-windows" | grep -ci "^lightfolder	" || true)
+[ "$windows" = "1" ] || fail "Expected exactly one Lightfolder window, found $windows."
+echo "The second copy closed by itself; one copy and one window are open."
+
 if [ -n "${SCREENSHOT_PATH:-}" ]; then
   if screencapture -x "$SCREENSHOT_PATH"; then
     echo "Saved a screenshot to $SCREENSHOT_PATH"

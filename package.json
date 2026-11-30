@@ -11,9 +11,11 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "core:lint": "cargo fmt --manifest-path src-tauri/Cargo.toml --check && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings",
-    "core:test": "cargo test --manifest-path src-tauri/Cargo.toml --locked",
-    "check": "npm run lint && npm run typecheck && npm run test && npm run core:lint && npm run core:test"
+    "core:lint": "cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets --locked -- -D warnings",
+    "core:test": "cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked",
+    "check": "npm run lint && npm run typecheck && npm run test && npm run core:lint && npm run core:test",
+    "generate-library": "cargo run --quiet --release --locked --manifest-path src-tauri/Cargo.toml -p lightfolder-core --bin generate-library --",
+    "scan-benchmark": "cargo run --quiet --release --locked --manifest-path src-tauri/Cargo.toml -p lightfolder-core --bin scan-benchmark --"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

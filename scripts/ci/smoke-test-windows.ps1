@@ -39,6 +39,23 @@ Write-Host 'A window titled "Lightfolder" is open.'
 Start-Sleep -Seconds 5
 if ($app.HasExited) { throw "Lightfolder closed by itself with exit code $($app.ExitCode)." }
 
+# The plan promises the index lives here, outside any photo folder.
+$index = Join-Path $env:LOCALAPPDATA 'com.lightfolder.desktop\index.db'
+if (-not (Test-Path $index)) { throw "Expected the index at $index, but it is not there." }
+Write-Host "The index is at $index"
+
+# Only one copy may run: opening the app again must hand over to the copy
+# that is already open, then close by itself.
+Write-Host 'Opening Lightfolder a second time ...'
+$second = Start-Process -FilePath $program -PassThru
+if (-not $second.WaitForExit(20000)) {
+  Stop-Process -Id $second.Id
+  throw 'A second copy of Lightfolder stayed open next to the first.'
+}
+$copies = @(Get-Process -Name lightfolder -ErrorAction SilentlyContinue).Count
+if ($app.HasExited -or $copies -ne 1) { throw "Expected exactly one copy of Lightfolder to be running, found $copies." }
+Write-Host 'The second copy closed by itself; one copy is running.'
+
 if ($env:SCREENSHOT_PATH) {
   try {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing

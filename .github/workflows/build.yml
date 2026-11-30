@@ -1,5 +1,6 @@
-# Runs on GitHub's computers every time code changes. It checks the code, then
-# builds the Windows and Mac installers and proves each one installs and opens.
+# Runs on GitHub's computers every time code changes. It checks the code,
+# measures scan speed, then builds the Windows and Mac installers and proves
+# each one installs and opens.
 # The installers can be downloaded from the bottom of the run's Summary page.
 name: Build
 
@@ -105,6 +106,22 @@ jobs:
 
       - name: Test the core on this system
         run: npm run core:test
+
+      # The plan's target: the first scan of 50,000 files takes under 10
+      # seconds. 200,000 files is the headroom check. The results appear on
+      # the run's Summary page.
+      - name: Measure how fast a first scan is
+        shell: bash
+        run: |
+          {
+            echo "### First-scan speed: ${{ matrix.name }}"
+            echo '```'
+            npm run --silent generate-library -- "$RUNNER_TEMP/library-50k" --files 50000
+            npm run --silent scan-benchmark -- "$RUNNER_TEMP/library-50k" --expect 50000 --target-seconds 10
+            npm run --silent generate-library -- "$RUNNER_TEMP/library-200k" --files 200000
+            npm run --silent scan-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 40
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build the installer
         run: npm run tauri build -- ${{ matrix.build-args }}
