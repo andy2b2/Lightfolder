@@ -1,6 +1,7 @@
 //! The complete list of things the UI can ask the core to do.
 //! `src/core.ts` is the matching list on the UI side.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,6 +69,29 @@ pub fn get_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String
     library(&state)?
         .snapshot()
         .map_err(|error| error.to_string())
+}
+
+/// What was remembered about how the window was left, by name. Each value
+/// is text that only the window reads.
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<HashMap<String, String>, String> {
+    library(&state)?
+        .settings()
+        .map_err(|error| error.to_string())
+}
+
+/// Remembers one thing about how the window was left, for next time.
+#[tauri::command(async)]
+pub fn remember_setting(
+    state: State<'_, AppState>,
+    name: String,
+    value: String,
+) -> Result<(), String> {
+    match library(&state)?.remember_setting(&name, &value) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("The setting {name:?} could not be remembered.")),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Shows the system's folder picker, adds the chosen folder to the library,

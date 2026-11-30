@@ -38,6 +38,14 @@ export interface FakeCore {
   /** Set to make showing an item in its folder fail, with this as the reason. */
   showInFolderProblem: string | null;
   /**
+   * What is remembered about how the window was left, by name. Empty to
+   * begin with, as on the first run. What the window asks to be
+   * remembered lands here too.
+   */
+  settings: Record<string, string>;
+  /** Set to make fetching what was remembered fail, with this as the reason. */
+  settingsProblem: string | null;
+  /**
    * What the core says about an item for the properties panel. To begin
    * with, every photo was taken with the same camera a minute after the
    * one before, and every video is 42 seconds long. A test may answer
@@ -127,6 +135,8 @@ export function fakeCore(library: Library): FakeCore {
       folder: "/home/me/Desktop",
     }),
     showInFolderProblem: null,
+    settings: {},
+    settingsProblem: null,
     propertiesOf: (item) => ({
       id: item.id,
       name: item.name,
@@ -249,6 +259,14 @@ export function fakeCore(library: Library): FakeCore {
           const outcome = core.saveCopyOutcome(currentItems()[id - 1]);
           if (typeof outcome === "string") throw outcome;
           return outcome;
+        }
+        case "get_settings":
+          if (core.settingsProblem !== null) throw core.settingsProblem;
+          return { ...core.settings };
+        case "remember_setting": {
+          const { name, value } = args as { name: string; value: string };
+          core.settings[name] = value;
+          return null;
         }
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;

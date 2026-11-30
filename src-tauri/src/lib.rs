@@ -71,6 +71,8 @@ pub fn run() {
             commands::open_web_page,
             commands::save_copy,
             commands::show_in_folder,
+            commands::get_settings,
+            commands::remember_setting,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Lightfolder");

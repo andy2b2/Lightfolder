@@ -12,6 +12,7 @@ pub mod listing;
 pub mod media;
 pub mod metadata;
 pub mod scanner;
+pub mod settings;
 pub mod thumbs;
 pub mod views;
 

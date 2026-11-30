@@ -171,6 +171,19 @@ export function getLibrary(): Promise<Library> {
   return invoke<Library>("get_library");
 }
 
+/**
+ * What was remembered about how the window was left, by name. Each value
+ * is text that `settings.ts` reads.
+ */
+export function getSettings(): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>("get_settings");
+}
+
+/** Remembers one thing about how the window was left, for next time. */
+export function rememberSetting(name: string, value: string): Promise<void> {
+  return invoke<void>("remember_setting", { name, value });
+}
+
 /** Shows the system's folder picker and adds the chosen folder. */
 export function addFolder(): Promise<AddFolderResult> {
   return invoke<AddFolderResult>("add_folder");

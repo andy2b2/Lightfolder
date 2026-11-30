@@ -1,0 +1,219 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { expect, test } from "vitest";
+import App from "./App";
+import type { Folder, Library, Sort } from "./core";
+import { NOTHING_REMEMBERED, readSettings } from "./settings";
+import { callsTo, fakeCore, type FakeCore } from "./testing/fakeCore";
+
+const folder = (id: number, relPath: string, itemCount: number): Folder => ({
+  id,
+  relPath,
+  itemCount,
+  dateMs: Date.UTC(2019, 6, 1, 12),
+});
+
+const library: Library = {
+  totalItems: 16,
+  libraryFolders: [
+    {
+      id: 1,
+      path: "/Users/me/Pictures",
+      name: "Pictures",
+      itemCount: 16,
+      scan: { state: "done" },
+      folders: [
+        folder(11, "Trips/2018 Skiing", 6),
+        folder(12, "Trips/2019 Lisbon", 6),
+        folder(13, "Trips/2019 Lisbon/Day 2", 4),
+      ],
+    },
+  ],
+};
+
+/** Opens the window as it would open with these things remembered. */
+async function openApp(remembered: Record<string, unknown> = {}) {
+  const core = fakeCore(library);
+  for (const [name, value] of Object.entries(remembered)) {
+    core.settings[name] = JSON.stringify(value);
+  }
+  render(<App />);
+  const list = await screen.findByRole("navigation", { name: "Folders" });
+  await screen.findByRole("listbox", { name: "Photos and videos" });
+  return { core, list };
+}
+
+const sortBox = () => screen.getByRole("combobox", { name: "Sort" });
+const sizeSlider = () => screen.getByRole("slider", { name: "Thumbnail size" });
+const propertiesButton = () =>
+  screen.getByRole("button", { name: "Properties" });
+const propertiesPanel = () =>
+  screen.queryByRole("complementary", { name: "Properties" });
+const listing = (list: HTMLElement, name: "By date" | "Tree") =>
+  within(list).getByRole("button", { name });
+const treeRows = (list: HTMLElement) =>
+  within(list)
+    .queryAllByRole("listitem")
+    .map((row) => row.textContent ?? "");
+const sortsAskedFor = (core: FakeCore) =>
+  callsTo(core, "get_view_items").map(
+    ([, args]) => (args as { sort: Sort }).sort,
+  );
+/** What the window has asked to be remembered under `name`. */
+const remembered = (core: FakeCore, name: string): unknown =>
+  name in core.settings ? JSON.parse(core.settings[name]) : undefined;
+
+test("the first time, the window opens the usual way and nothing is written", async () => {
+  const { core, list } = await openApp();
+
+  expect(sortBox()).toHaveValue("date-oldest");
+  expect(sizeSlider()).toHaveValue("160");
+  expect(propertiesButton()).toHaveAttribute("aria-pressed", "true");
+  expect(propertiesPanel()).toBeInTheDocument();
+  expect(listing(list, "By date")).toHaveAttribute("aria-pressed", "true");
+  expect(callsTo(core, "remember_setting")).toEqual([]);
+});
+
+test("the window opens as it was left", async () => {
+  const { core, list } = await openApp({
+    tileSize: 240,
+    sort: "name-z-a",
+    folderList: "tree",
+    closedFolders: ["1/Trips/2019 Lisbon"],
+    propertiesShown: false,
+  });
+
+  expect(sortBox()).toHaveValue("name-z-a");
+  expect(sizeSlider()).toHaveValue("240");
+  expect(propertiesButton()).toHaveAttribute("aria-pressed", "false");
+  expect(propertiesPanel()).toBeNull();
+  expect(listing(list, "Tree")).toHaveAttribute("aria-pressed", "true");
+  expect(treeRows(list)).toEqual(["▾Trips", "2018 Skiing6", "▸2019 Lisbon6"]);
+  // The grid was asked for once, in the remembered order: it did not open
+  // the usual way first and then change.
+  expect(sortsAskedFor(core)).toEqual([{ by: "name", descending: true }]);
+});
+
+test("each change is remembered for next time", async () => {
+  const { core, list } = await openApp();
+
+  fireEvent.change(sortBox(), { target: { value: "size-largest" } });
+  fireEvent.change(sizeSlider(), { target: { value: "208" } });
+  fireEvent.click(propertiesButton());
+  fireEvent.click(listing(list, "Tree"));
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Folders inside 2019 Lisbon" }),
+  );
+
+  await waitFor(() => {
+    expect(remembered(core, "sort")).toBe("size-largest");
+    expect(remembered(core, "tileSize")).toBe(208);
+    expect(remembered(core, "propertiesShown")).toBe(false);
+    expect(remembered(core, "folderList")).toBe("tree");
+    expect(remembered(core, "closedFolders")).toEqual(["1/Trips/2019 Lisbon"]);
+  });
+
+  // Opening the folder again is remembered too.
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Folders inside 2019 Lisbon" }),
+  );
+  await waitFor(() => expect(remembered(core, "closedFolders")).toEqual([]));
+});
+
+test("dragging the size slider is written once, when it comes to rest", async () => {
+  const { core } = await openApp();
+
+  for (const size of [168, 176, 184, 192, 200]) {
+    fireEvent.change(sizeSlider(), { target: { value: String(size) } });
+  }
+
+  await waitFor(() => expect(remembered(core, "tileSize")).toBe(200));
+  expect(callsTo(core, "remember_setting")).toHaveLength(1);
+});
+
+test("a change made just before the window closes is not lost", async () => {
+  const { core } = await openApp();
+
+  fireEvent.change(sortBox(), { target: { value: "name-a-z" } });
+  window.dispatchEvent(new Event("pagehide"));
+
+  // Written at once, without waiting for the usual moment to pass.
+  expect(callsTo(core, "remember_setting")).toEqual([
+    ["remember_setting", { name: "sort", value: '"name-a-z"' }],
+  ]);
+});
+
+test("closed folders of a library folder that has been removed are let go", async () => {
+  const { core, list } = await openApp({
+    folderList: "tree",
+    closedFolders: ["7/Old trips", "1/Trips/2019 Lisbon"],
+  });
+
+  fireEvent.click(within(list).getByRole("button", { name: /Trips$/ }));
+
+  await waitFor(() =>
+    expect(remembered(core, "closedFolders")).toEqual([
+      "1/Trips/2019 Lisbon",
+      "1/Trips",
+    ]),
+  );
+});
+
+test("things remembered in a form this version does not know are passed over", async () => {
+  const { list } = await openApp({
+    tileSize: "huge",
+    sort: "by-colour",
+    folderList: "columns",
+    closedFolders: "all of them",
+    propertiesShown: "yes",
+  });
+
+  expect(sortBox()).toHaveValue("date-oldest");
+  expect(sizeSlider()).toHaveValue("160");
+  expect(propertiesPanel()).toBeInTheDocument();
+  expect(listing(list, "By date")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("a remembered size the slider cannot be set to becomes the nearest it can", async () => {
+  await openApp({ tileSize: 5_000 });
+  expect(sizeSlider()).toHaveValue("320");
+});
+
+test("if what was remembered cannot be fetched, the window opens the usual way", async () => {
+  const core = fakeCore(library);
+  core.settingsProblem = "The index could not be read.";
+  render(<App />);
+
+  await screen.findByRole("listbox", { name: "Photos and videos" });
+  expect(sortBox()).toHaveValue("date-oldest");
+  expect(sizeSlider()).toHaveValue("160");
+});
+
+test("what the core kept is read leniently", () => {
+  expect(readSettings({})).toEqual(NOTHING_REMEMBERED);
+  expect(
+    readSettings({
+      tileSize: "200",
+      sort: '"name-a-z"',
+      folderList: '"tree"',
+      closedFolders: '["1/a", 7, "1/b"]',
+      propertiesShown: "false",
+      somethingNewer: "1",
+    }),
+  ).toEqual({
+    tileSize: 200,
+    sort: "name-a-z",
+    folderList: "tree",
+    closedFolders: ["1/a", "1/b"],
+    propertiesShown: false,
+  });
+  // Text that is not what it should be.
+  expect(
+    readSettings({ tileSize: "{", sort: "7", propertiesShown: "null" }),
+  ).toEqual(NOTHING_REMEMBERED);
+});

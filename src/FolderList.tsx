@@ -18,6 +18,7 @@ import {
   type TreeRow,
 } from "./folderViews";
 import { countOf, formatCount } from "./format";
+import { remember } from "./settings";
 
 /** The two ways the folders can be listed. */
 type Listing = "date" | "tree";
@@ -46,6 +47,10 @@ interface FolderListProps {
   totalItems: number;
   /** The view the grid is showing, which is marked in the list. */
   view: View;
+  /** How the list was laid out last time, or `null` for the usual way. */
+  startListing: Listing | null;
+  /** The folders of the tree that were closed last time, by their keys. */
+  startClosed: string[];
   onOpen: (view: View) => void;
   onRemove: (libraryFolder: LibraryFolder) => void;
 }
@@ -64,24 +69,40 @@ export default memo(function FolderList({
   libraryFolders,
   totalItems,
   view,
+  startListing,
+  startClosed,
   onOpen,
   onRemove,
 }: FolderListProps) {
-  const [listing, setListing] = useState<Listing>("date");
-  // Rows of the tree that have been closed. Everything starts open.
-  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
+  const [listing, setListing] = useState<Listing>(startListing ?? "date");
+  // Rows of the tree that have been closed. Everything starts open, the
+  // first time.
+  const [closed, setClosed] = useState<ReadonlySet<string>>(
+    () => new Set(startClosed),
+  );
 
   if (libraryFolders.length === 0) return null;
 
   const openFolderId = view.kind === "folder" ? view.folderId : null;
   const openFolder = (folder: Folder) =>
     onOpen({ kind: "folder", folderId: folder.id });
-  const toggle = (key: string) =>
-    setClosed((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
+  const toggle = (key: string) => {
+    const next = new Set(closed);
+    if (!next.delete(key)) next.add(key);
+    setClosed(next);
+    // Folders of a library folder that has since been removed are let go,
+    // so the list does not grow for ever. A key starts with the number of
+    // its library folder.
+    const stillThere = new Set(libraryFolders.map(({ id }) => String(id)));
+    remember(
+      "closedFolders",
+      [...next].filter((key) => stillThere.has(key.split("/", 1)[0])),
+    );
+  };
+  const choose = (chosen: Listing) => {
+    setListing(chosen);
+    remember("folderList", chosen);
+  };
 
   return (
     <nav className="folder-list" aria-label="Folders">
@@ -105,7 +126,7 @@ export default memo(function FolderList({
             type="button"
             title={option.title}
             aria-pressed={listing === option.listing}
-            onClick={() => setListing(option.listing)}
+            onClick={() => choose(option.listing)}
           >
             {option.label}
           </button>
