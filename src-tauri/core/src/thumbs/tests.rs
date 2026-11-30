@@ -128,6 +128,19 @@ impl Fixture {
             .collect()
     }
 
+    /// What the window has been told, once that is about at least `count`
+    /// tiles. A tile's state changes a moment before the window hears of
+    /// it, so a test that has just seen the state may be ahead of the news.
+    fn told_about(&self, count: usize) -> Vec<ThumbInfo> {
+        let started = Instant::now();
+        let mut told = self.told();
+        while told.len() < count && started.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(5));
+            told.extend(self.told());
+        }
+        told
+    }
+
     fn last_progress(&self) -> Option<Progress> {
         self.events
             .lock()
@@ -233,14 +246,21 @@ fn tiles_on_screen_do_not_wait_for_the_caches_disk() {
     // one does for seconds at a time.
     let held = thumbnailer.cache.hold_writes();
 
+    // Asked for once. The window then hears of both, with the disk still
+    // not answering. (Asking again meanwhile could carry the news in the
+    // answer instead, and the window is told a thing once.)
+    let answer = thumbnailer.request(&[a, b], &[], None).unwrap();
     assert_eq!(
-        states_once_settled(&thumbnailer, &[a, b]),
+        states(&answer),
+        in_order([(a, ThumbState::Pending), (b, ThumbState::Pending)])
+    );
+    assert_eq!(
+        states(&fixture.told_about(2)),
         in_order([(a, ThumbState::Ready), (b, ThumbState::Ready)])
     );
     assert_eq!(thumbnailer.cache.written(), 0);
     let jpeg = thumbnailer.picture(a).unwrap().expect("a thumbnail");
     assert_eq!(size_of(&jpeg), (320, 240));
-    assert_eq!(states(&fixture.told()).len(), 2);
 
     // Once the disk answers they are written, and are there the next time.
     drop(held);
