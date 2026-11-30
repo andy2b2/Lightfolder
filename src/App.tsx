@@ -292,12 +292,14 @@ export default function App() {
           <span>
             Reading details {details.progress.done.toLocaleString("en-US")} of{" "}
             {details.progress.total.toLocaleString("en-US")}
+            {details.progress.left && `, ${details.progress.left}`}
           </span>
         )}
         {thumbnailProgress && (
           <span>
             Making thumbnails {thumbnailProgress.done.toLocaleString("en-US")}{" "}
             of {thumbnailProgress.total.toLocaleString("en-US")}
+            {thumbnailProgress.left && `, ${thumbnailProgress.left}`}
           </span>
         )}
         <span className="status-version">

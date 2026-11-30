@@ -5,6 +5,7 @@ import {
   type DetailsProgress,
   type ItemProperties,
 } from "./core";
+import { TimeLeft } from "./timeLeft";
 
 /**
  * While files are being read in the background, the order of a view sorted
@@ -19,8 +20,12 @@ const REFRESH_MS = 2_000;
 const CLOUD_RECHECK_MS = 5_000;
 
 export interface DetailsState {
-  /** How far the reading has got, or `null` when nothing is being read. */
-  progress: DetailsProgress | null;
+  /**
+   * How far the reading has got, or `null` when nothing is being read.
+   * `left` is "about 2 minutes left", or `null` when it is too soon to say
+   * or the reading is nearly over.
+   */
+  progress: (DetailsProgress & { left: string | null }) | null;
   /**
    * Goes up when files have been read since it last did. Dates may have
    * changed, so a view sorted by date, and the properties on show, are
@@ -38,13 +43,15 @@ export function useDetailsProgress(): DetailsState {
 
   useEffect(() => {
     let lastRefresh = 0;
+    const timeLeft = new TimeLeft();
     return onDetailsProgress((latest) => {
       const finished = latest.done >= latest.total;
+      const left = timeLeft.add(latest.done, latest.total);
       const now = Date.now();
       const refresh = finished || now - lastRefresh >= REFRESH_MS;
       if (refresh) lastRefresh = now;
       setState((previous) => ({
-        progress: finished ? null : latest,
+        progress: finished ? null : { ...latest, left },
         version: refresh ? previous.version + 1 : previous.version,
       }));
     });

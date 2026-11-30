@@ -631,6 +631,30 @@ test("the status bar says how far the thumbnails have got, and stops when they a
   );
 });
 
+test("the status bar says about how long the thumbnails will still take, once that can be told", async () => {
+  await openSkiing();
+  const clock = vi.spyOn(performance, "now");
+
+  clock.mockReturnValue(1_000);
+  await emit("thumbnail-progress", { done: 0, total: 60000 });
+  clock.mockReturnValue(3_000);
+  await emit("thumbnail-progress", { done: 200, total: 60000 });
+  // Two seconds in, any figure would be a guess.
+  expect(
+    await screen.findByText("Making thumbnails 200 of 60,000"),
+  ).toBeInTheDocument();
+
+  // 100 a second for ten seconds: the rest takes about ten minutes.
+  clock.mockReturnValue(11_000);
+  await emit("thumbnail-progress", { done: 1000, total: 60000 });
+  expect(
+    await screen.findByText(
+      "Making thumbnails 1,000 of 60,000, about 10 minutes left",
+    ),
+  ).toBeInTheDocument();
+  clock.mockRestore();
+});
+
 // Video thumbnails (milestone 6).
 
 const videoTile = () => screen.getByRole("option", { name: /^MOV_0010\.mp4/ });

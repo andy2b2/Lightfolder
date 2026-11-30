@@ -7,6 +7,7 @@ import {
   type ThumbnailProgress,
 } from "./core";
 import type { ItemRange } from "./gridLayout";
+import { TimeLeft } from "./timeLeft";
 
 /** Thumbnail states are remembered for about this many items. */
 const REMEMBERED = 5_000;
@@ -192,18 +193,26 @@ function sameRequest(a: Wanted, b: Wanted): boolean {
   );
 }
 
+/** How far background work has got, and about how long it will still take. */
+export interface ThumbnailProgressShown extends ThumbnailProgress {
+  /** "about 12 minutes left", or `null` when it is too soon to say. */
+  left: string | null;
+}
+
 /**
  * How far the background thumbnail work has got, or `null` when there is
  * nothing being made.
  */
-export function useThumbnailProgress(): ThumbnailProgress | null {
-  const [progress, setProgress] = useState<ThumbnailProgress | null>(null);
-  useEffect(
-    () =>
-      onThumbnailProgress((latest) =>
-        setProgress(latest.done < latest.total ? latest : null),
-      ),
-    [],
+export function useThumbnailProgress(): ThumbnailProgressShown | null {
+  const [progress, setProgress] = useState<ThumbnailProgressShown | null>(
+    null,
   );
+  useEffect(() => {
+    const timeLeft = new TimeLeft();
+    return onThumbnailProgress((latest) => {
+      const left = timeLeft.add(latest.done, latest.total);
+      setProgress(latest.done < latest.total ? { ...latest, left } : null);
+    });
+  }, []);
   return progress;
 }
