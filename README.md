@@ -104,7 +104,7 @@ What counts as a photo or video is decided by the end of the file's name (`.jpg`
 
 A thumbnail is at most 320 pixels on its longer side. If a photo is changed or replaced, its thumbnail is made again. A very large picture that is not a JPEG (roughly 80 megapixels and up, such as a huge scan saved as TIFF) gets no thumbnail in this version, because opening it would take too much memory.
 
-On a Mac running macOS 12 or 13, iCloud photos that are online only do not appear in the list at all, because those versions of macOS keep them as hidden stand-in files. They appear once downloaded. On macOS 14 and later they are listed with a cloud.
+On a Mac running macOS 12 or 13, iCloud photos that are online only do not appear in the list at all, because those versions of macOS keep them as hidden stand-in files. They appear once downloaded. On macOS 14 and later they should be listed with a cloud; that has not yet been tried on a real iCloud folder.
 
 ### Where Lightfolder keeps its notes
 
