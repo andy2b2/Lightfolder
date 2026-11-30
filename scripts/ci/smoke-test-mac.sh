@@ -207,8 +207,10 @@ try_the_menu() {
   "$work/input" click "$across" "$down" rightclick "$across" "$down" key down key return wait 2500
   picture 3-save-dialog.png
   if [ "$(count_windows lightfolder)" -gt 1 ]; then
-    # "Go to folder", then the place and a name without its ending.
-    "$work/input" key cmd+shift+g wait 1500 type "$save_into/copy-from-lightfolder" wait 800
+    # "Go to folder", then the place and a name without its ending. They
+    # are pasted: the box does not take letters typed by a script.
+    printf '%s' "$save_into/copy-from-lightfolder" | pbcopy
+    "$work/input" key cmd+shift+g wait 1500 key cmd+v wait 1200
     picture 4-typing-where-to-save.png
     "$work/input" key return wait 2000 key return
     local copy=""
