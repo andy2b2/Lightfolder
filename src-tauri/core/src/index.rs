@@ -1,0 +1,268 @@
+//! The index: one SQLite file listing every photo and video the app knows
+//! about (v1 plan, section 5).
+//!
+//! One background thread owns all writes. Reads use their own connections and
+//! run in parallel with it.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::{Error, Result};
+
+/// Each entry upgrades the index layout by one version. Never edit an entry
+/// that has shipped; add a new one.
+const MIGRATIONS: &[&str] = &[
+    // Version 1: library folders, the folders inside them, and their items.
+    "
+    CREATE TABLE library_folders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        path TEXT NOT NULL UNIQUE,
+        added_at_ms INTEGER NOT NULL,
+        -- Empty until the first scan has finished.
+        last_full_check_ms INTEGER
+    );
+
+    CREATE TABLE folders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        library_folder_id INTEGER NOT NULL REFERENCES library_folders (id) ON DELETE CASCADE,
+        -- Path below the library folder, with '/' between names. Empty for
+        -- the library folder itself.
+        rel_path TEXT NOT NULL,
+        item_count INTEGER NOT NULL,
+        UNIQUE (library_folder_id, rel_path)
+    );
+
+    CREATE TABLE items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        folder_id INTEGER NOT NULL REFERENCES folders (id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        -- 0 = photo, 1 = video
+        kind INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        modified_ns INTEGER NOT NULL,
+        file_id INTEGER,
+        UNIQUE (folder_id, name)
+    );
+    ",
+];
+
+pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;
+
+type WriteJob = Box<dyn FnOnce(&mut Connection) + Send>;
+
+pub struct Index {
+    path: PathBuf,
+    /// Both are `Some` until the index is dropped.
+    writer: Option<Sender<WriteJob>>,
+    writer_thread: Option<JoinHandle<()>>,
+    idle_readers: Mutex<Vec<Connection>>,
+}
+
+impl Index {
+    /// Opens the index file, creating or upgrading it as needed.
+    pub fn open(path: &Path) -> Result<Index> {
+        let mut connection = Connection::open(path)?;
+        configure(&connection)?;
+        // WAL lets reads carry on while a write is in progress.
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        migrate(&mut connection)?;
+
+        let (writer, jobs) = mpsc::channel::<WriteJob>();
+        let writer_thread =
+            thread::Builder::new()
+                .name("index-writer".into())
+                .spawn(move || {
+                    for job in jobs {
+                        job(&mut connection);
+                    }
+                })?;
+
+        Ok(Index {
+            path: path.to_path_buf(),
+            writer: Some(writer),
+            writer_thread: Some(writer_thread),
+            idle_readers: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Runs `work` on the writer thread, inside one all-or-nothing
+    /// transaction, and waits for its result.
+    pub fn write<T, F>(&self, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let (reply, result) = mpsc::sync_channel(1);
+        let job: WriteJob = Box::new(move |connection| {
+            let outcome = (|| {
+                let transaction = connection.transaction()?;
+                let value = work(&transaction)?;
+                transaction.commit()?;
+                Ok(value)
+            })();
+            let _ = reply.send(outcome);
+        });
+        self.writer
+            .as_ref()
+            .ok_or_else(writer_stopped)?
+            .send(job)
+            .map_err(|_| writer_stopped())
+            .and_then(|()| result.recv().map_err(|_| writer_stopped()))?
+            .map_err(Error::Index)
+    }
+
+    /// Runs `work` on the calling thread with a read-only connection.
+    pub fn read<T>(&self, work: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+        let idle = self.idle_readers.lock().unwrap().pop();
+        let connection = match idle {
+            Some(connection) => connection,
+            None => {
+                let connection =
+                    Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                configure(&connection)?;
+                connection
+            }
+        };
+        let outcome = work(&connection);
+        self.idle_readers.lock().unwrap().push(connection);
+        Ok(outcome?)
+    }
+}
+
+impl Drop for Index {
+    /// Finishes the writes already asked for and closes the index file.
+    fn drop(&mut self) {
+        drop(self.writer.take());
+        if let Some(thread) = self.writer_thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn writer_stopped() -> Error {
+    Error::Io(std::io::Error::other("the index writer has stopped"))
+}
+
+fn configure(connection: &Connection) -> rusqlite::Result<()> {
+    connection.busy_timeout(Duration::from_secs(10))?;
+    connection.pragma_update(None, "foreign_keys", true)
+}
+
+fn migrate(connection: &mut Connection) -> Result<()> {
+    let found: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if found > LAYOUT_VERSION {
+        return Err(Error::IndexTooNew {
+            found,
+            supported: LAYOUT_VERSION,
+        });
+    }
+    for (step, migration) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(migration)?;
+        transaction.pragma_update(None, "user_version", step as u32 + 1)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout_version(path: &Path) -> u32 {
+        Connection::open(path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_new_index_gets_the_current_layout() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.db");
+
+        let index = Index::open(&path).unwrap();
+
+        assert_eq!(layout_version(&path), LAYOUT_VERSION);
+        let tables: i64 = index
+            .read(|connection| {
+                connection.query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table'
+                     AND name IN ('library_folders', 'folders', 'items')",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(tables, 3);
+    }
+
+    #[test]
+    fn what_is_written_is_still_there_after_reopening() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.db");
+
+        let index = Index::open(&path).unwrap();
+        index
+            .write(|transaction| {
+                transaction.execute(
+                    "INSERT INTO library_folders (path, added_at_ms) VALUES ('/photos', 1)",
+                    [],
+                )
+            })
+            .unwrap();
+        drop(index);
+
+        let index = Index::open(&path).unwrap();
+        let path_found: String = index
+            .read(|connection| {
+                connection.query_row("SELECT path FROM library_folders", [], |row| row.get(0))
+            })
+            .unwrap();
+        assert_eq!(path_found, "/photos");
+    }
+
+    #[test]
+    fn a_failed_write_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let index = Index::open(&folder.path().join("index.db")).unwrap();
+
+        let outcome = index.write(|transaction| {
+            transaction.execute(
+                "INSERT INTO library_folders (path, added_at_ms) VALUES ('/photos', 1)",
+                [],
+            )?;
+            transaction.execute("INSERT INTO no_such_table VALUES (1)", [])
+        });
+
+        assert!(outcome.is_err());
+        let rows: i64 = index
+            .read(|connection| {
+                connection.query_row("SELECT count(*) FROM library_folders", [], |row| row.get(0))
+            })
+            .unwrap();
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
+    fn an_index_from_a_newer_version_is_refused_and_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.db");
+        drop(Index::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", LAYOUT_VERSION + 1)
+            .unwrap();
+
+        let outcome = Index::open(&path);
+
+        assert!(matches!(outcome, Err(Error::IndexTooNew { .. })));
+        assert_eq!(layout_version(&path), LAYOUT_VERSION + 1);
+    }
+}

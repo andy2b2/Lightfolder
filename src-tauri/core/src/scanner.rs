@@ -1,0 +1,264 @@
+//! Walks a library folder and all its subfolders on several threads, listing
+//! each one (v1 plan, section 6, "Listing").
+
+use std::collections::VecDeque;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Condvar, Mutex};
+use std::thread;
+
+use crate::listing::{FileEntry, list_folder};
+
+/// The photos and videos found directly inside one folder.
+#[derive(Debug)]
+pub struct ScannedFolder {
+    /// Path below the scanned folder, with '/' between names. Empty for the
+    /// scanned folder itself.
+    pub rel_path: String,
+    pub files: Vec<FileEntry>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ScanSummary {
+    /// Subfolders that could not be listed, for example for lack of permission.
+    pub unreadable_folders: u64,
+    pub cancelled: bool,
+}
+
+struct Queue {
+    waiting: VecDeque<String>,
+    /// Folders waiting plus folders being listed right now.
+    unfinished: usize,
+}
+
+/// Lists `root` and everything below it, calling `on_folder` on the calling
+/// thread for each folder that has photos or videos directly inside.
+///
+/// Fails only when `root` itself cannot be listed. Setting `cancel` stops the
+/// walk early.
+pub fn scan(
+    root: &Path,
+    cancel: &AtomicBool,
+    mut on_folder: impl FnMut(ScannedFolder),
+) -> io::Result<ScanSummary> {
+    let root_listing = list_folder(root)?;
+
+    let queue = Mutex::new(Queue {
+        unfinished: root_listing.subfolders.len(),
+        waiting: root_listing.subfolders.into_iter().collect(),
+    });
+    let work_available = Condvar::new();
+    let unreadable = Mutex::new(0u64);
+
+    if !root_listing.files.is_empty() {
+        on_folder(ScannedFolder {
+            rel_path: String::new(),
+            files: root_listing.files,
+        });
+    }
+
+    let workers = thread::available_parallelism()
+        .map_or(4, |count| count.get())
+        .clamp(2, 8);
+    // A small buffer, so listing waits when the index cannot keep up.
+    let (found, results) = mpsc::sync_channel::<ScannedFolder>(64);
+
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            let found = found.clone();
+            let (queue, work_available, unreadable) = (&queue, &work_available, &unreadable);
+            scope.spawn(move || worker(root, cancel, queue, work_available, unreadable, found));
+        }
+        drop(found);
+        for folder in results {
+            on_folder(folder);
+        }
+    });
+
+    Ok(ScanSummary {
+        unreadable_folders: unreadable.into_inner().unwrap(),
+        cancelled: cancel.load(Ordering::Relaxed),
+    })
+}
+
+fn worker(
+    root: &Path,
+    cancel: &AtomicBool,
+    queue: &Mutex<Queue>,
+    work_available: &Condvar,
+    unreadable: &Mutex<u64>,
+    found: SyncSender<ScannedFolder>,
+) {
+    loop {
+        let rel_path = {
+            let mut queue = queue.lock().unwrap();
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    queue.waiting.clear();
+                    queue.unfinished = 0;
+                    work_available.notify_all();
+                    return;
+                }
+                if let Some(rel_path) = queue.waiting.pop_front() {
+                    break rel_path;
+                }
+                if queue.unfinished == 0 {
+                    return;
+                }
+                queue = work_available.wait(queue).unwrap();
+            }
+        };
+
+        let mut subfolders = Vec::new();
+        match list_folder(&absolute(root, &rel_path)) {
+            Ok(listing) => {
+                subfolders = listing.subfolders;
+                if !listing.files.is_empty() {
+                    let scanned = ScannedFolder {
+                        rel_path: rel_path.clone(),
+                        files: listing.files,
+                    };
+                    if found.send(scanned).is_err() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            Err(_) => *unreadable.lock().unwrap() += 1,
+        }
+
+        let mut queue = queue.lock().unwrap();
+        queue.unfinished = queue.unfinished.saturating_sub(1) + subfolders.len();
+        queue.waiting.extend(
+            subfolders
+                .into_iter()
+                .map(|name| format!("{rel_path}/{name}")),
+        );
+        work_available.notify_all();
+    }
+}
+
+/// Turns a path below the root, written with '/', back into a real path.
+pub fn absolute(root: &Path, rel_path: &str) -> PathBuf {
+    let mut path = root.to_path_buf();
+    path.extend(rel_path.split('/').filter(|name| !name.is_empty()));
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    fn scan_all(root: &Path) -> (BTreeMap<String, Vec<String>>, ScanSummary) {
+        let mut folders = BTreeMap::new();
+        let summary = scan(root, &AtomicBool::new(false), |folder| {
+            let mut names: Vec<_> = folder.files.into_iter().map(|file| file.name).collect();
+            names.sort();
+            assert!(folders.insert(folder.rel_path, names).is_none());
+        })
+        .unwrap();
+        (folders, summary)
+    }
+
+    fn touch(path: PathBuf) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn finds_photos_and_videos_at_every_depth() {
+        let root = tempfile::tempdir().unwrap();
+        touch(root.path().join("top.jpg"));
+        touch(root.path().join("2019/Lisbon/IMG_1.JPG"));
+        touch(root.path().join("2019/Lisbon/clip.mov"));
+        touch(root.path().join("2019/Lisbon/notes.txt"));
+        touch(root.path().join("2019/Birthday/cake.heic"));
+        touch(root.path().join("2018/a/b/c/d/deep.png"));
+        fs::create_dir_all(root.path().join("empty/also empty")).unwrap();
+
+        let (folders, summary) = scan_all(root.path());
+
+        let expected: BTreeMap<String, Vec<String>> = [
+            ("", vec!["top.jpg"]),
+            ("2018/a/b/c/d", vec!["deep.png"]),
+            ("2019/Birthday", vec!["cake.heic"]),
+            ("2019/Lisbon", vec!["IMG_1.JPG", "clip.mov"]),
+        ]
+        .into_iter()
+        .map(|(path, names)| {
+            (
+                path.to_string(),
+                names.into_iter().map(String::from).collect(),
+            )
+        })
+        .collect();
+        assert_eq!(folders, expected);
+        assert_eq!(summary, ScanSummary::default());
+    }
+
+    #[test]
+    fn skips_dot_folders_and_dot_files() {
+        let root = tempfile::tempdir().unwrap();
+        touch(root.path().join("seen.jpg"));
+        touch(root.path().join("._seen.jpg"));
+        touch(root.path().join(".thumbnails/hidden.jpg"));
+        touch(root.path().join("album/.cache/deeper/hidden.jpg"));
+
+        let (folders, _) = scan_all(root.path());
+
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[""], vec!["seen.jpg"]);
+    }
+
+    #[test]
+    fn handles_a_folder_with_many_files_and_many_subfolders() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in 0..40 {
+            for file in 0..25 {
+                touch(root.path().join(format!("f{folder}/img{file}.jpg")));
+            }
+        }
+        for file in 0..3_000 {
+            touch(root.path().join(format!("big/img{file}.jpg")));
+        }
+
+        let (folders, _) = scan_all(root.path());
+
+        assert_eq!(folders.len(), 41);
+        assert_eq!(folders["big"].len(), 3_000);
+        assert_eq!(folders.values().map(Vec::len).sum::<usize>(), 4_000);
+    }
+
+    #[test]
+    fn fails_when_the_folder_itself_cannot_be_listed() {
+        let root = tempfile::tempdir().unwrap();
+        let outcome = scan(
+            &root.path().join("not there"),
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(outcome.is_err());
+    }
+
+    #[test]
+    fn stops_early_when_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in 0..500 {
+            touch(root.path().join(format!("f{folder}/img.jpg")));
+        }
+        let cancel = AtomicBool::new(false);
+        let mut seen = 0;
+
+        let summary = scan(root.path(), &cancel, |_| {
+            seen += 1;
+            cancel.store(true, Ordering::Relaxed);
+        })
+        .unwrap();
+
+        assert!(summary.cancelled);
+        assert!(seen < 500, "saw all {seen} folders despite cancelling");
+    }
+}
