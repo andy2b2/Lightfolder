@@ -159,7 +159,10 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
 
   Write-Host 'Opening Lightfolder on the prepared library ...'
   $started = Get-Date
-  $app = Start-Process -FilePath $program -PassThru
+  # What Lightfolder says when something goes wrong is kept, to be shown
+  # if a step below fails.
+  $said = Join-Path $env:RUNNER_TEMP 'lightfolder-said.txt'
+  $app = Start-Process -FilePath $program -PassThru -RedirectStandardError $said
   try {
     Wait-ForWindow $app
     Start-Sleep -Seconds 8
@@ -264,7 +267,9 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       }
       function Find-SaveDialog {
         foreach ($title in 'Save a copy of the photo', 'Save a copy of the video') {
-          $dialog = [Lightfolder.Desktop]::FindWindow($null, $title)
+          # A plain $null would be handed over as an empty class name, which
+          # no window has.
+          $dialog = [Lightfolder.Desktop]::FindWindow([NullString]::Value, $title)
           if ($dialog -ne [IntPtr]::Zero) { return $dialog }
         }
         return [IntPtr]::Zero
@@ -301,7 +306,11 @@ public struct RECT { public int Left, Top, Right, Bottom; }
           Start-Sleep -Milliseconds 500
         }
         Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '2-show-in-explorer.png')
-        if ($selected.Count -ne 1) { throw "Explorer opened $($explorer.Document.Folder.Self.Path) with $($selected.Count) files selected; expected the one that was right-clicked." }
+        if ($selected.Count -ne 1) {
+          $focused = try { $explorer.Document.FocusedItem.Path } catch { '(could not be asked)' }
+          $saidSoFar = if (Test-Path $said) { (Get-Content $said -Raw) } else { '' }
+          throw "Explorer opened $($explorer.Document.Folder.Self.Path) with $($selected.Count) files selected; expected the one that was right-clicked. The file with the focus there is $focused. Lightfolder said: [$saidSoFar]"
+        }
         $original = Get-Item -LiteralPath $selected[0].Path
         $explorer.Quit()
         Start-Sleep -Seconds 1
@@ -320,6 +329,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         if ($dialog -eq [IntPtr]::Zero) {
           # An online-only photo: the window says so and no dialog opens.
           Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS "save-not-offered-at-point-$step.png")
+          Press '{ESC}'
           $original = $null
           continue
         }

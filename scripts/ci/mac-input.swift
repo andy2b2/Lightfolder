@@ -75,7 +75,7 @@ func press(_ button: CGMouseButton, at point: CGPoint) {
 // The numbers the Mac's keyboard gives its keys.
 let keyCodes: [String: CGKeyCode] = [
     "down": 125, "up": 126, "return": 36, "escape": 53, "f5": 96,
-    "a": 0, "c": 8, "f": 3, "g": 5, "p": 35, "r": 15, "u": 32, "y": 16,
+    "a": 0, "c": 8, "f": 3, "g": 5, "p": 35, "r": 15, "u": 32, "v": 9, "y": 16,
     "=": 24, "-": 27, "0": 29, "[": 33, "]": 30,
 ]
 
