@@ -2,10 +2,15 @@
 //! the app uses: listing the folder tree and saving it to a fresh index.
 //!
 //!     scan-benchmark <folder> [--expect 50000] [--runs 3] [--target-seconds 10]
+//!                    [--keep-index <new file>]
 //!
 //! Fails if any run is slower than the target (v1 plan, section 17: under 10
 //! seconds for 50,000 files) or finds a different number of files than
 //! expected.
+//!
+//! Each run uses a fresh throwaway index. `--keep-index` saves the last
+//! run's index to a file instead of throwing it away, so the app can be
+//! opened on a ready-made library; the automatic build uses this.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,6 +30,7 @@ fn main() -> ExitCode {
     let mut expect: Option<u64> = None;
     let mut runs: u64 = 3;
     let mut target_seconds: f64 = 10.0;
+    let mut keep_index: Option<PathBuf> = None;
     let mut arguments = std::env::args().skip(1);
     while let Some(argument) = arguments.next() {
         let mut value = |name: &str| {
@@ -44,6 +50,10 @@ fn main() -> ExitCode {
             "--target-seconds" => value("--target-seconds")
                 .and_then(|value| value.parse().map_err(|_| bad("--target-seconds")))
                 .map(|value| target_seconds = value),
+            "--keep-index" => arguments
+                .next()
+                .map(|path| keep_index = Some(PathBuf::from(path)))
+                .ok_or_else(|| "--keep-index needs a file name after it".to_owned()),
             _ if folder.is_none() && !argument.starts_with("--") => {
                 folder = Some(PathBuf::from(argument));
                 Ok(())
@@ -57,11 +67,21 @@ fn main() -> ExitCode {
     let Some(folder) = folder else {
         return usage("say which folder to scan");
     };
+    if let Some(path) = &keep_index
+        && path.exists()
+    {
+        return usage(&format!(
+            "{} already exists; --keep-index will not replace a file",
+            path.display()
+        ));
+    }
 
     println!("Scanning {}", folder.display());
     let mut results = Vec::new();
-    for number in 1..=runs.max(1) {
-        match run(&folder) {
+    let runs = runs.max(1);
+    for number in 1..=runs {
+        let keep = keep_index.as_deref().filter(|_| number == runs);
+        match run(&folder, keep) {
             Ok(result) => {
                 println!(
                     "  Run {number}: {} files in {} folders in {:.2} s ({:.0} files per second)",
@@ -77,6 +97,10 @@ fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+    }
+
+    if let Some(path) = &keep_index {
+        println!("Saved the index to {}", path.display());
     }
 
     let slowest = results.iter().map(|run| run.seconds).fold(0.0, f64::max);
@@ -108,12 +132,15 @@ fn main() -> ExitCode {
 
 fn usage(problem: &str) -> ExitCode {
     eprintln!("error: {problem}");
-    eprintln!("usage: scan-benchmark <folder> [--expect 50000] [--runs 3] [--target-seconds 10]");
+    eprintln!(
+        "usage: scan-benchmark <folder> [--expect 50000] [--runs 3] [--target-seconds 10] [--keep-index <new file>]"
+    );
     ExitCode::FAILURE
 }
 
 /// Adds the folder to a brand-new index and times it until the scan is done.
-fn run(folder: &Path) -> Result<Run, String> {
+/// The index is then copied to `keep_index`, if given.
+fn run(folder: &Path, keep_index: Option<&Path>) -> Result<Run, String> {
     let scratch =
         std::env::temp_dir().join(format!("lightfolder-scan-benchmark-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -160,6 +187,30 @@ fn run(folder: &Path) -> Result<Run, String> {
         }
         Ok(run)
     })();
+
+    // The library is closed by now, so the index is complete in one file.
+    let outcome = outcome.and_then(|run| {
+        if let Some(keep_index) = keep_index {
+            if let Some(parent) = keep_index.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::copy(scratch.join("index.db"), keep_index)
+                .map_err(|error| format!("could not save the index: {error}"))?;
+            let saved: u64 = rusqlite::Connection::open(keep_index)
+                .and_then(|index| {
+                    index.query_row("SELECT count(*) FROM items", [], |row| row.get(0))
+                })
+                .map(|count: i64| count as u64)
+                .map_err(|error| error.to_string())?;
+            if saved != run.files {
+                return Err(format!(
+                    "the saved index holds {saved} files, not the {} that were scanned",
+                    run.files
+                ));
+            }
+        }
+        Ok(run)
+    });
 
     let _ = std::fs::remove_dir_all(&scratch);
     outcome

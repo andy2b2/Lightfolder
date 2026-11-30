@@ -1,0 +1,280 @@
+import {
+  memo,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
+import { flushSync } from "react-dom";
+import {
+  cellPosition,
+  contentTop,
+  itemsOnScreen,
+  layoutGrid,
+  moveFrom,
+  scrollTopFor,
+  TILE_GAP,
+  topToReveal,
+  type Move,
+} from "./gridLayout";
+import {
+  NO_SELECTION,
+  selectAll,
+  selectOnly,
+  selectTo,
+  toggle,
+  type Selection,
+} from "./selection";
+import { useElementSize } from "./useElementSize";
+import { useItemDetails } from "./useItemDetails";
+
+/** Rows built above and below the window, ready before they scroll in. */
+const EXTRA_ROWS = 3;
+
+/**
+ * Tiles are placed relative to a row that only changes every this many
+ * rows, so that scrolling moves no tile that is already built.
+ */
+const ROWS_PER_BLOCK = 500;
+
+const MOVES: Record<string, Move> = {
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  ArrowUp: "up",
+  ArrowDown: "down",
+  PageUp: "pageUp",
+  PageDown: "pageDown",
+  Home: "first",
+  End: "last",
+};
+
+interface GridProps {
+  /** Different for every view and sort order; see `viewKey`. */
+  viewKey: string;
+  /** The item numbers to show, in order. */
+  ids: Uint32Array;
+  /** The width and height of a tile's picture, in pixels. */
+  tileSize: number;
+  selection: Selection;
+  onSelectionChange: (selection: Selection) => void;
+}
+
+/**
+ * The thumbnail grid. Only the tiles in and near the window are ever built,
+ * a couple of hundred at most, so a view of 50,000 items costs the same as
+ * a view of 200.
+ */
+export default function Grid({
+  viewKey,
+  ids,
+  tileSize,
+  selection,
+  onSelectionChange,
+}: GridProps) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const size = useElementSize(scroller);
+  const [scrollTop, setScrollTop] = useState(0);
+
+  const layout = useMemo(
+    () => layoutGrid(size.width, ids.length, tileSize),
+    [size.width, ids.length, tileSize],
+  );
+  const top = contentTop(layout, scrollTop, size.height);
+  const range = itemsOnScreen(layout, top, size.height, EXTRA_ROWS);
+  const detailsOf = useItemDetails(ids, range);
+
+  function scrollTo(newTop: number) {
+    const target = scrollTopFor(layout, newTop, size.height);
+    if (scroller.current) scroller.current.scrollTop = target;
+    setScrollTop(target);
+  }
+
+  // The item at the top left of the window, so it can be kept there when
+  // the tile size or the window width changes.
+  const topItem = useRef(0);
+  const laidOut = useRef({ viewKey, layout });
+  useLayoutEffect(() => {
+    const previous = laidOut.current;
+    laidOut.current = { viewKey, layout };
+    if (previous.viewKey !== viewKey) {
+      // A different view or sort: go to the keyboard's item, or the top.
+      const cursor = selection.cursor === null ? -1 : ids.indexOf(selection.cursor);
+      scrollTo(cursor < 0 ? 0 : topToReveal(layout, cursor, 0, size.height));
+    } else if (
+      previous.layout.columns !== layout.columns ||
+      previous.layout.cellHeight !== layout.cellHeight
+    ) {
+      scrollTo(cellPosition(layout, topItem.current).y - TILE_GAP);
+    }
+    // Runs when the view or the layout changes, not on every selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewKey, layout]);
+  useLayoutEffect(() => {
+    const firstRow = Math.max(0, Math.floor((top - TILE_GAP) / layout.cellHeight));
+    topItem.current = Math.min(firstRow * layout.columns, Math.max(0, ids.length - 1));
+  });
+
+  function onMouseDown(event: MouseEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    const element = event.currentTarget;
+    // A press on the scroll bar is not a click on the grid.
+    if (event.clientX >= element.getBoundingClientRect().left + element.clientWidth) {
+      return;
+    }
+    const tile = (event.target as Element).closest<HTMLElement>("[data-index]");
+    const adding = event.ctrlKey || event.metaKey;
+    if (!tile) {
+      if (!adding && !event.shiftKey) onSelectionChange(NO_SELECTION);
+      return;
+    }
+    const index = Number(tile.dataset.index);
+    if (event.shiftKey) {
+      onSelectionChange(selectTo(selection, ids, index, adding));
+    } else if (adding) {
+      onSelectionChange(toggle(selection, ids, index));
+    } else {
+      onSelectionChange(selectOnly(ids, index));
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      event.preventDefault();
+      onSelectionChange(selectAll(selection, ids));
+      return;
+    }
+    if (event.key === "Escape") {
+      onSelectionChange(NO_SELECTION);
+      return;
+    }
+    const move = MOVES[event.key];
+    if (!move || event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    const from = selection.cursor === null ? -1 : ids.indexOf(selection.cursor);
+    const to = moveFrom(layout, from, move, size.height);
+    if (to < 0) return;
+    onSelectionChange(
+      event.shiftKey ? selectTo(selection, ids, to) : selectOnly(ids, to),
+    );
+    const newTop = topToReveal(layout, to, top, size.height);
+    if (newTop !== top) scrollTo(newTop);
+  }
+
+  // See ROWS_PER_BLOCK. In a grid too tall for the browser, `top` runs ahead
+  // of `scrollTop`, and the difference is taken off here.
+  const firstRow = Math.floor(range.first / layout.columns);
+  const blockRow = firstRow - (firstRow % ROWS_PER_BLOCK);
+  const blockY = blockRow * layout.cellHeight - (top - scrollTop);
+
+  const tiles = [];
+  for (let index = range.first; index < range.end; index++) {
+    const id = ids[index];
+    const details = detailsOf(id);
+    const { x, y } = cellPosition(layout, index);
+    tiles.push(
+      <Tile
+        key={index}
+        index={index}
+        id={id}
+        x={x}
+        y={y - blockRow * layout.cellHeight}
+        count={ids.length}
+        name={details?.name}
+        video={details?.kind === "video"}
+        selected={selection.ids.has(id)}
+        cursor={selection.cursor === id}
+      />,
+    );
+  }
+
+  const cursorOnScreen =
+    selection.cursor !== null &&
+    tiles.some((tile) => tile.props.id === selection.cursor);
+
+  return (
+    <div
+      ref={scroller}
+      className="grid"
+      role="listbox"
+      aria-label="Photos and videos"
+      aria-multiselectable="true"
+      aria-activedescendant={
+        cursorOnScreen ? `tile-${selection.cursor}` : undefined
+      }
+      tabIndex={0}
+      onScroll={(event) => {
+        // Straight away, not when React next gets round to it: the new
+        // tiles must be in place before this frame is drawn.
+        const { scrollTop } = event.currentTarget;
+        flushSync(() => setScrollTop(scrollTop));
+      }}
+      onMouseDown={onMouseDown}
+      onKeyDown={onKeyDown}
+      style={
+        {
+          "--tile-size": `${tileSize}px`,
+          "--cell-width": `${layout.cellWidth}px`,
+          "--cell-height": `${layout.cellHeight}px`,
+        } as CSSProperties
+      }
+    >
+      <div className="grid-space" style={{ height: layout.scrollHeight }}>
+        <div
+          className="grid-window"
+          style={{ transform: `translateY(${blockY}px)` }}
+        >
+          {tiles}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface TileProps {
+  index: number;
+  id: number;
+  x: number;
+  y: number;
+  count: number;
+  /** Missing while the details are on their way. */
+  name: string | undefined;
+  video: boolean;
+  selected: boolean;
+  cursor: boolean;
+}
+
+/** One placeholder tile: a neutral square with the file's name under it. */
+const Tile = memo(function Tile({
+  index,
+  id,
+  x,
+  y,
+  count,
+  name,
+  video,
+  selected,
+  cursor,
+}: TileProps) {
+  let className = "tile";
+  if (selected) className += " selected";
+  if (cursor) className += " cursor";
+  return (
+    <div
+      id={`tile-${id}`}
+      className={className}
+      role="option"
+      aria-selected={selected}
+      aria-label={name ?? "Loading"}
+      aria-posinset={index + 1}
+      aria-setsize={count}
+      data-index={index}
+      style={{ transform: `translate(${x}px, ${y}px)` }}
+    >
+      <div className={video ? "tile-picture video" : "tile-picture"} />
+      <div className="tile-name">{name ?? "\u00a0"}</div>
+    </div>
+  );
+});

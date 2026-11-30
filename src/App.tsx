@@ -5,11 +5,27 @@ import {
   removeLibraryFolder,
   type AppInfo,
   type LibraryFolder,
+  type Sort,
+  type View,
 } from "./core";
 import FolderList from "./FolderList";
 import { countOf } from "./format";
+import Grid from "./Grid";
 import RemoveFolderDialog from "./RemoveFolderDialog";
+import { keepOnlyInView, NO_SELECTION, type Selection } from "./selection";
 import { useLibrary } from "./useLibrary";
+import { useView } from "./useView";
+
+const ALL_PHOTOS: View = { kind: "all" };
+
+/** The choices in the Sort box, in the order shown. */
+const SORTS: { label: string; sort: Sort }[] = [
+  { label: "Name, A to Z", sort: { by: "name", descending: false } },
+  { label: "Name, Z to A", sort: { by: "name", descending: true } },
+];
+
+/** Thumbnail sizes the slider offers, in pixels. */
+const TILE_SIZE = { smallest: 96, largest: 320, step: 8, initial: 160 };
 
 export default function App() {
   const appInfo = useAppInfo();
@@ -17,6 +33,39 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
+  const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
+  const [sortChoice, setSortChoice] = useState(0);
+  const [tileSize, setTileSize] = useState(TILE_SIZE.initial);
+  const [selection, setSelection] = useState<Selection>(NO_SELECTION);
+
+  const libraryFolders = library?.libraryFolders ?? [];
+  // A folder that has just been removed from the library cannot stay open.
+  const view =
+    openedView.kind === "folder" &&
+    !libraryFolders.some(({ folders }) =>
+      folders.some((folder) => folder.id === openedView.folderId),
+    )
+      ? ALL_PHOTOS
+      : openedView;
+  const { loaded, error: viewError } = useView(
+    view,
+    SORTS[sortChoice].sort,
+    library,
+  );
+  const ids = loaded?.ids;
+
+  // Items that have left the view, because their folder was removed, cannot
+  // stay selected. Checked once each time the list of items changes.
+  const [checkedIds, setCheckedIds] = useState(ids);
+  if (ids !== checkedIds) {
+    setCheckedIds(ids);
+    if (ids) setSelection(keepOnlyInView(selection, ids));
+  }
+
+  const onOpenView = useCallback((view: View) => {
+    setOpenedView(view);
+    setSelection(NO_SELECTION);
+  }, []);
 
   async function onAddFolder() {
     setNotice(null);
@@ -47,11 +96,6 @@ export default function App() {
 
   const onCancelRemove = useCallback(() => setRemoving(null), []);
 
-  const libraryFolders = library?.libraryFolders ?? [];
-  const folderCount = libraryFolders.reduce(
-    (count, libraryFolder) => count + libraryFolder.folders.length,
-    0,
-  );
   const filesFoundSoFar = libraryFolders.reduce(
     (count, { scan }) =>
       scan.state === "scanning" ? count + scan.filesFound : count,
@@ -70,11 +114,42 @@ export default function App() {
         >
           Add folder
         </button>
+        <label className="toolbar-control">
+          Sort
+          <select
+            value={sortChoice}
+            onChange={(event) => setSortChoice(Number(event.target.value))}
+          >
+            {SORTS.map(({ label }, choice) => (
+              <option key={label} value={choice}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="toolbar-control toolbar-end">
+          Size
+          <input
+            type="range"
+            aria-label="Thumbnail size"
+            min={TILE_SIZE.smallest}
+            max={TILE_SIZE.largest}
+            step={TILE_SIZE.step}
+            value={tileSize}
+            onChange={(event) => setTileSize(Number(event.target.value))}
+          />
+        </label>
       </header>
 
       <div className="workspace">
         <aside className="sidebar">
-          <FolderList libraryFolders={libraryFolders} onRemove={setRemoving} />
+          <FolderList
+            libraryFolders={libraryFolders}
+            totalItems={library?.totalItems ?? 0}
+            view={view}
+            onOpen={onOpenView}
+            onRemove={setRemoving}
+          />
         </aside>
 
         <main className="content">
@@ -96,22 +171,38 @@ export default function App() {
                 subfolders are included.
               </p>
             </div>
-          ) : (
-            <div className="empty-state">
-              <h1>
-                {countOf(library.totalItems, "photo or video", "photos and videos")}
-              </h1>
-              <p>
-                In {countOf(folderCount, "folder", "folders")}. Thumbnails come
-                in a later version.
-              </p>
+          ) : viewError !== null ? (
+            <div className="empty-state" role="alert">
+              <h1>This view could not be shown</h1>
+              <p>{viewError}</p>
             </div>
+          ) : !loaded ? null : loaded.ids.length === 0 ? (
+            <div className="empty-state">
+              <h1>{scanning ? "Scanning…" : "No photos or videos here"}</h1>
+            </div>
+          ) : (
+            <Grid
+              viewKey={loaded.key}
+              ids={loaded.ids}
+              tileSize={tileSize}
+              selection={selection}
+              onSelectionChange={setSelection}
+            />
           )}
         </main>
       </div>
 
       <footer className="status-bar">
-        <span>{library ? countOf(library.totalItems, "item", "items") : ""}</span>
+        <span>
+          {ids
+            ? countOf(ids.length, "item", "items")
+            : library
+              ? countOf(library.totalItems, "item", "items")
+              : ""}
+        </span>
+        {selection.ids.size > 0 && (
+          <span>{countOf(selection.ids.size, "selected", "selected")}</span>
+        )}
         <span role="status">
           {scanning
             ? `Scanning… ${countOf(filesFoundSoFar, "file", "files")} found`

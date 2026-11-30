@@ -1,0 +1,69 @@
+import { useEffect, useState } from "react";
+import { getViewItems, type Library, type Sort, type View } from "./core";
+
+/** The ordered item numbers of one view, and which view and sort they are for. */
+export interface LoadedView {
+  key: string;
+  ids: Uint32Array;
+}
+
+export interface ViewState {
+  /** Null until the first answer arrives. */
+  loaded: LoadedView | null;
+  error: string | null;
+}
+
+/** Text that is different for every combination of view and sort order. */
+export function viewKey(view: View, sort: Sort): string {
+  const where = view.kind === "all" ? "all" : `folder ${view.folderId}`;
+  return `${where}, by ${sort.by}${sort.descending ? ", reversed" : ""}`;
+}
+
+function sameItems(a: Uint32Array, b: Uint32Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++) {
+    if (a[index] !== b[index]) return false;
+  }
+  return true;
+}
+
+/**
+ * Keeps the list of items for a view up to date: asks the core when the
+ * view or sort changes, and again whenever the library changes.
+ *
+ * The previous list stays in place until the new one arrives, and is kept
+ * as the very same object when nothing in it changed, so the grid does not
+ * redo work during a scan of some other folder.
+ */
+export function useView(
+  view: View,
+  sort: Sort,
+  library: Library | null,
+): ViewState {
+  const [state, setState] = useState<ViewState>({ loaded: null, error: null });
+  const key = viewKey(view, sort);
+
+  useEffect(() => {
+    if (library === null) return;
+    let stale = false;
+    getViewItems(view, sort)
+      .then((ids) => {
+        if (stale) return;
+        setState((previous) =>
+          previous.loaded?.key === key && sameItems(previous.loaded.ids, ids)
+            ? previous
+            : { loaded: { key, ids }, error: null },
+        );
+      })
+      .catch((error: unknown) => {
+        if (!stale) setState({ loaded: null, error: String(error) });
+      });
+    return () => {
+      stale = true;
+    };
+    // `key` stands in for `view` and `sort`, which are new objects each time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, library]);
+
+  return state;
+}

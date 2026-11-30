@@ -1,7 +1,10 @@
 //! Which files count as photos and videos. Files are recognised by extension
 //! only, so nothing has to be opened to decide (v1 plan, sections 6 and 8).
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum MediaKind {
     Photo,
     Video,
@@ -13,6 +16,13 @@ impl MediaKind {
         match self {
             MediaKind::Photo => 0,
             MediaKind::Video => 1,
+        }
+    }
+
+    pub fn from_index_value(value: i64) -> MediaKind {
+        match value {
+            1 => MediaKind::Video,
+            _ => MediaKind::Photo,
         }
     }
 }

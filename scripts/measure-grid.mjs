@@ -1,0 +1,386 @@
+#!/usr/bin/env node
+// Opens the real, built app and measures the grid from inside its window:
+// how smoothly it scrolls, and how long opening a folder, changing the sort,
+// and selecting everything take. Also checks the grid works at all: that
+// the tiles on screen always cover the window and get their names.
+//
+//   node scripts/measure-grid.mjs <the lightfolder program> [--expect 50000]
+//        [--screenshot grid.png] [--native-driver <path>] [--summary <file>]
+//
+// The app is driven through WebDriver, the standard remote control for web
+// pages, using Tauri's `tauri-driver`. That exists for Windows and Linux
+// only; there is no such driver for the Mac's web engine.
+//
+// Before running: build the app, install tauri-driver
+// (`cargo install tauri-driver --locked`), and open the app once to add a
+// folder. Close the app first; only one copy can run.
+
+import { spawn } from "node:child_process";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const DRIVER = "http://127.0.0.1:4444";
+
+function parseArguments(argv) {
+  const options = { program: null, expect: null, screenshot: null, nativeDriver: null, summary: null };
+  const names = {
+    "--expect": "expect",
+    "--screenshot": "screenshot",
+    "--native-driver": "nativeDriver",
+    "--summary": "summary",
+  };
+  for (let index = 0; index < argv.length; index++) {
+    const name = names[argv[index]];
+    if (name) options[name] = argv[++index];
+    else if (!options.program) options.program = argv[index];
+    else throw new Error(`unexpected argument: ${argv[index]}`);
+  }
+  if (!options.program) throw new Error("say where the built lightfolder program is");
+  if (options.expect !== null) options.expect = Number(options.expect);
+  return options;
+}
+
+async function webdriver(method, path, body) {
+  const response = await fetch(`${DRIVER}${path}`, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const answer = await response.json();
+  if (!response.ok) {
+    throw new Error(`${method} ${path} failed: ${JSON.stringify(answer.value)}`);
+  }
+  return answer.value;
+}
+
+// Everything below this line that is passed to `inWindow` runs inside the
+// app's window, not in Node. Each function gets its arguments, then a
+// `done` function to call with the result.
+
+function describeWindow(done) {
+  const grid = document.querySelector(".grid");
+  done({
+    engine: navigator.userAgent,
+    // Empty while the window is still loading.
+    status: document.querySelector(".status-bar")?.textContent ?? "",
+    tiles: document.querySelectorAll(".tile").length,
+    gridWidth: grid ? grid.clientWidth : 0,
+    gridHeight: grid ? grid.clientHeight : 0,
+    scrollHeight: grid ? grid.scrollHeight : 0,
+    pixelRatio: window.devicePixelRatio,
+  });
+}
+
+/** Scrolls at a steady speed and records how long each frame took. */
+function scrollAndTime(pixelsPerSecond, milliseconds, done) {
+  const grid = document.querySelector(".grid");
+  const furthest = grid.scrollHeight - grid.clientHeight;
+  const frames = [];
+  let started;
+  let last;
+  function frame(now) {
+    frames.push(now - last);
+    last = now;
+    const elapsed = now - started;
+    if (elapsed >= milliseconds) {
+      grid.scrollTop = 0;
+      frames.sort((a, b) => a - b);
+      done({
+        frames: frames.length,
+        perSecond: (frames.length * 1000) / elapsed,
+        median: frames[frames.length >> 1],
+        p95: frames[Math.floor(frames.length * 0.95)],
+        longest: frames[frames.length - 1],
+        slow: frames.filter((time) => time > 34).length,
+        scrolled: Math.min(furthest, (elapsed / 1000) * pixelsPerSecond),
+      });
+      return;
+    }
+    grid.scrollTop = Math.min(furthest, (elapsed / 1000) * pixelsPerSecond);
+    requestAnimationFrame(frame);
+  }
+  grid.scrollTop = 0;
+  requestAnimationFrame((now) => {
+    started = last = now;
+    requestAnimationFrame(frame);
+  });
+}
+
+/**
+ * Scrolls the same way, and on every frame checks that tiles cover the
+ * whole window: no blank band at the top or bottom.
+ */
+function scrollAndCheck(pixelsPerSecond, milliseconds, done) {
+  const grid = document.querySelector(".grid");
+  const furthest = grid.scrollHeight - grid.clientHeight;
+  let started;
+  let frames = 0;
+  let uncovered = 0;
+  function frame(now) {
+    const area = grid.getBoundingClientRect();
+    const tiles = grid.querySelectorAll(".tile");
+    if (tiles.length === 0) {
+      uncovered++;
+    } else {
+      const first = tiles[0].getBoundingClientRect();
+      const last = tiles[tiles.length - 1].getBoundingClientRect();
+      const atEnd = grid.scrollTop >= furthest - 1;
+      // Up to 8 pixels of margin sit above the first row.
+      if (first.top > area.top + 9 || (!atEnd && last.bottom < area.bottom)) uncovered++;
+    }
+    frames++;
+    const elapsed = now - started;
+    if (elapsed >= milliseconds) {
+      grid.scrollTop = 0;
+      done({ frames, uncovered });
+      return;
+    }
+    grid.scrollTop = Math.min(furthest, (elapsed / 1000) * pixelsPerSecond);
+    requestAnimationFrame(frame);
+  }
+  grid.scrollTop = 0;
+  requestAnimationFrame((now) => {
+    started = now;
+    requestAnimationFrame(frame);
+  });
+}
+
+/** Jumps to places all over the view and times how long the names take. */
+function jumpAndTime(jumps, done) {
+  const grid = document.querySelector(".grid");
+  const furthest = grid.scrollHeight - grid.clientHeight;
+  const times = [];
+  let jump = 0;
+  function next() {
+    if (jump === jumps) {
+      grid.scrollTop = 0;
+      times.sort((a, b) => a - b);
+      done({ jumps, median: times[times.length >> 1], longest: times[times.length - 1] });
+      return;
+    }
+    jump++;
+    // The same scattered places every run.
+    grid.scrollTop = Math.floor((((jump * 7919) % 1000) / 1000) * furthest);
+    const started = performance.now();
+    function check() {
+      const tiles = [...grid.querySelectorAll(".tile")];
+      const area = grid.getBoundingClientRect();
+      const onScreen = tiles.filter((tile) => {
+        const box = tile.getBoundingClientRect();
+        return box.bottom > area.top && box.top < area.bottom;
+      });
+      const named = onScreen.every((tile) => tile.getAttribute("aria-label") !== "Loading");
+      if (onScreen.length > 0 && named) {
+        times.push(performance.now() - started);
+        requestAnimationFrame(next);
+      } else if (performance.now() - started > 5000) {
+        done({ error: `tiles had no names 5 seconds after jump ${jump}` });
+      } else {
+        requestAnimationFrame(check);
+      }
+    }
+    requestAnimationFrame(check);
+  }
+  next();
+}
+
+/**
+ * Does one of the named things, then times how long until the window shows
+ * the result: the status line or the first tile has changed, and the tiles
+ * on screen have their names.
+ */
+function timeUntilShown(action, done) {
+  const grid = () => document.querySelector(".grid");
+  const status = () => document.querySelector(".status-bar").textContent;
+  const firstTile = () => grid()?.querySelector(".tile")?.id ?? null;
+  const press = (key, ctrlKey) =>
+    grid().dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true }));
+  const chooseSort = (choice) => {
+    const box = document.querySelector(".toolbar select");
+    // React only notices a change made through the element's own setter.
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(box, choice);
+    box.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const actions = {
+    sortZtoA: { run: () => chooseSort("1"), changes: firstTile },
+    sortAtoZ: { run: () => chooseSort("0"), changes: firstTile },
+    openBiggestFolder: {
+      run: () => {
+        const rows = [...document.querySelectorAll(".folder-list li button")];
+        const count = (row) =>
+          Number(row.querySelector(".folder-count").textContent.replaceAll(",", ""));
+        rows.sort((a, b) => count(b) - count(a))[0].click();
+      },
+      changes: status,
+    },
+    openAllPhotos: {
+      run: () => document.querySelector(".folder.all-photos").click(),
+      changes: status,
+    },
+    selectAll: {
+      run: () => {
+        grid().focus();
+        press("a", true);
+      },
+      changes: status,
+    },
+    selectNothing: { run: () => press("Escape", false), changes: status },
+  };
+
+  const { run, changes } = actions[action];
+  const before = changes();
+  const started = performance.now();
+  run();
+  function check() {
+    const tiles = grid() ? [...grid().querySelectorAll(".tile")] : [];
+    const named =
+      tiles.length > 0 && tiles.every((tile) => tile.getAttribute("aria-label") !== "Loading");
+    if (named && changes() !== before) {
+      done({
+        milliseconds: performance.now() - started,
+        status: status(),
+        firstTile: grid().querySelector(".tile").getAttribute("aria-label"),
+      });
+    } else if (performance.now() - started > 10000) {
+      done({ error: `the window did not show the result of ${action} within 10 seconds` });
+    } else {
+      requestAnimationFrame(check);
+    }
+  }
+  requestAnimationFrame(check);
+}
+
+async function main() {
+  const options = parseArguments(process.argv.slice(2));
+  const lines = [];
+  const say = (line) => {
+    console.log(line);
+    lines.push(line);
+  };
+  let failed = false;
+  const fail = (line) => {
+    say(`FAIL: ${line}`);
+    failed = true;
+  };
+
+  const driverArguments = options.nativeDriver ? ["--native-driver", options.nativeDriver] : [];
+  const driver = spawn("tauri-driver", driverArguments, { stdio: "ignore" });
+  let driverProblem = null;
+  driver.on("error", (error) => {
+    driverProblem = error;
+  });
+  let session = null;
+
+  try {
+    for (let attempt = 0; ; attempt++) {
+      if (driverProblem) throw new Error(`tauri-driver could not start: ${driverProblem.message}`);
+      try {
+        await webdriver("GET", "/status");
+        break;
+      } catch (error) {
+        if (attempt === 50) throw new Error(`tauri-driver did not answer: ${error.message}`);
+        await sleep(200);
+      }
+    }
+
+    const created = await webdriver("POST", "/session", {
+      capabilities: {
+        alwaysMatch: { browserName: "wry", "tauri:options": { application: options.program } },
+      },
+    });
+    session = created.sessionId;
+    await webdriver("POST", `/session/${session}/timeouts`, { script: 120_000 });
+
+    const inWindow = (run, ...args) =>
+      webdriver("POST", `/session/${session}/execute/async`, {
+        script: `(${run}).apply(null, arguments)`,
+        args,
+      });
+    const must = (result) => {
+      if (result.error) throw new Error(result.error);
+      return result;
+    };
+
+    // Wait for the library to load and the first tiles to appear.
+    let seen;
+    for (let attempt = 0; ; attempt++) {
+      seen = await inWindow(describeWindow);
+      if (seen.tiles > 0) break;
+      if (attempt === 100) {
+        throw new Error(`no tiles appeared; the window says: ${seen.status || "nothing yet"}`);
+      }
+      await sleep(200);
+    }
+    const items = Number(seen.status.match(/([\d,]+) items/)?.[1].replaceAll(",", ""));
+    say(`Web engine: ${seen.engine}`);
+    say(
+      `Grid: ${items.toLocaleString("en")} items in a ${seen.gridWidth} by ${seen.gridHeight} pixel area, ` +
+        `${seen.tiles} tiles built, ${seen.scrollHeight.toLocaleString("en")} pixels to scroll`,
+    );
+    if (options.expect !== null && items !== options.expect) {
+      fail(`the grid shows ${items} items, expected ${options.expect}.`);
+    }
+    if (seen.tiles > 400) fail(`${seen.tiles} tiles were built; only the ones on screen should be.`);
+
+    say("Scrolling (a frame at 60 per second lasts 16.7 ms):");
+    const wholeViewIn10Seconds = Math.round((seen.scrollHeight - seen.gridHeight) / 10);
+    const speeds = [
+      ["Steady, 1,500 pixels per second", 1_500, 5_000],
+      ["Fast, 10,000 pixels per second", 10_000, 5_000],
+      ["Whole view, top to bottom in 10 seconds", wholeViewIn10Seconds, 10_000],
+    ];
+    for (const [name, speed, time] of speeds) {
+      const timed = await inWindow(scrollAndTime, speed, time);
+      say(
+        `  ${name}: ${timed.perSecond.toFixed(1)} frames per second; ` +
+          `typical frame ${timed.median.toFixed(1)} ms, 95% within ${timed.p95.toFixed(1)} ms, ` +
+          `longest ${timed.longest.toFixed(1)} ms; ${timed.slow} of ${timed.frames} frames took over two frame times`,
+      );
+      const checked = await inWindow(scrollAndCheck, speed, Math.min(time, 5_000));
+      if (checked.uncovered > 0) {
+        fail(`${name}: ${checked.uncovered} of ${checked.frames} frames had a blank band with no tiles.`);
+      }
+    }
+
+    const jumped = must(await inWindow(jumpAndTime, 20));
+    say(
+      `Jumping to 20 places: names shown in ${jumped.median.toFixed(0)} ms typically, ` +
+        `${jumped.longest.toFixed(0)} ms at worst`,
+    );
+
+    say("Time until the window shows the result (target: under 200 ms):");
+    const timings = [
+      ["Sort, Z to A", "sortZtoA"],
+      ["Sort, A to Z", "sortAtoZ"],
+      ["Open the biggest folder", "openBiggestFolder"],
+      ["Open All photos", "openAllPhotos"],
+      ["Select all", "selectAll"],
+    ];
+    for (const [name, action] of timings) {
+      const shown = must(await inWindow(timeUntilShown, action));
+      const status = shown.status.replace(/Version.*/, "").trim();
+      say(`  ${name}: ${shown.milliseconds.toFixed(0)} ms (${status}; first tile ${shown.firstTile})`);
+      if (action === "selectAll" && !shown.status.includes(`${items.toLocaleString("en")} selected`)) {
+        fail(`Select all did not select all ${items} items: ${shown.status}`);
+      }
+    }
+    must(await inWindow(timeUntilShown, "selectNothing"));
+
+    if (options.screenshot) {
+      const picture = await webdriver("GET", `/session/${session}/screenshot`);
+      writeFileSync(options.screenshot, Buffer.from(picture, "base64"));
+      say(`Saved a picture of the window to ${options.screenshot}`);
+    }
+    if (!failed) say("PASS: the grid works; the timings above are measurements, not pass marks.");
+  } finally {
+    if (session) await webdriver("DELETE", `/session/${session}`).catch(() => {});
+    driver.kill();
+    if (options.summary) appendFileSync(options.summary, `${lines.join("\n")}\n`);
+  }
+  process.exitCode = failed ? 1 : 0;
+}
+
+main().catch((error) => {
+  console.error(`error: ${error.message}`);
+  process.exitCode = 1;
+});

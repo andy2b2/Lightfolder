@@ -74,6 +74,7 @@ jobs:
             installer: src-tauri/target/release/bundle/nsis/Lightfolder_*_x64-setup.exe
             smoke-test: pwsh scripts/ci/smoke-test-windows.ps1
             screenshot: Lightfolder-on-Windows.png
+            grid-screenshot: Lightfolder-grid-on-Windows.png
           - name: Mac installer
             os: macos-latest
             # One download for both kinds of Mac: Apple Silicon and Intel.
@@ -82,6 +83,7 @@ jobs:
             installer: src-tauri/target/universal-apple-darwin/release/bundle/dmg/Lightfolder_*_universal.dmg
             smoke-test: bash scripts/ci/smoke-test-mac.sh
             screenshot: Lightfolder-on-Mac.png
+            grid-screenshot: Lightfolder-grid-on-Mac.png
     steps:
       - uses: actions/checkout@v7
 
@@ -107,29 +109,60 @@ jobs:
       - name: Test the core on this system
         run: npm run core:test
 
-      # The plan's target: the first scan of 50,000 files takes under 10
-      # seconds. 200,000 files is the headroom check. The results appear on
+      # The plan's targets: the first scan of 50,000 files takes under 10
+      # seconds, and opening a folder or changing the sort takes under 0.2
+      # second. 200,000 files is the headroom check. The results appear on
       # the run's Summary page.
-      - name: Measure how fast a first scan is
+      - name: Measure the core's speed
         shell: bash
         run: |
           {
-            echo "### First-scan speed: ${{ matrix.name }}"
+            echo "### Core speed: ${{ matrix.name }}"
             echo '```'
             npm run --silent generate-library -- "$RUNNER_TEMP/library-50k" --files 50000
-            npm run --silent scan-benchmark -- "$RUNNER_TEMP/library-50k" --expect 50000 --target-seconds 10
+            npm run --silent scan-benchmark -- "$RUNNER_TEMP/library-50k" --expect 50000 --target-seconds 10 --keep-index "$RUNNER_TEMP/index-50k.db"
+            npm run --silent view-benchmark -- "$RUNNER_TEMP/library-50k" --expect 50000 --target-seconds 0.2
             npm run --silent generate-library -- "$RUNNER_TEMP/library-200k" --files 200000
             npm run --silent scan-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 40
+            npm run --silent view-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 0.8
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build the installer
         run: npm run tauri build -- ${{ matrix.build-args }}
 
+      # The Mac script also reopens the app on the 50,000-file library made
+      # above and takes a second picture, of the grid.
       - name: Install the app, open it, and check that a window appears
         run: ${{ matrix.smoke-test }}
         env:
           SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.screenshot }}
+          GRID_INDEX: ${{ runner.temp }}/index-50k.db
+          GRID_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
+
+      # Drives the installed app from inside its window, on the 50,000-file
+      # library made above. The tool for this exists for Windows, not Mac.
+      - name: Measure the grid in the installed app
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo install tauri-driver --locked
+          data="$(cygpath -u "$LOCALAPPDATA")/com.lightfolder.desktop"
+          rm -f "$data"/index.db*
+          cp "$RUNNER_TEMP/index-50k.db" "$data/index.db"
+          # GitHub's Windows machines come with the driver for Microsoft's
+          # web engine, in the folder this variable names.
+          driver="$(cygpath -w "${EdgeWebDriver:-$EDGEWEBDRIVER}")\\msedgedriver.exe"
+          program="$(cygpath -w "$LOCALAPPDATA")\\Lightfolder\\lightfolder.exe"
+          { echo "### The grid in the installed app: Windows"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          result=0
+          node scripts/measure-grid.mjs "$program" \
+            --expect 50000 \
+            --native-driver "$driver" \
+            --screenshot "$RUNNER_TEMP/${{ matrix.grid-screenshot }}" \
+            --summary "$GITHUB_STEP_SUMMARY" || result=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit $result
 
       - name: Upload the installer
         uses: actions/upload-artifact@v7
@@ -143,5 +176,13 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/${{ matrix.screenshot }}
+          archive: false
+          if-no-files-found: warn
+
+      - name: Upload a screenshot of the grid showing 50,000 items
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
           archive: false
           if-no-files-found: warn

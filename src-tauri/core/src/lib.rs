@@ -1,4 +1,4 @@
-//! Lightfolder's index and folder scanner.
+//! Lightfolder's index, folder scanner, and the views the grid shows.
 //!
 //! Nothing here knows about the window, so all of it can be tested and
 //! measured from the command line.
@@ -8,6 +8,7 @@ pub mod library;
 pub mod listing;
 pub mod media;
 pub mod scanner;
+pub mod views;
 
 use std::fmt;
 
@@ -23,6 +24,8 @@ pub enum Error {
     NotAFolder(String),
     UnsupportedPath(String),
     UnknownLibraryFolder(i64),
+    /// An item number no longer fits in the four bytes the grid uses.
+    TooManyItems,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -44,6 +47,10 @@ impl fmt::Display for Error {
                 )
             }
             Error::UnknownLibraryFolder(id) => write!(f, "There is no library folder number {id}."),
+            Error::TooManyItems => write!(
+                f,
+                "The index has handed out more item numbers than Lightfolder can show. Removing every folder and adding them again starts the numbers afresh."
+            ),
         }
     }
 }

@@ -1,0 +1,379 @@
+// Tests of the grid inside the whole app, against a stand-in core.
+// The grid is given a fixed 800 by 600 pixel area; see `test-setup.ts`.
+
+import { emit } from "@tauri-apps/api/event";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { expect, test } from "vitest";
+import App from "./App";
+import type { Library } from "./core";
+import { callsTo, fakeCore } from "./testing/fakeCore";
+
+/** 50,000 items, in a folder of 12 and a folder of 49,988. */
+const bigLibrary: Library = {
+  totalItems: 50_000,
+  libraryFolders: [
+    {
+      id: 1,
+      path: "/Users/me/Pictures",
+      name: "Pictures",
+      itemCount: 50_000,
+      scan: { state: "done" },
+      folders: [
+        { id: 11, relPath: "2018/Skiing", itemCount: 12 },
+        { id: 12, relPath: "2019/Lisbon", itemCount: 49_988 },
+      ],
+    },
+  ],
+};
+
+async function openApp(library: Library = bigLibrary) {
+  const core = fakeCore(library);
+  render(<App />);
+  const grid = await screen.findByRole("listbox", { name: "Photos and videos" });
+  await waitForNames();
+  return { core, grid };
+}
+
+const tiles = () =>
+  within(screen.getByRole("listbox")).queryAllByRole("option");
+const tileNames = () => tiles().map((tile) => tile.getAttribute("aria-label"));
+const selectedNames = () =>
+  tiles()
+    .filter((tile) => tile.getAttribute("aria-selected") === "true")
+    .map((tile) => tile.getAttribute("aria-label"));
+const tile = (position: number) =>
+  tiles().find((tile) => tile.getAttribute("aria-posinset") === String(position))!;
+
+/** Waits until every tile on screen has its name. */
+async function waitForNames() {
+  await waitFor(() => {
+    expect(tiles().length).toBeGreaterThan(0);
+    expect(tileNames()).not.toContain("Loading");
+  });
+}
+
+function scrollTo(grid: HTMLElement, scrollTop: number) {
+  grid.scrollTop = scrollTop;
+  fireEvent.scroll(grid);
+}
+
+test("builds only the tiles on screen, however many items there are", async () => {
+  const { core } = await openApp();
+
+  expect(screen.getByText("50,000 items")).toBeInTheDocument();
+  // 800 pixels fit 4 tiles of 160 across; 600 pixels show 4 rows, and 3
+  // more are kept ready below.
+  expect(tiles()).toHaveLength(28);
+  expect(tile(1)).toHaveAttribute("aria-setsize", "50000");
+  // The core was asked about those tiles, not about 50,000.
+  const asked = callsTo(core, "get_item_details").flatMap(
+    ([, args]) => (args as { ids: number[] }).ids,
+  );
+  expect(asked).toHaveLength(28);
+});
+
+test("items come in name order, in every folder at once", async () => {
+  await openApp();
+
+  // Both folders have an IMG_0001.jpg; they sit side by side.
+  expect(tileNames().slice(0, 5)).toEqual([
+    "IMG_0001.jpg",
+    "IMG_0001.jpg",
+    "IMG_0002.jpg",
+    "IMG_0002.jpg",
+    "IMG_0003.jpg",
+  ]);
+});
+
+test("scrolling shows the tiles for that part of the view, to the very end", async () => {
+  const { grid } = await openApp();
+
+  // 12,500 rows of 190 pixels. Row 6,000 starts 1,140,008 pixels down.
+  scrollTo(grid, 6_000 * 190 + 8);
+  await waitForNames();
+  expect(tile(24_001)).toBeInTheDocument();
+  expect(tileNames()).not.toContain("IMG_0001.jpg");
+  expect(tiles().length).toBeLessThan(50);
+
+  scrollTo(grid, 12_500 * 190 + 8 - 600);
+  await waitForNames();
+  // Videos are named MOV_, which sorts after every IMG_.
+  expect(tile(50_000)).toHaveAttribute("aria-label", "MOV_49980.mp4");
+});
+
+test("the Sort box reverses the order", async () => {
+  const { core } = await openApp();
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
+    target: { value: "1" },
+  });
+
+  await waitFor(() =>
+    expect(tile(1)).toHaveAttribute("aria-label", "MOV_49980.mp4"),
+  );
+  expect(tileNames().slice(0, 3)).toEqual([
+    "MOV_49980.mp4",
+    "MOV_49970.mp4",
+    "MOV_49960.mp4",
+  ]);
+  expect(callsTo(core, "get_view_items").at(-1)).toEqual([
+    "get_view_items",
+    { view: { kind: "all" }, sort: { by: "name", descending: true } },
+  ]);
+});
+
+test("click selects one; Ctrl-click adds; Shift-click selects a range", async () => {
+  await openApp();
+
+  fireEvent.mouseDown(tile(3));
+  expect(selectedNames()).toEqual(["IMG_0002.jpg"]);
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+  fireEvent.mouseDown(tile(6), { ctrlKey: true });
+  expect(tile(3)).toHaveAttribute("aria-selected", "true");
+  expect(tile(6)).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+  fireEvent.mouseDown(tile(10), { shiftKey: true });
+  expect(
+    tiles()
+      .filter((tile) => tile.getAttribute("aria-selected") === "true")
+      .map((tile) => tile.getAttribute("aria-posinset")),
+  ).toEqual(["6", "7", "8", "9", "10"]);
+  expect(screen.getByText("5 selected")).toBeInTheDocument();
+
+  fireEvent.mouseDown(tile(1));
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+test("Cmd-click works like Ctrl-click, for Mac keyboards", async () => {
+  await openApp();
+
+  fireEvent.mouseDown(tile(1));
+  fireEvent.mouseDown(tile(2), { metaKey: true });
+
+  expect(screen.getByText("2 selected")).toBeInTheDocument();
+});
+
+test("a click on the empty space between tiles clears the selection", async () => {
+  const { grid } = await openApp();
+  fireEvent.mouseDown(tile(2));
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+  fireEvent.mouseDown(grid, { clientX: 5, clientY: 5 });
+
+  expect(screen.queryByText(/selected$/)).toBeNull();
+});
+
+test("a press on the scroll bar leaves the selection alone", async () => {
+  const { grid } = await openApp();
+  fireEvent.mouseDown(tile(2));
+
+  // The grid's own area is 800 pixels wide; the scroll bar is beyond it.
+  fireEvent.mouseDown(grid, { clientX: 805, clientY: 300 });
+
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+test("the arrow keys move between tiles, and Shift extends the selection", async () => {
+  const { grid } = await openApp();
+
+  fireEvent.keyDown(grid, { key: "ArrowRight" });
+  expect(tile(1)).toHaveAttribute("aria-selected", "true");
+  fireEvent.keyDown(grid, { key: "ArrowRight" });
+  fireEvent.keyDown(grid, { key: "ArrowDown" });
+  // Four tiles across, so "down" from tile 2 is tile 6.
+  expect(tile(6)).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+  expect(grid).toHaveAttribute("aria-activedescendant", tile(6).id);
+
+  fireEvent.keyDown(grid, { key: "ArrowRight", shiftKey: true });
+  fireEvent.keyDown(grid, { key: "ArrowDown", shiftKey: true });
+  expect(screen.getByText("6 selected")).toBeInTheDocument();
+
+  fireEvent.keyDown(grid, { key: "ArrowLeft" });
+  expect(tile(10)).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+test("End jumps to the last item and scrolls it into view; Home goes back", async () => {
+  const { grid } = await openApp();
+
+  fireEvent.keyDown(grid, { key: "End" });
+  await waitForNames();
+  expect(tile(50_000)).toHaveAttribute("aria-selected", "true");
+  expect(grid.scrollTop).toBe(12_500 * 190 + 8 - 600);
+
+  fireEvent.keyDown(grid, { key: "Home" });
+  await waitForNames();
+  expect(tile(1)).toHaveAttribute("aria-selected", "true");
+  expect(grid.scrollTop).toBe(0);
+});
+
+test("Shift+End selects from the current tile to the end, straight away", async () => {
+  const { grid } = await openApp();
+  fireEvent.mouseDown(tile(3));
+
+  fireEvent.keyDown(grid, { key: "End", shiftKey: true });
+
+  expect(screen.getByText("49,998 selected")).toBeInTheDocument();
+});
+
+test("Ctrl+A selects everything in the view, and Escape lets go", async () => {
+  const { grid } = await openApp();
+
+  fireEvent.keyDown(grid, { key: "a", ctrlKey: true });
+  expect(screen.getByText("50,000 selected")).toBeInTheDocument();
+  expect(selectedNames()).toHaveLength(tiles().length);
+
+  fireEvent.keyDown(grid, { key: "Escape" });
+  expect(screen.queryByText(/selected$/)).toBeNull();
+
+  fireEvent.keyDown(grid, { key: "A", metaKey: true });
+  expect(screen.getByText("50,000 selected")).toBeInTheDocument();
+});
+
+test("the size slider makes tiles bigger or smaller and keeps the place", async () => {
+  const { grid } = await openApp();
+  scrollTo(grid, 6_000 * 190 + 8);
+  await waitForNames();
+  expect(tile(24_001)).toBeInTheDocument();
+
+  fireEvent.change(screen.getByRole("slider", { name: "Thumbnail size" }), {
+    target: { value: "96" },
+  });
+  await waitForNames();
+
+  // 96-pixel tiles: 7 across, in rows of 126 pixels.
+  expect(grid.style.getPropertyValue("--tile-size")).toBe("96px");
+  expect(tile(24_002).style.transform).not.toBe(tile(24_001).style.transform);
+  // Item 24,001 was at the top left. Its row is still the top one.
+  expect(grid.scrollTop).toBe(Math.floor(24_000 / 7) * 126);
+  expect(tile(24_001)).toBeInTheDocument();
+});
+
+test("the selection survives a change of sort order, and stays in view", async () => {
+  const { grid } = await openApp();
+  fireEvent.mouseDown(tile(3));
+  expect(selectedNames()).toEqual(["IMG_0002.jpg"]);
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
+    target: { value: "1" },
+  });
+
+  // Reversed, the third item is third from the end.
+  await waitFor(() => expect(grid.scrollTop).toBeGreaterThan(0));
+  await waitForNames();
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+  expect(tile(49_998)).toHaveAttribute("aria-selected", "true");
+  expect(tile(49_998)).toHaveAttribute("aria-label", "IMG_0002.jpg");
+});
+
+test("clicking a folder shows just that folder and starts a fresh selection", async () => {
+  const { core } = await openApp();
+  fireEvent.mouseDown(tile(1));
+
+  fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
+
+  expect(await screen.findByText("12 items")).toBeInTheDocument();
+  await waitForNames();
+  expect(tiles()).toHaveLength(12);
+  expect(tileNames().slice(-2)).toEqual(["IMG_0012.jpg", "MOV_0010.mp4"]);
+  expect(screen.queryByText(/selected$/)).toBeNull();
+  expect(screen.getByRole("button", { name: /^2018 \/ Skiing/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(callsTo(core, "get_view_items").at(-1)).toEqual([
+    "get_view_items",
+    { view: { kind: "folder", folderId: 11 }, sort: { by: "name", descending: false } },
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: /^All photos/ }));
+  expect(await screen.findByText("50,000 items")).toBeInTheDocument();
+});
+
+test("videos are marked, so they can be told from photos before thumbnails exist", async () => {
+  await openApp();
+  fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
+  await screen.findByText("12 items");
+  await waitForNames();
+
+  const video = screen.getByRole("option", { name: "MOV_0010.mp4" });
+  const photo = screen.getByRole("option", { name: "IMG_0009.jpg" });
+  expect(video.querySelector(".tile-picture")).toHaveClass("video");
+  expect(photo.querySelector(".tile-picture")).not.toHaveClass("video");
+});
+
+test("the grid follows a scan: new items appear and the selection stays", async () => {
+  const { core } = await openApp({
+    totalItems: 12,
+    libraryFolders: [
+      {
+        ...bigLibrary.libraryFolders[0],
+        itemCount: 12,
+        scan: { state: "scanning", filesFound: 12 },
+        folders: [{ id: 11, relPath: "2018/Skiing", itemCount: 12 }],
+      },
+    ],
+  });
+  expect(screen.getByText("12 items")).toBeInTheDocument();
+  fireEvent.mouseDown(tile(2));
+
+  core.library = bigLibrary;
+  await emit("library-changed");
+
+  expect(await screen.findByText("50,000 items")).toBeInTheDocument();
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+test("when the open folder is removed from the library, All photos takes its place", async () => {
+  const { core } = await openApp();
+  fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
+  await screen.findByText("12 items");
+  await waitForNames();
+  fireEvent.mouseDown(tile(1));
+
+  core.library = {
+    totalItems: 49_988,
+    libraryFolders: [
+      {
+        ...bigLibrary.libraryFolders[0],
+        itemCount: 49_988,
+        folders: [{ id: 12, relPath: "2019/Lisbon", itemCount: 49_988 }],
+      },
+    ],
+  };
+  await emit("library-changed");
+
+  expect(await screen.findByText("49,988 items")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^All photos/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
+
+test("a folder with nothing in it yet says so instead of showing an empty grid", async () => {
+  fakeCore({
+    totalItems: 0,
+    libraryFolders: [
+      {
+        ...bigLibrary.libraryFolders[0],
+        itemCount: 0,
+        scan: { state: "scanning", filesFound: 0 },
+        folders: [],
+      },
+    ],
+  });
+
+  render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "Scanning…" })).toBeInTheDocument();
+  expect(screen.queryByRole("listbox")).toBeNull();
+});

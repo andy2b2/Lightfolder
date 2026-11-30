@@ -9,7 +9,8 @@ import {
 } from "@testing-library/react";
 import { expect, test } from "vitest";
 import App from "./App";
-import type { AddFolderResult, Library } from "./core";
+import type { Library } from "./core";
+import { callsTo, fakeCore } from "./testing/fakeCore";
 
 const emptyLibrary: Library = { libraryFolders: [], totalItems: 0 };
 
@@ -30,45 +31,6 @@ const scannedLibrary: Library = {
     },
   ],
 };
-
-interface FakeCore {
-  library: Library;
-  addFolderResult: AddFolderResult;
-  /** Every call the UI made, as [command, arguments]. */
-  calls: [string, unknown][];
-}
-
-/** Stands in for the Rust core. Tests change `library` to act out what the core would do. */
-function fakeCore(library: Library): FakeCore {
-  const core: FakeCore = {
-    library,
-    addFolderResult: { outcome: "cancelled" },
-    calls: [],
-  };
-  mockIPC(
-    (command, args) => {
-      core.calls.push([command, args]);
-      switch (command) {
-        case "app_info":
-          return { name: "Lightfolder", version: "9.8.7" };
-        case "get_library":
-          return core.library;
-        case "add_folder":
-          return core.addFolderResult;
-        case "remove_library_folder":
-          return null;
-        default:
-          throw new Error(`the UI called an unknown command: ${command}`);
-      }
-    },
-    { shouldMockEvents: true },
-  );
-  return core;
-}
-
-function callsTo(core: FakeCore, command: string) {
-  return core.calls.filter(([name]) => name === command);
-}
 
 test("an empty library says how to begin, and shows the version from the core", async () => {
   fakeCore(emptyLibrary);
@@ -95,10 +57,10 @@ test("lists each folder that has photos or videos, with its count", async () => 
   expect(
     within(folders).getByTitle("C:\\Users\\me\\Pictures"),
   ).toHaveTextContent("Pictures");
-  expect(screen.getByText("51,204 items")).toBeInTheDocument();
   expect(
-    screen.getByRole("heading", { name: "51,204 photos and videos" }),
-  ).toBeInTheDocument();
+    within(folders).getByRole("button", { name: /^All photos/ }),
+  ).toHaveTextContent("All photos51,204");
+  expect(await screen.findByText("51,204 items")).toBeInTheDocument();
 });
 
 test("“Add folder” asks the core to add one, and the list follows the scan", async () => {
@@ -126,7 +88,7 @@ test("“Add folder” asks the core to add one, and the list follows the scan",
   expect(
     (await screen.findAllByText("Scanning… 2,000 files found")).length,
   ).toBeGreaterThan(0);
-  expect(screen.getByText("2,000 items")).toBeInTheDocument();
+  expect(await screen.findByText("2,000 items")).toBeInTheDocument();
 
   core.library = scannedLibrary;
   await emit("library-changed");

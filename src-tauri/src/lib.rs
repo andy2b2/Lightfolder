@@ -42,6 +42,8 @@ pub fn run() {
             commands::get_library,
             commands::add_folder,
             commands::remove_library_folder,
+            commands::get_view_items,
+            commands::get_item_details,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Lightfolder");

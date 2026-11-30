@@ -138,6 +138,13 @@ impl Index {
 impl Drop for Index {
     /// Finishes the writes already asked for and closes the index file.
     fn drop(&mut self) {
+        // The readers are closed first so that the writer is the last one
+        // out. SQLite then folds its side file of recent changes (`-wal`)
+        // into the index file, leaving everything in the one file.
+        self.idle_readers
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         drop(self.writer.take());
         if let Some(thread) = self.writer_thread.take() {
             let _ = thread.join();
@@ -201,6 +208,41 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tables, 3);
+    }
+
+    #[test]
+    fn closing_leaves_everything_in_the_one_index_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.db");
+
+        let index = Index::open(&path).unwrap();
+        index
+            .write(|transaction| {
+                transaction.execute(
+                    "INSERT INTO library_folders (path, added_at_ms) VALUES ('/photos', 1)",
+                    [],
+                )
+            })
+            .unwrap();
+        // Reading opens a second connection, which must not hold things up.
+        index
+            .read(|connection| {
+                connection.query_row("SELECT count(*) FROM library_folders", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .unwrap();
+        drop(index);
+
+        // A copy of the one file, taken alone, has the row.
+        let copy = folder.path().join("copy.db");
+        std::fs::copy(&path, &copy).unwrap();
+        let rows: i64 = Connection::open(&copy)
+            .unwrap()
+            .query_row("SELECT count(*) FROM library_folders", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert!(!folder.path().join("index.db-wal").exists());
     }
 
     #[test]
