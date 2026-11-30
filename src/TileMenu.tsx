@@ -75,10 +75,16 @@ export default function TileMenu({ x, y, items, unavailable, onClose }: TileMenu
       onClose();
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActive((active + 1) % items.length);
+      setActive((now) => (now + 1) % items.length);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActive(active <= 0 ? items.length - 1 : active - 1);
+      setActive((now) => (now <= 0 ? items.length - 1 : now - 1));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setActive(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setActive(items.length - 1);
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       if (active >= 0) choose(items[active]);

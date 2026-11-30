@@ -174,8 +174,12 @@ try_the_menu() {
     down=$(awk -v step="$step" 'BEGIN { print 0.34 + 0.035 * step }')
     "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700
     picture 1-right-click-on-a-tile.png
-    # "Show in Finder" is the second item.
-    "$work/input" key down key down key return
+    # "Show in Finder" is the last item. The End key goes to it wherever
+    # the menu's highlight was, which the pointer resting on the menu can
+    # have moved.
+    "$work/input" key end wait 300
+    picture 1-show-in-finder-chosen.png
+    "$work/input" key return
     for _ in $(seq 1 20); do
       if [ "$(count_windows finder)" -gt "$finder_before" ]; then
         shown=yes
@@ -184,6 +188,16 @@ try_the_menu() {
       sleep 0.5
     done
     [ -n "$shown" ] && break
+    # Kept, to see afterwards what happened at each place that did not
+    # lead to a Finder window.
+    cp "$MENU_SCREENSHOTS/1-right-click-on-a-tile.png" "$MENU_SCREENSHOTS/place-$step-menu.png" 2>/dev/null || true
+    cp "$MENU_SCREENSHOTS/1-show-in-finder-chosen.png" "$MENU_SCREENSHOTS/place-$step-chosen.png" 2>/dev/null || true
+    picture "place-$step-afterwards.png"
+    if [ "$(count_windows lightfolder)" -gt 1 ]; then
+      # A dialog opened instead. It is closed without saving anything.
+      echo "At place $step a dialog opened where a Finder window was expected; closing it." >&2
+      "$work/input" key escape wait 800
+    fi
   done
   if [ -z "$shown" ]; then
     picture 2-no-finder-window.png
@@ -204,7 +218,7 @@ try_the_menu() {
   sleep 2
 
   # "Save image as…" is the first item. It opens the system's save dialog.
-  "$work/input" click "$across" "$down" rightclick "$across" "$down" key down key return wait 2500
+  "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700 key home wait 300 key return wait 2500
   picture 3-save-dialog.png
   if [ "$(count_windows lightfolder)" -gt 1 ]; then
     # "Go to folder", then the place and a name without its ending. They

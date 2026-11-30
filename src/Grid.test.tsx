@@ -1308,6 +1308,26 @@ test("the menu works from the keyboard and closes on Escape", async () => {
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
 });
 
+test("Home and End go to the menu's first and last item wherever the pointer left the highlight", async () => {
+  const core = await openSkiing();
+  rightClick(photoTile());
+  const menu = screen.getByRole("menu");
+
+  // The pointer came to rest on the first item, which highlights it.
+  fireEvent.mouseEnter(menuItem("Save image as…"));
+  fireEvent.keyDown(menu, { key: "End" });
+  fireEvent.keyDown(menu, { key: "Enter" });
+  await waitFor(() => expect(callsTo(core, "show_in_folder")).toHaveLength(1));
+  expect(callsTo(core, "save_copy")).toHaveLength(0);
+
+  rightClick(photoTile());
+  fireEvent.mouseEnter(menuItem(/^Show in/));
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Home" });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Enter" });
+  await waitFor(() => expect(callsTo(core, "save_copy")).toHaveLength(1));
+  expect(callsTo(core, "show_in_folder")).toHaveLength(1);
+});
+
 test("the keyboard's menu key opens the menu for the item the keyboard is on", async () => {
   await openSkiing();
   fireEvent.mouseDown(photoTile());
