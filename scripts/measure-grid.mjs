@@ -64,6 +64,8 @@ function describeWindow(done) {
     // Empty while the window is still loading.
     status: document.querySelector(".status-bar")?.textContent ?? "",
     tiles: document.querySelectorAll(".tile").length,
+    // "Loading" until the names arrive.
+    firstTile: document.querySelector('.tile[data-index="0"]')?.getAttribute("aria-label") ?? "Loading",
     gridWidth: grid ? grid.clientWidth : 0,
     gridHeight: grid ? grid.clientHeight : 0,
     scrollHeight: grid ? grid.scrollHeight : 0,
@@ -186,13 +188,20 @@ function jumpAndTime(jumps, done) {
 
 /**
  * Does one of the named things, then times how long until the window shows
- * the result: the status line or the first tile has changed, and the tiles
- * on screen have their names.
+ * the result: the status line or the very first item has changed, and the
+ * tiles on screen have their names.
  */
 function timeUntilShown(action, done) {
   const grid = () => document.querySelector(".grid");
-  const status = () => document.querySelector(".status-bar").textContent;
-  const firstTile = () => grid()?.querySelector(".tile")?.id ?? null;
+  const status = () =>
+    [...document.querySelectorAll(".status-bar span")]
+      .map((part) => part.textContent)
+      .filter((text) => text !== "")
+      .join(", ");
+  // The view's first item, which is only on screen at the very top. A new
+  // sort order puts a different item there.
+  const firstItem = () => grid()?.querySelector('.tile[data-index="0"]') ?? null;
+  const firstItemId = () => firstItem()?.id ?? null;
   const press = (key, ctrlKey) =>
     grid().dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true }));
   const chooseSort = (choice) => {
@@ -202,8 +211,8 @@ function timeUntilShown(action, done) {
     box.dispatchEvent(new Event("change", { bubbles: true }));
   };
   const actions = {
-    sortZtoA: { run: () => chooseSort("1"), changes: firstTile },
-    sortAtoZ: { run: () => chooseSort("0"), changes: firstTile },
+    sortZtoA: { run: () => chooseSort("1"), changes: firstItemId },
+    sortAtoZ: { run: () => chooseSort("0"), changes: firstItemId },
     openBiggestFolder: {
       run: () => {
         const rows = [...document.querySelectorAll(".folder-list li button")];
@@ -228,26 +237,53 @@ function timeUntilShown(action, done) {
   };
 
   const { run, changes } = actions[action];
-  const before = changes();
-  const started = performance.now();
-  run();
-  function check() {
+  const allNamed = () => {
     const tiles = grid() ? [...grid().querySelectorAll(".tile")] : [];
-    const named =
-      tiles.length > 0 && tiles.every((tile) => tile.getAttribute("aria-label") !== "Loading");
-    if (named && changes() !== before) {
-      done({
-        milliseconds: performance.now() - started,
-        status: status(),
-        firstTile: grid().querySelector(".tile").getAttribute("aria-label"),
-      });
-    } else if (performance.now() - started > 10000) {
-      done({ error: `the window did not show the result of ${action} within 10 seconds` });
+    return tiles.length > 0 && tiles.every((tile) => tile.getAttribute("aria-label") !== "Loading");
+  };
+
+  // Anything still on its way from the step before must land first, or it
+  // would be mistaken for the result of this one. The window counts as
+  // settled once it is at the top, fully named, and unchanged for 10 frames.
+  const waitingSince = performance.now();
+  let settledAs = null;
+  let settledFrames = 0;
+  function settle() {
+    const now = `${changes()} ${firstItemId()} ${status()}`;
+    const ready = grid() && grid().scrollTop === 0 && firstItem() !== null && allNamed();
+    settledFrames = ready && now === settledAs ? settledFrames + 1 : 0;
+    settledAs = now;
+    if (settledFrames >= 10) {
+      start();
+    } else if (performance.now() - waitingSince > 10000) {
+      done({ error: `the window never settled before ${action}` });
     } else {
-      requestAnimationFrame(check);
+      if (grid() && grid().scrollTop !== 0) grid().scrollTop = 0;
+      requestAnimationFrame(settle);
     }
   }
-  requestAnimationFrame(check);
+
+  function start() {
+    const before = changes();
+    const started = performance.now();
+    run();
+    function check() {
+      if (allNamed() && changes() !== null && changes() !== before) {
+        done({
+          milliseconds: performance.now() - started,
+          status: status(),
+          firstTile: firstItem()?.getAttribute("aria-label") ?? null,
+        });
+      } else if (performance.now() - started > 10000) {
+        done({ error: `the window did not show the result of ${action} within 10 seconds` });
+      } else {
+        requestAnimationFrame(check);
+      }
+    }
+    requestAnimationFrame(check);
+  }
+
+  requestAnimationFrame(settle);
 }
 
 async function main() {
@@ -305,7 +341,7 @@ async function main() {
     let seen;
     for (let attempt = 0; ; attempt++) {
       seen = await inWindow(describeWindow);
-      if (seen.tiles > 0) break;
+      if (seen.tiles > 0 && seen.firstTile !== "Loading") break;
       if (attempt === 100) {
         throw new Error(`no tiles appeared; the window says: ${seen.status || "nothing yet"}`);
       }
@@ -356,15 +392,23 @@ async function main() {
       ["Open All photos", "openAllPhotos"],
       ["Select all", "selectAll"],
     ];
+    const firstTiles = {};
     for (const [name, action] of timings) {
       const shown = must(await inWindow(timeUntilShown, action));
-      const status = shown.status.replace(/Version.*/, "").trim();
+      const status = shown.status.replace(/,? ?Version.*/, "").trim();
+      firstTiles[action] = shown.firstTile;
       say(`  ${name}: ${shown.milliseconds.toFixed(0)} ms (${status}; first tile ${shown.firstTile})`);
       if (action === "selectAll" && !shown.status.includes(`${items.toLocaleString("en")} selected`)) {
         fail(`Select all did not select all ${items} items: ${shown.status}`);
       }
     }
     must(await inWindow(timeUntilShown, "selectNothing"));
+    if (items > 1 && firstTiles.sortZtoA === firstTiles.sortAtoZ) {
+      fail(`both sort orders start with ${firstTiles.sortAtoZ}; sorting did not change the order shown.`);
+    }
+    if (firstTiles.sortAtoZ !== seen.firstTile) {
+      fail(`sorting A to Z again starts with ${firstTiles.sortAtoZ}, not ${seen.firstTile} as at the start.`);
+    }
 
     if (options.screenshot) {
       const picture = await webdriver("GET", `/session/${session}/screenshot`);
