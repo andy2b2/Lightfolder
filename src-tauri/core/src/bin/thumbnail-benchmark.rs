@@ -489,6 +489,18 @@ fn camera(
     Ok(passed)
 }
 
+/// How one screenful asked for while the background was busy went.
+struct Screenful {
+    /// Counted from 1, in the order they were asked for.
+    number: usize,
+    took: Duration,
+    /// How many of its tiles were still waiting a quarter of a second
+    /// after it was asked for, half a second after, and so on.
+    waiting_each_quarter: Vec<usize>,
+    /// Thumbnails made in all, here and in the background, while it took.
+    made_meanwhile: u64,
+}
+
 fn library(
     scratch: &Path,
     folder: &Path,
@@ -508,32 +520,46 @@ fn library(
     let started = Instant::now();
     let thumbnailer = open_thumbnailer(scratch, &library, options(workers))?;
     let mut slowest_answer = Duration::ZERO;
-    let mut slowest_screenful = Duration::ZERO;
     let screenfuls = 40;
+    let mut timings: Vec<Screenful> = Vec::with_capacity(screenfuls);
     for step in 0..screenfuls {
         let first = (ids.len().saturating_sub(SCREENFUL * 2)) * step / screenfuls;
         let visible = &ids[first..(first + SCREENFUL).min(ids.len())];
         let nearby =
             &ids[(first + SCREENFUL).min(ids.len())..(first + SCREENFUL * 2).min(ids.len())];
+        let done_before = thumbnailer.progress().done;
         let asked = Instant::now();
         thumbnailer
             .request(visible, nearby, None)
             .map_err(|error| error.to_string())?;
         slowest_answer = slowest_answer.max(asked.elapsed());
-        // Until every visible tile has something final to show.
+        // Until every visible tile has something final to show. How many
+        // are still waiting is noted every quarter of a second, to tell a
+        // pause of the whole machine from tiles kept waiting in the queue.
+        let mut waiting_each_quarter = Vec::new();
         loop {
             let answer = thumbnailer
                 .request(visible, nearby, None)
                 .map_err(|error| error.to_string())?;
-            if answer[..visible.len().min(answer.len())]
+            let waiting = answer[..visible.len().min(answer.len())]
                 .iter()
-                .all(|tile| tile.state != ThumbState::Pending)
-            {
+                .filter(|tile| tile.state == ThumbState::Pending)
+                .count();
+            if waiting == 0 {
                 break;
+            }
+            let quarters = (asked.elapsed().as_millis() / 250) as usize;
+            if quarters > waiting_each_quarter.len() {
+                waiting_each_quarter.resize(quarters, waiting);
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        slowest_screenful = slowest_screenful.max(asked.elapsed());
+        timings.push(Screenful {
+            number: step + 1,
+            took: asked.elapsed(),
+            waiting_each_quarter,
+            made_meanwhile: thumbnailer.progress().done.saturating_sub(done_before),
+        });
     }
     thumbnailer
         .request(&[], &[], None)
@@ -570,6 +596,49 @@ fn library(
             slowest_answer.as_secs_f64() * 1000.0,
             SCREENFUL_CACHED_SECONDS * 1000.0
         ),
+    );
+    timings.sort_by_key(|screenful| std::cmp::Reverse(screenful.took));
+    let slowest = &timings[0];
+    let slowest_screenful = slowest.took;
+    println!(
+        "  {screenfuls} screenfuls asked for while busy: typically ready in {:.0} ms; the five slowest took {}",
+        timings[timings.len() / 2].took.as_secs_f64() * 1000.0,
+        timings
+            .iter()
+            .take(5)
+            .map(|screenful| format!(
+                "{:.0} ms (no. {})",
+                screenful.took.as_secs_f64() * 1000.0,
+                screenful.number
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    if !slowest.waiting_each_quarter.is_empty() {
+        // At the whole run's average rate, the thumbnails that would have
+        // been made in the time the slowest screenful took.
+        let usual = progress.done as f64 / seconds * slowest.took.as_secs_f64();
+        println!(
+            "  The slowest: of its {SCREENFUL} tiles, still waiting after each quarter second: {}; {} thumbnails were made in all meanwhile, where the run's average rate makes {usual:.0}",
+            slowest
+                .waiting_each_quarter
+                .iter()
+                .map(|waiting| waiting.to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
+            slowest.made_meanwhile,
+        );
+    }
+    let steps = thumbnailer.slowest_steps();
+    println!(
+        "  The longest any one thumbnail spent on each step, in the whole run: finding the item {} ms, opening the photo {} ms, reading and shrinking it {} ms, handing it to the cache {} ms",
+        steps.finding_ms, steps.opening_ms, steps.making_ms, steps.saving_ms
+    );
+    let lag = thumbnailer.cache_lag();
+    println!(
+        "  Writing the cache's file, which happens behind the making: the longest single write took {} ms; at most {:.1} MB was waiting to be written",
+        lag.slowest_write_ms,
+        lag.most_unsaved_bytes as f64 / 1_048_576.0
     );
     check(
         &mut passed,
