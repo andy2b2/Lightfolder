@@ -14,6 +14,7 @@ import Grid from "./Grid";
 import RemoveFolderDialog from "./RemoveFolderDialog";
 import { keepOnlyInView, NO_SELECTION, type Selection } from "./selection";
 import { useLibrary } from "./useLibrary";
+import { useThumbnailProgress } from "./useThumbnails";
 import { useView } from "./useView";
 
 const ALL_PHOTOS: View = { kind: "all" };
@@ -30,6 +31,7 @@ const TILE_SIZE = { smallest: 96, largest: 320, step: 8, initial: 160 };
 export default function App() {
   const appInfo = useAppInfo();
   const { library, error } = useLibrary();
+  const thumbnailProgress = useThumbnailProgress();
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
@@ -184,6 +186,7 @@ export default function App() {
             <Grid
               viewKey={loaded.key}
               ids={loaded.ids}
+              folderId={loaded.folderId}
               tileSize={tileSize}
               selection={selection}
               onSelectionChange={setSelection}
@@ -208,6 +211,12 @@ export default function App() {
             ? `Scanning… ${countOf(filesFoundSoFar, "file", "files")} found`
             : ""}
         </span>
+        {thumbnailProgress && (
+          <span>
+            Making thumbnails {thumbnailProgress.done.toLocaleString("en-US")}{" "}
+            of {thumbnailProgress.total.toLocaleString("en-US")}
+          </span>
+        )}
         <span className="status-version">
           {appInfo ? `Version ${appInfo.version}` : ""}
         </span>

@@ -1,18 +1,25 @@
 // Stands in for the Rust core in UI tests. Tests change `library` to act out
 // what the core would do, then emit "library-changed" as the core does.
 
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import type {
   AddFolderResult,
   ItemDetails,
   Library,
   Sort,
+  ThumbInfo,
+  ThumbState,
   View,
 } from "../core";
 
 export interface FakeCore {
   library: Library;
   addFolderResult: AddFolderResult;
+  /**
+   * What the core says about an item's thumbnail. To begin with, every
+   * photo has one and no video does.
+   */
+  thumbStateOf: (item: ItemDetails) => ThumbState;
   /** Every call the UI made, as [command, arguments]. */
   calls: [string, unknown][];
 }
@@ -52,6 +59,7 @@ export function fakeCore(library: Library): FakeCore {
   const core: FakeCore = {
     library,
     addFolderResult: { outcome: "cancelled" },
+    thumbStateOf: (item) => (item.kind === "photo" ? "ready" : "unsupported"),
     calls: [],
   };
 
@@ -65,6 +73,7 @@ export function fakeCore(library: Library): FakeCore {
     return items;
   };
 
+  mockConvertFileSrc("linux");
   mockIPC(
     (command, args) => {
       core.calls.push([command, args]);
@@ -96,6 +105,19 @@ export function fakeCore(library: Library): FakeCore {
             return item
               ? [{ id: item.id, name: item.name, kind: item.kind }]
               : [];
+          });
+        }
+        case "request_thumbnails": {
+          const { visible, nearby } = args as {
+            visible: number[];
+            nearby: number[];
+          };
+          const all = currentItems();
+          return [...visible, ...nearby].flatMap((id): ThumbInfo[] => {
+            const item = all[id - 1];
+            if (!item) return [];
+            const state = core.thumbStateOf(item);
+            return [{ id, state, version: state === "ready" ? 1 : 0 }];
           });
         }
         default:

@@ -3,19 +3,31 @@
 
 mod commands;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use lightfolder_core::library::Library;
-use tauri::{AppHandle, Emitter, Manager};
+use lightfolder_core::thumbs::{ThumbEvent, Thumbnailer, ThumbnailerOptions};
+use tauri::http::{Response, StatusCode, header};
+use tauri::{AppHandle, Emitter, Manager, UriSchemeContext, UriSchemeResponder};
 use tauri_plugin_window_state::StateFlags;
 
 /// Sent to the window whenever the library has changed, so it can ask for
 /// the new state.
 const LIBRARY_CHANGED: &str = "library-changed";
+/// Sent with the tiles on screen that have something new to show.
+const THUMBNAILS_CHANGED: &str = "thumbnails-changed";
+/// Sent with how many thumbnails have been made, while they are being made.
+const THUMBNAIL_PROGRESS: &str = "thumbnail-progress";
+/// The window loads each thumbnail from an address that starts with this
+/// name, and `serve_thumbnail` answers (v1 plan, section 8).
+const THUMBNAIL_SCHEME: &str = "thumb";
 
 pub struct AppState {
     /// The library, or why it could not be opened.
     library: Result<Arc<Library>, String>,
+    /// The thumbnail maker, or why there is none. Without it the app still
+    /// works; tiles stay as placeholders.
+    thumbnailer: Result<Arc<Thumbnailer>, String>,
 }
 
 pub fn run() {
@@ -37,6 +49,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol(THUMBNAIL_SCHEME, serve_thumbnail)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::get_library,
@@ -44,6 +57,7 @@ pub fn run() {
             commands::remove_library_folder,
             commands::get_view_items,
             commands::get_item_details,
+            commands::request_thumbnails,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Lightfolder");
@@ -51,26 +65,128 @@ pub fn run() {
     // Tauri creates the window when `run` starts, before any setup hook.
     // Opening the library here, earlier still, means the window can never
     // ask for a library that is not there yet, however slowly it starts.
-    let library = open_library(app.handle());
-    app.manage(AppState { library });
+    let (library, thumbnailer) = open_library(app.handle());
+    app.manage(AppState {
+        library,
+        thumbnailer,
+    });
 
     app.run(|_app, _event| {});
 }
 
-fn open_library(app: &AppHandle) -> Result<Arc<Library>, String> {
-    let folder = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&folder)
-        .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
+type Opened<T> = Result<Arc<T>, String>;
 
-    let app = app.clone();
-    Library::open(
-        &folder.join("index.db"),
-        Arc::new(move || {
-            let _ = app.emit(LIBRARY_CHANGED, ());
-        }),
-    )
-    .map_err(|error| error.to_string())
+fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>) {
+    // The thumbnail maker needs the library, and the library must tell the
+    // thumbnail maker when it changes, so the second is filled in later.
+    let thumbnailer_slot: Arc<OnceLock<Arc<Thumbnailer>>> = Arc::new(OnceLock::new());
+
+    let library = (|| {
+        let folder = app
+            .path()
+            .app_local_data_dir()
+            .map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
+
+        let app = app.clone();
+        let thumbnailer = thumbnailer_slot.clone();
+        Library::open(
+            &folder.join("index.db"),
+            Arc::new(move || {
+                if let Some(thumbnailer) = thumbnailer.get() {
+                    thumbnailer.library_changed();
+                }
+                let _ = app.emit(LIBRARY_CHANGED, ());
+            }),
+        )
+        .map_err(|error| error.to_string())
+    })();
+
+    let thumbnailer = library.clone().and_then(|library| {
+        // The cache folder: thumbnails can always be made again.
+        let folder = app
+            .path()
+            .app_cache_dir()
+            .map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&folder)
+            .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
+
+        let app = app.clone();
+        Thumbnailer::open(
+            library,
+            &folder.join("thumbs.db"),
+            Arc::new(move |event| {
+                let _ = match event {
+                    ThumbEvent::Changed(tiles) => app.emit(THUMBNAILS_CHANGED, tiles),
+                    ThumbEvent::Progress(progress) => app.emit(THUMBNAIL_PROGRESS, progress),
+                };
+            }),
+            ThumbnailerOptions::default(),
+        )
+        .map_err(|error| error.to_string())
+    });
+    if let Ok(thumbnailer) = &thumbnailer {
+        let _ = thumbnailer_slot.set(thumbnailer.clone());
+        // In case a scan found something while the thumbnail maker was
+        // being set up.
+        thumbnailer.library_changed();
+    }
+    (library, thumbnailer)
+}
+
+/// Answers the window's request for one thumbnail. The address ends in the
+/// item's number, as in `thumb://localhost/1234`.
+fn serve_thumbnail(
+    context: UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let id = thumbnail_id(request.uri().path());
+    let thumbnailer = context
+        .app_handle()
+        .try_state::<AppState>()
+        .and_then(|state| state.thumbnailer.clone().ok());
+    // Read on another thread, so the window never waits for the disk.
+    tauri::async_runtime::spawn_blocking(move || {
+        let picture = match (id, thumbnailer) {
+            (Some(id), Some(thumbnailer)) => thumbnailer.picture(id).ok().flatten(),
+            _ => None,
+        };
+        let response = match picture {
+            Some(jpeg) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                // The cache file is the only copy kept on disk: the web
+                // engine is told not to keep a second one.
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(jpeg),
+            None => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Vec::new()),
+        };
+        if let Ok(response) = response {
+            responder.respond(response);
+        }
+    });
+}
+
+/// The item number at the end of a thumbnail's address.
+fn thumbnail_id(path: &str) -> Option<u32> {
+    path.trim_start_matches('/').parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_item_number_is_read_from_a_thumbnail_address() {
+        assert_eq!(thumbnail_id("/1234"), Some(1234));
+        assert_eq!(thumbnail_id("/0"), Some(0));
+        for bad in ["/", "", "/12/34", "/abc", "/-1", "/../index.db", "/99999999999"] {
+            assert_eq!(thumbnail_id(bad), None, "{bad}");
+        }
+    }
 }
