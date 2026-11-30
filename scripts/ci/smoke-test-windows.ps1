@@ -24,6 +24,33 @@ if (-not (Test-Path $program)) {
 }
 Write-Host "Installed to $installFolder"
 
+function Write-Note($text) {
+  Write-Host $text
+  if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $text }
+}
+
+# The video helper (a small copy of FFmpeg, which opens videos so that they
+# can have thumbnails) is installed beside the app. It must run on a
+# computer with nothing else installed, and be the LGPL build the plan
+# requires.
+$helper = Join-Path $installFolder 'lightfolder-ffmpeg.exe'
+if (-not (Test-Path $helper)) {
+  Get-ChildItem $installFolder | Out-Host
+  throw "Expected the video helper at $helper after installing, but it is not there."
+}
+# All of its output is taken before the first line is picked out: stopping
+# a program early leaves PowerShell without its exit code.
+$helperSays = @(& $helper -hide_banner -version)
+if ($LASTEXITCODE -ne 0) { throw "The installed video helper did not run (exit code $LASTEXITCODE)." }
+$helperVersion = $helperSays[0]
+$helperLicence = (& $helper -hide_banner -L | Out-String)
+if ($LASTEXITCODE -ne 0) { throw "The installed video helper did not print its licence (exit code $LASTEXITCODE)." }
+if ($helperLicence -notmatch 'GNU Lesser General Public') {
+  throw "The installed video helper does not say it is under the LGPL: $helperLicence"
+}
+if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '### The Windows installer' }
+Write-Note ("Installer size: {0:N1} MB (the plan's target: under 60 MB). Of the installed app, the video helper is {1:N1} MB: {2}, LGPL" -f ($installer.Length / 1MB), ((Get-Item $helper).Length / 1MB), $helperVersion)
+
 function Save-Screenshot($path) {
   if (-not $path) { return }
   try {
@@ -96,10 +123,6 @@ try {
 # are online only; they must show a cloud and never be opened. Then the grid
 # is paged through, to see how much memory the app uses once many thumbnails
 # have been shown.
-function Write-Note($text) {
-  Write-Host $text
-  if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $text }
-}
 
 # Lightfolder's own process and the web engine's helpers, as Task Manager's
 # "Memory" column counts them.
@@ -156,6 +179,15 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
     }
     $seconds = [math]::Round(((Get-Date) - $started).TotalSeconds)
     Write-Note "Thumbnails for the whole library: the cache stopped growing at $now MB, $seconds seconds after the app was opened"
+
+    # The library's videos must have thumbnails too, made by the installed
+    # helper. They are slower than photos and may still be going.
+    $videoNote = (python scripts/ci/check-video-thumbnails.py (Join-Path $dataFolder 'index.db') $cache --wait-seconds 900 | Out-String).Trim()
+    $videoCheck = $LASTEXITCODE
+    Write-Note $videoNote
+    if ($videoCheck -ne 0) { throw 'The videos did not all get thumbnails; see the lines above.' }
+    $seconds = [math]::Round(((Get-Date) - $started).TotalSeconds)
+    Write-Note "Every video was dealt with $seconds seconds after the app was opened"
     Write-Memory 'with every thumbnail made and the first screen showing'
 
     # Click in the grid, then press Page Down 2,000 times.

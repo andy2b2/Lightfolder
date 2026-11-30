@@ -288,7 +288,8 @@ fn upright_and_small(picture: DynamicImage, orientation: Orientation) -> RgbImag
     }
 }
 
-fn encode(picture: RgbImage) -> Result<Vec<u8>, MakeError> {
+/// Packs a picture of thumbnail size as the JPEG that is stored.
+pub(super) fn encode(picture: RgbImage) -> Result<Vec<u8>, MakeError> {
     let mut jpeg = Vec::with_capacity(24 * 1024);
     JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY).encode_image(&picture)?;
     Ok(jpeg)

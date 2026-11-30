@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import AboutDialog from "./AboutDialog";
 import {
   addFolder,
   getAppInfo,
@@ -73,6 +74,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
+  const [aboutShown, setAboutShown] = useState(false);
   const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
   const [sortKey, setSortKey] = useState(SORTS[0].key);
   const [propertiesShown, setPropertiesShown] = useState(true);
@@ -139,6 +141,7 @@ export default function App() {
   }
 
   const onCancelRemove = useCallback(() => setRemoving(null), []);
+  const onCloseAbout = useCallback(() => setAboutShown(false), []);
 
   const filesFoundSoFar = libraryFolders.reduce(
     (count, { scan }) =>
@@ -240,6 +243,7 @@ export default function App() {
               tileSize={tileSize}
               selection={selection}
               onSelectionChange={setSelection}
+              onProblem={setNotice}
             />
           )}
         </main>
@@ -283,6 +287,13 @@ export default function App() {
         <span className="status-version">
           {appInfo ? `Version ${appInfo.version}` : ""}
         </span>
+        <button
+          type="button"
+          className="link"
+          onClick={() => setAboutShown(true)}
+        >
+          About
+        </button>
       </footer>
 
       {removing && (
@@ -292,6 +303,7 @@ export default function App() {
           onConfirm={onConfirmRemove}
         />
       )}
+      {aboutShown && <AboutDialog appInfo={appInfo} onClose={onCloseAbout} />}
     </div>
   );
 }

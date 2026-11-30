@@ -20,12 +20,66 @@ permissions:
   contents: read
 
 jobs:
+  # Lightfolder ships a small copy of FFmpeg, the program that opens videos
+  # so that they can have thumbnails. It is built here from FFmpeg's own
+  # source by scripts/ffmpeg/build.sh, which says what is left out and why.
+  # Building it takes a few minutes, so the result is kept and only built
+  # again when that script changes. The Mac one is built in the Mac job.
+  video-helper:
+    name: Video helper (FFmpeg for Windows and Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Look for a helper already built from this script
+        id: kept
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/binaries
+          key: video-helper-windows-linux-${{ hashFiles('scripts/ffmpeg/build.sh') }}
+
+      - name: Build the helper for Windows and for Linux
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm mingw-w64 libz-mingw-w64-dev zlib1g-dev
+          scripts/ffmpeg/build.sh linux
+          scripts/ffmpeg/build.sh windows
+
+      - name: Check the helper runs and is under the licence it must be
+        run: |
+          helper=src-tauri/binaries/lightfolder-ffmpeg-x86_64-unknown-linux-gnu
+          ls -l src-tauri/binaries
+          "$helper" -hide_banner -version > "$RUNNER_TEMP/helper-version.txt"
+          head -n 1 "$RUNNER_TEMP/helper-version.txt"
+          "$helper" -hide_banner -L > "$RUNNER_TEMP/helper-licence.txt"
+          grep "GNU Lesser General Public" "$RUNNER_TEMP/helper-licence.txt"
+
+      - name: Hand the helper to the other jobs
+        uses: actions/upload-artifact@v7
+        with:
+          name: video-helper
+          path: src-tauri/binaries/
+          if-no-files-found: error
+          retention-days: 3
+
   checks:
     name: Checks (code style and tests)
+    needs: video-helper
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+
+      - name: Fetch the video helper
+        uses: actions/download-artifact@v8
+        with:
+          name: video-helper
+          path: src-tauri/binaries
+
+      - name: Let the video helper run
+        run: chmod +x src-tauri/binaries/*
 
       - uses: actions/setup-node@v7
         with:
@@ -64,8 +118,9 @@ jobs:
 
   installer:
     name: ${{ matrix.name }}
+    needs: video-helper
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +128,7 @@ jobs:
           - name: Windows installer
             os: windows-latest
             build-args: ""
+            video-helper: src-tauri/binaries/lightfolder-ffmpeg-x86_64-pc-windows-msvc.exe
             installer: src-tauri/target/release/bundle/nsis/Lightfolder_*_x64-setup.exe
             smoke-test: pwsh scripts/ci/smoke-test-windows.ps1
             screenshot: Lightfolder-on-Windows.png
@@ -83,6 +139,7 @@ jobs:
             # One download for both kinds of Mac: Apple Silicon and Intel.
             rust-targets: aarch64-apple-darwin x86_64-apple-darwin
             build-args: --target universal-apple-darwin
+            video-helper: src-tauri/binaries/lightfolder-ffmpeg-universal-apple-darwin
             installer: src-tauri/target/universal-apple-darwin/release/bundle/dmg/Lightfolder_*_universal.dmg
             smoke-test: bash scripts/ci/smoke-test-mac.sh
             screenshot: Lightfolder-on-Mac.png
@@ -90,6 +147,39 @@ jobs:
             paged-screenshot: Lightfolder-grid-after-paging-on-Mac.png
     steps:
       - uses: actions/checkout@v7
+
+      - name: Fetch the video helper (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v8
+        with:
+          name: video-helper
+          path: src-tauri/binaries
+
+      - name: Look for a Mac video helper already built from this script
+        if: runner.os == 'macOS'
+        id: kept
+        uses: actions/cache@v6
+        with:
+          path: src-tauri/binaries
+          key: video-helper-mac-${{ hashFiles('scripts/ffmpeg/build.sh') }}
+
+      # One for Apple Silicon, one for Intel, and the two joined into the
+      # one file that goes into the app.
+      - name: Build the video helper for both kinds of Mac
+        if: runner.os == 'macOS' && steps.kept.outputs.cache-hit != 'true'
+        run: |
+          brew install nasm
+          scripts/ffmpeg/build.sh mac
+
+      - name: Check the video helper runs and is under the licence it must be
+        shell: bash
+        run: |
+          chmod +x src-tauri/binaries/*
+          ls -l src-tauri/binaries
+          "${{ matrix.video-helper }}" -hide_banner -version > "$RUNNER_TEMP/helper-version.txt"
+          head -n 1 "$RUNNER_TEMP/helper-version.txt"
+          "${{ matrix.video-helper }}" -hide_banner -L > "$RUNNER_TEMP/helper-licence.txt"
+          grep "GNU Lesser General Public" "$RUNNER_TEMP/helper-licence.txt"
 
       - uses: actions/setup-node@v7
         with:
@@ -123,7 +213,12 @@ jobs:
       # The thumbnail limits here are looser than the plan's targets
       # because GitHub's build machines have 3 or 4 slow processors, fewer
       # than a laptop. They are set at about half of what those machines
-      # manage, to catch a change that makes thumbnails much slower. Each
+      # manage, to catch a change that makes thumbnails much slower. The
+      # 50,000-file library's thumbnails are made with its 5,000 videos
+      # included; the plan sets no target for videos, which are measured on
+      # their own as well, on Full HD video as a phone records it. That
+      # run's screenful limit is looser still, because some of its
+      # screenfuls are nothing but videos, which are made two at a time. Each
       # result says in words whether the plan's own target was met. The
       # Windows machines are slowest at opening files that are brand new,
       # as the test library's are; most likely the virus scanner looking
@@ -144,17 +239,20 @@ jobs:
             npm run --silent metadata-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --max-seconds 480 --sort-target-seconds 0.8
             npm run --silent thumbnail-benchmark -- camera --megapixels 12 --min-per-second 30 --max-screenful-seconds 2
             npm run --silent thumbnail-benchmark -- camera --megapixels 24 --photos 300 --min-per-second 15 --max-screenful-seconds 3
-            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 3
+            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 6 --video-helper "${{ matrix.video-helper }}"
             npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k" --max-screenful-seconds 3
+            npm run --silent thumbnail-benchmark -- videos --videos 200 --video-helper "${{ matrix.video-helper }}"
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Build the installer
         run: npm run tauri build -- ${{ matrix.build-args }}
 
-      # Both scripts then reopen the app on the 50,000-file library made
-      # above, take a picture of the grid with its thumbnails, page through
-      # it, and report how much memory the app uses. On Windows some photos
+      # Both scripts check that the video helper was installed with the app,
+      # then reopen the app on the 50,000-file library made above, take a
+      # picture of the grid with its thumbnails, check that its videos got
+      # thumbnails too, page through it, and report how much memory the app
+      # uses. On Windows some photos
       # are first marked "online only", to show the cloud that stands in for
       # a thumbnail the app must not download.
       - name: Install the app, open it, and check that a window appears

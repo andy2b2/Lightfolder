@@ -9,10 +9,17 @@
 //!
 //! JPEGs and camera RAW files carry the notes a camera writes: the date
 //! taken, the camera and lens, the exposure, which way up the camera was
-//! held, and for phone photos where they were taken. MP4 and MOV videos
-//! carry a recording date, a length and a size. The RAW files and videos
-//! hold those notes and nothing to look at; HEIC photos and the other
-//! videos hold placeholder bytes only.
+//! held, and for phone photos where they were taken. The RAW files hold
+//! those notes and nothing to look at; HEIC photos hold placeholder bytes
+//! only.
+//!
+//! MP4 and MOV videos carry a recording date, a length and a size, and are
+//! real videos of the simplest kind: a dark opening picture, as many real
+//! videos have, then one still scene for the rest of their length. The
+//! pictures inside are small (320 by 180) whatever size the file says it
+//! is, so making their thumbnails is much less work than for a real
+//! video. AVI and MTS videos hold placeholder bytes only, and stand for
+//! the videos no picture can be had from.
 
 use std::fs::{self, File};
 use std::io::{Cursor, Write};
@@ -43,6 +50,9 @@ const JPEG_SCENES: u32 = 96;
 /// The formats that store every pixel get fewer and smaller scenes, to keep
 /// the library light.
 const OTHER_SCENES: u32 = 12;
+/// The scenes the videos show, and the size of the pictures inside them.
+const VIDEO_SCENES: u32 = 24;
+const VIDEO_PICTURE: (u32, u32) = (320, 180);
 
 const EVENTS: &[&str] = &[
     "Lisbon",
@@ -302,6 +312,10 @@ struct Scenes {
     png: Vec<Vec<u8>>,
     tiff: Vec<Vec<u8>>,
     webp: Vec<Vec<u8>>,
+    /// JPEGs of `VIDEO_PICTURE`'s size, for the videos to show.
+    video: Vec<Vec<u8>>,
+    /// The dark picture every video opens with, as a JPEG.
+    video_opening: Vec<u8>,
 }
 
 impl Scenes {
@@ -342,11 +356,28 @@ impl Scenes {
                 })
                 .collect()
         };
+        let png = others(ImageFormat::Png, 160, 120);
+        let tiff = others(ImageFormat::Tiff, 96, 64);
+        let webp = others(ImageFormat::WebP, 160, 120);
+        let as_jpeg = |picture: &RgbImage| -> Vec<u8> {
+            let mut bytes = Vec::new();
+            JpegEncoder::new_with_quality(&mut bytes, 72)
+                .encode_image(picture)
+                .expect("writing a JPEG to memory cannot fail");
+            bytes
+        };
+        let (width, height) = VIDEO_PICTURE;
+        let video = (0..VIDEO_SCENES)
+            .map(|_| as_jpeg(&scene(width, height, &mut random, false)))
+            .collect();
+        let video_opening = as_jpeg(&RgbImage::from_pixel(width, height, Rgb([6, 6, 6])));
         Scenes {
             jpeg,
-            png: others(ImageFormat::Png, 160, 120),
-            tiff: others(ImageFormat::Tiff, 96, 64),
-            webp: others(ImageFormat::WebP, 160, 120),
+            png,
+            tiff,
+            webp,
+            video,
+            video_opening,
         }
     }
 
@@ -410,7 +441,15 @@ fn contents(
             } else {
                 Vec::new()
             };
-            video(quicktime, taken_at, length_ms, size, &phone_notes)
+            let shows = &scenes.video[random.below(scenes.video.len() as u64) as usize];
+            video(
+                quicktime,
+                taken_at,
+                length_ms,
+                size,
+                &phone_notes,
+                [&scenes.video_opening, shows],
+            )
         }
         _ => PLACEHOLDER.to_vec(),
     }
@@ -694,24 +733,34 @@ fn section(name: &[u8; 4], contents: &[u8]) -> Vec<u8> {
     section
 }
 
-/// The opening of an MP4 or MOV video: when it was recorded, how long it
-/// lasts and how large its picture is, with no picture or sound after it.
-/// `more` is added to those notes.
+/// An MP4 or MOV video: when it was recorded, how long it lasts and how
+/// large it says its picture is, then two pictures to show. The first is
+/// shown for the first twentieth of the video's length and the second for
+/// the rest. Each is a JPEG, which is the simplest kind of video there is
+/// (cameras called it "Motion JPEG"). `more` is added to the notes.
 fn video(
     quicktime: bool,
     recorded_at: u64,
     length_ms: u64,
     (width, height): (u32, u32),
     more: &[u8],
+    pictures: [&[u8]; 2],
 ) -> Vec<u8> {
     // Videos count seconds from the start of 1904.
     let recorded = (recorded_at + 2_082_844_800) as u32;
     let length = length_ms as u32;
+    let opening = (length / 20).max(1);
     let unturned: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
     let unturned: Vec<u8> = unturned
         .iter()
         .flat_map(|part| part.to_be_bytes())
         .collect();
+    let numbers = |numbers: &[u32]| -> Vec<u8> {
+        numbers
+            .iter()
+            .flat_map(|number| number.to_be_bytes())
+            .collect()
+    };
 
     let mut movie = vec![0u8; 4];
     movie.extend_from_slice(&recorded.to_be_bytes());
@@ -748,32 +797,87 @@ fn video(
     handler.extend_from_slice(&[0; 12]);
     handler.extend_from_slice(b"Video\0");
 
+    // What kind of pictures the video holds: JPEGs of this size.
+    let mut kind_of_picture = vec![0u8; 6];
+    kind_of_picture.extend_from_slice(&1u16.to_be_bytes());
+    kind_of_picture.extend_from_slice(&[0; 16]);
+    kind_of_picture.extend_from_slice(&(VIDEO_PICTURE.0 as u16).to_be_bytes());
+    kind_of_picture.extend_from_slice(&(VIDEO_PICTURE.1 as u16).to_be_bytes());
+    // 72 dots to the inch, each way.
+    kind_of_picture.extend_from_slice(&0x0048_0000u32.to_be_bytes());
+    kind_of_picture.extend_from_slice(&0x0048_0000u32.to_be_bytes());
+    kind_of_picture.extend_from_slice(&[0; 4]);
+    kind_of_picture.extend_from_slice(&1u16.to_be_bytes());
+    kind_of_picture.extend_from_slice(&[0; 32]);
+    kind_of_picture.extend_from_slice(&24u16.to_be_bytes());
+    kind_of_picture.extend_from_slice(&0xFFFFu16.to_be_bytes());
+    let kinds = [numbers(&[0, 1]), section(b"jpeg", &kind_of_picture)].concat();
+
     let kind: &[u8] = if quicktime {
         b"qt  \0\0\0\0qt  "
     } else {
         b"isom\0\0\x02\0isomiso2mp41"
     };
-    let mut file = section(b"ftyp", kind);
-    file.extend(section(
-        b"moov",
-        &[
-            section(b"mvhd", &movie),
+    let opens_with = section(b"ftyp", kind);
+    // The notes say where in the file the pictures start, which depends on
+    // how long the notes are. Their length does not depend on that number.
+    let notes = |pictures_at: u32| -> Vec<u8> {
+        let table = [
+            section(b"stsd", &kinds),
+            // How long each picture is shown.
+            section(b"stts", &numbers(&[0, 2, 1, opening, 1, length - opening])),
+            // Both pictures are in one run.
+            section(b"stsc", &numbers(&[0, 1, 1, 2, 1])),
             section(
-                b"trak",
-                &[
-                    section(b"tkhd", &track),
-                    section(
-                        b"mdia",
-                        &[section(b"mdhd", &media), section(b"hdlr", &handler)].concat(),
-                    ),
-                ]
-                .concat(),
+                b"stsz",
+                &numbers(&[0, 0, 2, pictures[0].len() as u32, pictures[1].len() as u32]),
             ),
-            more.to_vec(),
+            section(b"stco", &numbers(&[0, 1, pictures_at])),
         ]
-        .concat(),
-    ));
-    file.extend(section(b"mdat", PLACEHOLDER));
+        .concat();
+        let about_the_pictures = [
+            section(b"vmhd", &[0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
+            // The pictures are in this same file.
+            section(
+                b"dinf",
+                &section(
+                    b"dref",
+                    &[numbers(&[0, 1]), section(b"url ", &[0, 0, 0, 1])].concat(),
+                ),
+            ),
+            section(b"stbl", &table),
+        ]
+        .concat();
+        section(
+            b"moov",
+            &[
+                section(b"mvhd", &movie),
+                section(
+                    b"trak",
+                    &[
+                        section(b"tkhd", &track),
+                        section(
+                            b"mdia",
+                            &[
+                                section(b"mdhd", &media),
+                                section(b"hdlr", &handler),
+                                section(b"minf", &about_the_pictures),
+                            ]
+                            .concat(),
+                        ),
+                    ]
+                    .concat(),
+                ),
+                more.to_vec(),
+            ]
+            .concat(),
+        )
+    };
+    let pictures_at = (opens_with.len() + notes(0).len() + 8) as u32;
+
+    let mut file = opens_with;
+    file.extend(notes(pictures_at));
+    file.extend(section(b"mdat", &pictures.concat()));
     file
 }
 
@@ -1012,6 +1116,47 @@ mod tests {
                 (details.width, details.height),
                 (Some(1920), Some(1080)) | (Some(3840), Some(2160))
             ));
+        }
+    }
+
+    // The opening picture is dark. A thumbnail taken from the very start
+    // would be black, which is what taking it a tenth of the way in avoids.
+    #[test]
+    fn a_generated_video_can_be_opened_and_shows_its_scene_after_a_dark_opening() {
+        use lightfolder_core::thumbs::video::{VideoHelper, development_helper};
+
+        let Some(helper) = development_helper().map(VideoHelper::new) else {
+            return;
+        };
+        let scenes = Scenes::draw(1);
+        for name in ["MOV_0010.mp4", "MOV_0010.mov"] {
+            let mut random = Random(3);
+            let mut bytes = contents(name, &scenes, &CAMERAS[1], PLACES[0], MOMENT, &mut random);
+            // As `fill` does, a few bytes of nothing after the end.
+            bytes.extend_from_slice(&[0; 5]);
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let brightness = |jpeg: &[u8]| -> u64 {
+                let picture = image::load_from_memory(jpeg).unwrap().to_luma8();
+                assert_eq!(picture.dimensions(), VIDEO_PICTURE, "{name}");
+                picture.pixels().map(|pixel| pixel.0[0] as u64).sum::<u64>()
+                    / (picture.width() * picture.height()) as u64
+            };
+
+            // Not knowing the length, the helper finds it out.
+            let found = helper.thumbnail(File::open(&path).unwrap(), None).unwrap();
+            let length = found.length_ms.expect("the helper reads the length");
+            assert!((5_000..180_000).contains(&length), "{name}: {length}");
+            assert!(brightness(&found.jpeg) > 40, "{name}");
+
+            // Knowing it, the picture comes from a tenth of the way in.
+            let known = helper
+                .thumbnail(File::open(&path).unwrap(), Some(length))
+                .unwrap();
+            assert!(brightness(&known.jpeg) > 40, "{name}");
+            // From the very start it would have been the dark opening.
+            assert!(brightness(&scenes.video_opening) < 10);
         }
     }
 

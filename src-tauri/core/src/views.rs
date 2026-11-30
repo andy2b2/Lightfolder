@@ -1,7 +1,10 @@
 //! What the grid shows: the ordered list of items in a view, and the details
 //! of the few items that are on screen (v1 plan, section 9).
 
+use std::path::PathBuf;
+
 use chrono::Local;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 
 use crate::library::Library;
@@ -46,6 +49,8 @@ pub struct ItemDetails {
     pub id: u32,
     pub name: String,
     pub kind: MediaKind,
+    /// How long a video lasts, once that is known.
+    pub duration_ms: Option<u64>,
 }
 
 /// The piece of a question to the index that gives the date an item is
@@ -92,21 +97,48 @@ impl Library {
         })
     }
 
+    /// Where an item's file is and which kind it is, or `None` if the item
+    /// is no longer in the index. Nothing on disk is looked at.
+    pub fn item_file(&self, id: u32) -> Result<Option<(MediaKind, PathBuf)>> {
+        self.index.read(|connection| {
+            connection
+                .prepare_cached(
+                    "SELECT items.kind, items.name, folders.rel_path, library_folders.path
+                     FROM items
+                     JOIN folders ON folders.id = items.folder_id
+                     JOIN library_folders ON library_folders.id = folders.library_folder_id
+                     WHERE items.id = ?1",
+                )?
+                .query_row([id], |row| {
+                    let rel_path: String = row.get(2)?;
+                    let mut path = PathBuf::from(row.get::<_, String>(3)?);
+                    path.extend(rel_path.split('/').filter(|part| !part.is_empty()));
+                    path.push(row.get::<_, String>(1)?);
+                    Ok((MediaKind::from_index_value(row.get(0)?), path))
+                })
+                .optional()
+        })
+    }
+
     /// Details of the given items, in the order asked. Items that no longer
     /// exist are left out.
     pub fn item_details(&self, ids: &[u32]) -> Result<Vec<ItemDetails>> {
         self.index.read(|connection| {
-            let mut find =
-                connection.prepare_cached("SELECT name, kind FROM items WHERE id = ?1")?;
+            let mut find = connection
+                .prepare_cached("SELECT name, kind, duration_ms FROM items WHERE id = ?1")?;
             let mut details = Vec::with_capacity(ids.len());
             for &id in ids {
                 let mut rows = find.query([id])?;
                 if let Some(row) = rows.next()? {
-                    let kind: i64 = row.get(1)?;
+                    let kind = MediaKind::from_index_value(row.get(1)?);
+                    let length: Option<i64> = row.get(2)?;
                     details.push(ItemDetails {
                         id,
                         name: row.get(0)?,
-                        kind: MediaKind::from_index_value(kind),
+                        kind,
+                        duration_ms: length
+                            .filter(|_| kind == MediaKind::Video)
+                            .and_then(|length| u64::try_from(length).ok()),
                     });
                 }
             }
@@ -430,6 +462,16 @@ mod tests {
     fn details_come_back_in_the_order_asked_and_skip_missing_items() {
         let (_home, library) = library_with(&["a.jpg", "b.mov", "c.heic"]);
         let ids = library.view_items(View::All, BY_NAME).unwrap();
+        library
+            .index
+            .write(|transaction| {
+                transaction.execute(
+                    "UPDATE items SET duration_ms = 42500 WHERE name = 'b.mov'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
 
         let details = library
             .item_details(&[ids[2], 4_000_000, ids[1], ids[0]])
@@ -441,20 +483,43 @@ mod tests {
                 ItemDetails {
                     id: ids[2],
                     name: "c.heic".into(),
-                    kind: MediaKind::Photo
+                    kind: MediaKind::Photo,
+                    duration_ms: None,
                 },
                 ItemDetails {
                     id: ids[1],
                     name: "b.mov".into(),
-                    kind: MediaKind::Video
+                    kind: MediaKind::Video,
+                    duration_ms: Some(42_500),
                 },
                 ItemDetails {
                     id: ids[0],
                     name: "a.jpg".into(),
-                    kind: MediaKind::Photo
+                    kind: MediaKind::Photo,
+                    duration_ms: None,
                 },
             ]
         );
+    }
+
+    #[test]
+    fn an_items_file_is_found_from_its_number() {
+        let (home, library) = library_with(&["a.jpg", "2019/Lisbon/b.mov"]);
+        let ids = library.view_items(View::All, BY_NAME).unwrap();
+        let photos = dunce::canonicalize(home.path()).unwrap().join("Photos");
+
+        assert_eq!(
+            library.item_file(ids[0]).unwrap(),
+            Some((MediaKind::Photo, photos.join("a.jpg")))
+        );
+        assert_eq!(
+            library.item_file(ids[1]).unwrap(),
+            Some((
+                MediaKind::Video,
+                photos.join("2019").join("Lisbon").join("b.mov")
+            ))
+        );
+        assert_eq!(library.item_file(4_000_000).unwrap(), None);
     }
 
     #[test]
@@ -474,10 +539,11 @@ mod tests {
             id: 3,
             name: "clip.mov".into(),
             kind: MediaKind::Video,
+            duration_ms: Some(42_500),
         };
         assert_eq!(
             serde_json::to_value(details).unwrap(),
-            serde_json::json!({ "id": 3, "name": "clip.mov", "kind": "video" })
+            serde_json::json!({ "id": 3, "name": "clip.mov", "kind": "video", "durationMs": 42_500 })
         );
     }
 

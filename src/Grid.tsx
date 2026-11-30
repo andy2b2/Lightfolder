@@ -9,7 +9,8 @@ import {
   type MouseEvent,
 } from "react";
 import { flushSync } from "react-dom";
-import { thumbnailUrl, type ThumbState } from "./core";
+import { openVideo, thumbnailUrl, type ThumbState } from "./core";
+import { formatDuration } from "./format";
 import {
   cellPosition,
   contentTop,
@@ -64,6 +65,8 @@ interface GridProps {
   tileSize: number;
   selection: Selection;
   onSelectionChange: (selection: Selection) => void;
+  /** Called with a sentence to show when something asked for went wrong. */
+  onProblem: (message: string) => void;
 }
 
 /**
@@ -78,6 +81,7 @@ export default function Grid({
   tileSize,
   selection,
   onSelectionChange,
+  onProblem,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const size = useElementSize(scroller);
@@ -156,6 +160,17 @@ export default function Grid({
     }
   }
 
+  // Double-clicking a video hands it to the computer's video player.
+  function onDoubleClick(event: MouseEvent<HTMLDivElement>) {
+    const tile = (event.target as Element).closest<HTMLElement>("[data-index]");
+    if (!tile) return;
+    const id = ids[Number(tile.dataset.index)];
+    if (detailsOf(id)?.kind !== "video") return;
+    openVideo(id).catch((error) =>
+      onProblem(`The video could not be opened. ${String(error)}`),
+    );
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
       event.preventDefault();
@@ -201,6 +216,7 @@ export default function Grid({
         count={ids.length}
         name={details?.name}
         video={details?.kind === "video"}
+        lengthMs={details?.durationMs ?? null}
         thumbState={thumb?.state}
         thumbVersion={thumb?.version ?? 0}
         selected={selection.ids.has(id)}
@@ -231,6 +247,7 @@ export default function Grid({
         flushSync(() => setScrollTop(scrollTop));
       }}
       onMouseDown={onMouseDown}
+      onDoubleClick={onDoubleClick}
       onKeyDown={onKeyDown}
       style={
         {
@@ -255,6 +272,8 @@ export default function Grid({
 const CLOUD_NOTE =
   "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer.";
 const UNREADABLE_NOTE = "Lightfolder could not read this file as a picture.";
+const UNREADABLE_VIDEO_NOTE =
+  "Lightfolder could not get a picture from this video. It may still play: double-click it to open it in your video player.";
 
 /**
  * Lets go of a thumbnail's picture as soon as its tile leaves the grid.
@@ -276,6 +295,8 @@ interface TileProps {
   /** Missing while the details are on their way. */
   name: string | undefined;
   video: boolean;
+  /** A video's length, or `null` if it is not known. */
+  lengthMs: number | null;
   /** Missing until the core has said what the tile should show. */
   thumbState: ThumbState | undefined;
   thumbVersion: number;
@@ -286,7 +307,8 @@ interface TileProps {
 /**
  * One tile: the item's thumbnail with the file's name under it. Until the
  * thumbnail arrives, and for files that have none, it is a neutral square
- * of the same size, so nothing ever moves.
+ * of the same size, so nothing ever moves. A video carries a badge in the
+ * corner: a play triangle and, once it is known, how long the video lasts.
  */
 const Tile = memo(function Tile({
   index,
@@ -296,6 +318,7 @@ const Tile = memo(function Tile({
   count,
   name,
   video,
+  lengthMs,
   thumbState,
   thumbVersion,
   selected,
@@ -312,12 +335,14 @@ const Tile = memo(function Tile({
   if (selected) className += " selected";
   if (cursor) className += " cursor";
   let pictureClass = "tile-picture";
-  if (video) pictureClass += " video";
   if (src !== null && shown === src) pictureClass += " has-image";
+  const length = video && lengthMs !== null ? formatDuration(lengthMs) : null;
 
   let label = name ?? "Loading";
+  if (video) label += length === null ? ", video" : `, video, ${length}`;
   if (cloud) label += ", online only";
   if (unreadable) label += ", could not be read";
+  const unreadableNote = video ? UNREADABLE_VIDEO_NOTE : UNREADABLE_NOTE;
 
   return (
     <div
@@ -334,7 +359,7 @@ const Tile = memo(function Tile({
     >
       <div
         className={pictureClass}
-        title={cloud ? CLOUD_NOTE : unreadable ? UNREADABLE_NOTE : undefined}
+        title={cloud ? CLOUD_NOTE : unreadable ? unreadableNote : undefined}
       >
         {src !== null && !unreadable && (
           <img
@@ -355,8 +380,18 @@ const Tile = memo(function Tile({
         )}
         {unreadable && (
           <svg className="tile-mark" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M4 5.5h16v13H4zM4.5 18 19.5 6" />
+            {video ? (
+              // A strip of film.
+              <path d="M4 5.5h16v13H4zM8 5.5v13M16 5.5v13M4 9.8h4M4 14.2h4M16 9.8h4M16 14.2h4" />
+            ) : (
+              <path d="M4 5.5h16v13H4zM4.5 18 19.5 6" />
+            )}
           </svg>
+        )}
+        {video && (
+          <span className="tile-video" aria-hidden="true">
+            {length}
+          </span>
         )}
       </div>
       <div className="tile-name">{name ?? "\u00a0"}</div>

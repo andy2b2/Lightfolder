@@ -77,6 +77,13 @@ pub fn forbid_downloads_on_this_thread() {
     platform::forbid_downloads_on_this_thread();
 }
 
+/// The same for a helper program about to be started: nothing it reads may
+/// cause a download. A third lock, behind the two described in
+/// `thumbs::video`. Does nothing except on a Mac.
+pub fn forbid_downloads_in(helper: &mut std::process::Command) {
+    platform::forbid_downloads_in(helper);
+}
+
 /// Whether reading failed because the system refused to download the file,
 /// as it does after `forbid_downloads_on_this_thread`.
 pub fn download_was_refused(error: &io::Error) -> bool {
@@ -123,6 +130,8 @@ mod platform {
 
     pub fn forbid_downloads_on_this_thread() {}
 
+    pub fn forbid_downloads_in(_helper: &mut std::process::Command) {}
+
     pub fn download_was_refused(_error: &io::Error) -> bool {
         false
     }
@@ -142,6 +151,7 @@ mod platform {
 
     // From `<sys/resource.h>`.
     const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: c_int = 3;
+    const IOPOL_SCOPE_PROCESS: c_int = 0;
     const IOPOL_SCOPE_THREAD: c_int = 1;
     const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: c_int = 1;
     /// "Resource deadlock avoided": what reading an online-only file fails
@@ -177,6 +187,24 @@ mod platform {
         }
     }
 
+    pub fn forbid_downloads_in(helper: &mut std::process::Command) {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: the closure runs in the new process just before the
+        // helper's program takes it over, and makes one plain system call
+        // taking three numbers, which is allowed there. The setting covers
+        // the whole of the new process and nothing of this one.
+        unsafe {
+            helper.pre_exec(|| {
+                setiopolicy_np(
+                    IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+                    IOPOL_SCOPE_PROCESS,
+                    IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+                );
+                Ok(())
+            });
+        }
+    }
+
     pub fn download_was_refused(error: &io::Error) -> bool {
         error.raw_os_error() == Some(EDEADLK)
     }
@@ -201,6 +229,8 @@ mod platform {
     }
 
     pub fn forbid_downloads_on_this_thread() {}
+
+    pub fn forbid_downloads_in(_helper: &mut std::process::Command) {}
 
     pub fn download_was_refused(_error: &io::Error) -> bool {
         false

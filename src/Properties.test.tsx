@@ -124,7 +124,7 @@ test("selecting a photo shows its camera, lens, exposure and date taken", async 
 test("a video shows its length and recording date, and no camera rows", async () => {
   await openApp();
 
-  fireEvent.mouseDown(screen.getByRole("option", { name: "MOV_0010.mp4" }));
+  fireEvent.mouseDown(screen.getByRole("option", { name: "MOV_0010.mp4, video" }));
 
   expect(await within(panel()).findByText("MOV_0010.mp4")).toBeInTheDocument();
   expect(row("Length")).toBe("0:42");
@@ -351,7 +351,7 @@ test("the Sort box sorts by date, name and size, each way round", async () => {
 
   chooseSort("date-newest");
   // The video was recorded after every photo.
-  await waitFor(() => expect(first()).toBe("MOV_0010.mp4"));
+  await waitFor(() => expect(first()).toBe("MOV_0010.mp4, video"));
   expect(tileNames().at(-1)).toBe("IMG_0011.jpg");
   expect(lastSort()).toEqual({ by: "date", descending: true });
 
@@ -361,7 +361,8 @@ test("the Sort box sorts by date, name and size, each way round", async () => {
   expect(lastSort()).toEqual({ by: "name", descending: false });
 
   const sizes = new Map(core.items().map((item) => [item.name, item.size]));
-  const sizesShown = () => tileNames().map((name) => sizes.get(name!)!);
+  const sizesShown = () =>
+    tileNames().map((name) => sizes.get(name!.replace(", video", ""))!);
 
   chooseSort("size-smallest");
   await waitFor(() =>

@@ -4,10 +4,11 @@
 use std::sync::Arc;
 
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
+use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::thumbs::ThumbInfo;
 use lightfolder_core::views::{ItemDetails, Sort, View};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{State, Window};
 use tauri_plugin_dialog::DialogExt;
@@ -163,6 +164,56 @@ pub fn get_item_properties(
         .map_err(Clone::clone)?
         .properties(id)
         .map_err(|error| error.to_string())
+}
+
+/// Opens a video in the computer's default video player. Lightfolder does
+/// not play video itself (v1 plan, section 8). Only videos can be opened
+/// this way, and only by their item number: the window never names a file.
+#[tauri::command(async)]
+pub fn open_video(state: State<'_, AppState>, id: u32) -> Result<(), String> {
+    let file = library(&state)?
+        .item_file(id)
+        .map_err(|error| error.to_string())?;
+    let Some((MediaKind::Video, path)) = file else {
+        return Err("That video is no longer in the library.".into());
+    };
+    if !path.is_file() {
+        return Err(format!("{} is no longer there.", path.display()));
+    }
+    open::that_detached(&path).map_err(|error| {
+        eprintln!("could not open {}: {error}", path.display());
+        "No program on this computer could be started to play it. Check that one is set to open this kind of video."
+            .to_owned()
+    })
+}
+
+/// The web pages the About box links to. The window can ask for one of
+/// these by name and for nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WebPage {
+    /// Where FFmpeg's source code can be downloaded.
+    FfmpegSource,
+    /// Lightfolder's own code, which holds the script that builds FFmpeg.
+    LightfolderCode,
+}
+
+impl WebPage {
+    fn address(self) -> &'static str {
+        match self {
+            WebPage::FfmpegSource => "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz",
+            WebPage::LightfolderCode => "https://github.com/andy2b2/Lightfolder",
+        }
+    }
+}
+
+/// Opens one of the About box's links in the computer's web browser.
+#[tauri::command(async)]
+pub fn open_web_page(page: WebPage) -> Result<(), String> {
+    open::that_detached(page.address()).map_err(|error| {
+        eprintln!("could not open {}: {error}", page.address());
+        "No web browser could be started.".to_owned()
+    })
 }
 
 /// Lowest byte first, which is how the UI's `Uint32Array` reads them on
@@ -327,6 +378,42 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Progress { done: 3, total: 9 }).unwrap(),
             serde_json::json!({ "done": 3, "total": 9 })
+        );
+    }
+
+    #[test]
+    fn the_about_boxs_links_are_asked_for_by_name() {
+        let page: WebPage = serde_json::from_str(r#""ffmpegSource""#).unwrap();
+        assert_eq!(page, WebPage::FfmpegSource);
+        let page: WebPage = serde_json::from_str(r#""lightfolderCode""#).unwrap();
+        assert_eq!(page, WebPage::LightfolderCode);
+        assert!(serde_json::from_str::<WebPage>(r#""https://example.com""#).is_err());
+    }
+
+    // The About box says where FFmpeg's source is. That must be the very
+    // source the helper program is built from.
+    #[test]
+    fn the_ffmpeg_source_linked_to_is_the_one_the_helper_is_built_from() {
+        let script = include_str!("../../scripts/ffmpeg/build.sh");
+        let version = script
+            .lines()
+            .find_map(|line| line.strip_prefix("VERSION="))
+            .expect("build.sh names FFmpeg's version");
+        assert_eq!(
+            WebPage::FfmpegSource.address(),
+            format!("https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz")
+        );
+        assert!(
+            script.contains("SOURCE_URL=\"https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz\"")
+        );
+    }
+
+    // The helper is installed beside the app's own program.
+    #[test]
+    fn the_video_helper_is_part_of_the_installed_app() {
+        assert_eq!(
+            tauri_config()["bundle"]["externalBin"],
+            serde_json::json!(["binaries/lightfolder-ffmpeg"])
         );
     }
 

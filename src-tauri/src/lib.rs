@@ -66,6 +66,8 @@ pub fn run() {
             commands::get_item_details,
             commands::request_thumbnails,
             commands::get_item_properties,
+            commands::open_video,
+            commands::open_web_page,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Lightfolder");
@@ -136,7 +138,7 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
                     ThumbEvent::Progress(progress) => app.emit(THUMBNAIL_PROGRESS, progress),
                 };
             }),
-            ThumbnailerOptions::default(),
+            thumbnailer_options(),
         )
         .map_err(|error| error.to_string())
     });
@@ -163,6 +165,27 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
         metadata.library_changed();
     }
     (library, thumbnailer, metadata)
+}
+
+/// The name of the program that opens videos: a small build of FFmpeg that
+/// is installed beside Lightfolder's own program (v1 plan, section 8).
+const VIDEO_HELPER: &str = if cfg!(windows) {
+    "lightfolder-ffmpeg.exe"
+} else {
+    "lightfolder-ffmpeg"
+};
+
+/// Videos get thumbnails if the helper program is where the installer puts
+/// it. Without it the app still works; video tiles stay as placeholders.
+fn thumbnailer_options() -> ThumbnailerOptions {
+    let helper = std::env::current_exe()
+        .ok()
+        .and_then(|program| Some(program.parent()?.join(VIDEO_HELPER)))
+        .filter(|helper| helper.is_file());
+    match helper {
+        Some(helper) => ThumbnailerOptions::default().with_video_helper(helper),
+        None => ThumbnailerOptions::default(),
+    }
 }
 
 /// Answers the window's request for one thumbnail. The address ends in the
