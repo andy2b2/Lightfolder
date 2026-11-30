@@ -3,6 +3,7 @@
 
 import { emit } from "@tauri-apps/api/event";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -32,10 +33,16 @@ const bigLibrary: Library = {
   ],
 };
 
+/**
+ * Opens the app. It opens sorted by date taken, and the stand-in core's
+ * items were taken in name order, so the tiles are in name order too.
+ */
 async function openApp(library: Library = bigLibrary) {
   const core = fakeCore(library);
   render(<App />);
-  const grid = await screen.findByRole("listbox", { name: "Photos and videos" });
+  const grid = await screen.findByRole("listbox", {
+    name: "Photos and videos",
+  });
   await waitForNames();
   return { core, grid };
 }
@@ -48,7 +55,9 @@ const selectedNames = () =>
     .filter((tile) => tile.getAttribute("aria-selected") === "true")
     .map((tile) => tile.getAttribute("aria-label"));
 const tile = (position: number) =>
-  tiles().find((tile) => tile.getAttribute("aria-posinset") === String(position))!;
+  tiles().find(
+    (tile) => tile.getAttribute("aria-posinset") === String(position),
+  )!;
 
 /** Waits until every tile on screen has its name. */
 async function waitForNames() {
@@ -111,7 +120,7 @@ test("the Sort box reverses the order", async () => {
   const { core } = await openApp();
 
   fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
-    target: { value: "1" },
+    target: { value: "name-z-a" },
   });
 
   await waitFor(() =>
@@ -264,7 +273,7 @@ test("the selection survives a change of sort order, and stays in view", async (
   expect(selectedNames()).toEqual(["IMG_0002.jpg"]);
 
   fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
-    target: { value: "1" },
+    target: { value: "name-z-a" },
   });
 
   // Reversed, the third item is third from the end.
@@ -286,13 +295,15 @@ test("clicking a folder shows just that folder and starts a fresh selection", as
   expect(tiles()).toHaveLength(12);
   expect(tileNames().slice(-2)).toEqual(["IMG_0012.jpg", "MOV_0010.mp4"]);
   expect(screen.queryByText(/selected$/)).toBeNull();
-  expect(screen.getByRole("button", { name: /^2018 \/ Skiing/ })).toHaveAttribute(
-    "aria-current",
-    "true",
-  );
+  expect(
+    screen.getByRole("button", { name: /^2018 \/ Skiing/ }),
+  ).toHaveAttribute("aria-current", "true");
   expect(callsTo(core, "get_view_items").at(-1)).toEqual([
     "get_view_items",
-    { view: { kind: "folder", folderId: 11 }, sort: { by: "name", descending: false } },
+    {
+      view: { kind: "folder", folderId: 11 },
+      sort: { by: "date", descending: false },
+    },
   ]);
 
   fireEvent.click(screen.getByRole("button", { name: /^All photos/ }));
@@ -374,7 +385,9 @@ test("a folder with nothing in it yet says so instead of showing an empty grid",
 
   render(<App />);
 
-  expect(await screen.findByRole("heading", { name: "Scanning…" })).toBeInTheDocument();
+  expect(
+    await screen.findByRole("heading", { name: "Scanning…" }),
+  ).toBeInTheDocument();
   expect(screen.queryByRole("listbox")).toBeNull();
 });
 
@@ -385,7 +398,9 @@ async function openSkiing(prepare?: (core: FakeCore) => void) {
   const core = fakeCore(bigLibrary);
   prepare?.(core);
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: /^2018 \/ Skiing/ }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^2018 \/ Skiing/ }),
+  );
   await screen.findByText("12 items");
   await waitForNames();
   return core;
@@ -412,7 +427,9 @@ test("a photo's tile loads its thumbnail from the core, and a video's does not",
   fireEvent.load(imageOf(photo)!);
   expect(photo.querySelector(".tile-picture")).toHaveClass("has-image");
 
-  expect(imageOf(screen.getByRole("option", { name: "MOV_0010.mp4" }))).toBeNull();
+  expect(
+    imageOf(screen.getByRole("option", { name: "MOV_0010.mp4" })),
+  ).toBeNull();
 });
 
 test("the core is told which tiles are on screen, which are near, and the open folder", async () => {
@@ -428,7 +445,9 @@ test("the core is told which tiles are on screen, which are near, and the open f
 
   // Row 1,001 exactly at the top: each row is 190 pixels, after an 8 pixel edge.
   scrollTo(grid, 190 * 1000 + 8);
-  await waitFor(() => expect(thumbnailRequests(core).length).toBeGreaterThan(1));
+  await waitFor(() =>
+    expect(thumbnailRequests(core).length).toBeGreaterThan(1),
+  );
   const latest = thumbnailRequests(core).at(-1)!;
   expect(latest.visible).toHaveLength(16);
   // Rows above as well as below, and none of the tiles from the top.
@@ -436,7 +455,9 @@ test("the core is told which tiles are on screen, which are near, and the open f
   expect(latest.visible.some((id) => first.visible.includes(id))).toBe(false);
 
   fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
-  await waitFor(() => expect(thumbnailRequests(core).at(-1)!.folderId).toBe(11));
+  await waitFor(() =>
+    expect(thumbnailRequests(core).at(-1)!.folderId).toBe(11),
+  );
 });
 
 test("a tile that scrolls out of the grid lets go of its picture", async () => {
@@ -458,20 +479,61 @@ test("a tile that scrolls out of the grid lets go of its picture", async () => {
 });
 
 test("a thumbnail still being made appears when the core says it is ready", async () => {
-  await openSkiing((core) => {
+  const core = await openSkiing((core) => {
     core.thumbStateOf = () => "pending";
   });
   const photo = screen.getByRole("option", { name: "IMG_0003.jpg" });
   await waitFor(() => expect(photo).toHaveAttribute("data-thumb", "pending"));
   expect(imageOf(photo)).toBeNull();
 
-  await emit("thumbnails-changed", [{ id: 3, state: "ready", version: 77 }]);
+  await emit("thumbnails-changed", [
+    { id: 3, state: "ready", version: 77, seq: core.newsSeq() },
+  ]);
 
   await waitFor(() =>
     expect(imageOf(photo)).toHaveAttribute("src", "thumb://localhost/3?v=77"),
   );
   // Its neighbours are still waiting.
-  expect(imageOf(screen.getByRole("option", { name: "IMG_0004.jpg" }))).toBeNull();
+  expect(
+    imageOf(screen.getByRole("option", { name: "IMG_0004.jpg" })),
+  ).toBeNull();
+});
+
+// The core's answer and its news travel separately. A damaged file fails
+// so quickly that the news often wins the race.
+test("news that overtakes the answer it follows is not undone by that answer", async () => {
+  const core = await openSkiing((core) => {
+    core.thumbStateOf = () => "pending";
+  });
+  const damaged = () => screen.getByRole("option", { name: /^IMG_0003\.jpg/ });
+  const fine = () => screen.getByRole("option", { name: "IMG_0004.jpg" });
+  await waitFor(() => expect(damaged()).toHaveAttribute("data-thumb", "pending"));
+
+  // A new order makes the grid ask again. This answer is held back.
+  let answer = () => {};
+  core.delayThumbnailAnswer = new Promise((resolve) => {
+    answer = resolve;
+  });
+  const asked = thumbnailRequests(core).length;
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
+    target: { value: "name-z-a" },
+  });
+  await waitFor(() => expect(thumbnailRequests(core)).toHaveLength(asked + 1));
+
+  // The answer says both are still waiting, but is on its way when the
+  // news of both, which is newer, arrives.
+  await emit("thumbnails-changed", [
+    { id: 3, state: "failed", version: 0, seq: core.newsSeq() },
+    { id: 4, state: "ready", version: 77, seq: core.newsSeq() },
+  ]);
+  await waitFor(() => expect(damaged()).toHaveAttribute("data-thumb", "failed"));
+  await act(async () => answer());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(damaged()).toHaveAttribute("data-thumb", "failed");
+  expect(imageOf(fine())).toHaveAttribute("src", "thumb://localhost/4?v=77");
+  // The core was not asked again: it has said its last word.
+  expect(thumbnailRequests(core)).toHaveLength(asked + 1);
 });
 
 test("an online-only file shows a cloud, says why, and is asked about again later", async () => {

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
+use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::thumbs::ThumbInfo;
 use lightfolder_core::views::{ItemDetails, Sort, View};
 use serde::Serialize;
@@ -124,6 +125,9 @@ pub fn get_item_details(
 /// Returns what each tile should show now. Thumbnails still to be made are
 /// started, the visible ones first, and announced as they finish. Tiles
 /// asked for last time and not this time are dropped from the queue.
+///
+/// The files of the visible tiles also have their details read ahead of
+/// the rest of the library.
 #[tauri::command(async)]
 pub fn request_thumbnails(
     state: State<'_, AppState>,
@@ -131,11 +135,33 @@ pub fn request_thumbnails(
     nearby: Vec<u32>,
     folder_id: Option<i64>,
 ) -> Result<Vec<ThumbInfo>, String> {
+    if let Ok(metadata) = &state.metadata {
+        // If this fails the tiles still get their thumbnails; the details
+        // are read with the rest of the library.
+        let _ = metadata.look_at(&visible, folder_id);
+    }
     state
         .thumbnailer
         .as_ref()
         .map_err(Clone::clone)?
         .request(&visible, &nearby, folder_id)
+        .map_err(|error| error.to_string())
+}
+
+/// Everything the properties panel shows about one item, or nothing if the
+/// item is no longer in the library. If the item's file has not been read
+/// yet it is read now, unless its contents are online only: such a file is
+/// never opened.
+#[tauri::command(async)]
+pub fn get_item_properties(
+    state: State<'_, AppState>,
+    id: u32,
+) -> Result<Option<ItemProperties>, String> {
+    state
+        .metadata
+        .as_ref()
+        .map_err(Clone::clone)?
+        .properties(id)
         .map_err(|error| error.to_string())
 }
 
@@ -207,18 +233,20 @@ mod tests {
                 id: 7,
                 state: ThumbState::Ready,
                 version: 1_700_000_000_123,
+                seq: 41,
             },
             ThumbInfo {
                 id: 8,
                 state: ThumbState::Cloud,
                 version: 0,
+                seq: 42,
             },
         ];
         assert_eq!(
             serde_json::to_value(tiles).unwrap(),
             serde_json::json!([
-                { "id": 7, "state": "ready", "version": 1_700_000_000_123u64 },
-                { "id": 8, "state": "cloud", "version": 0 },
+                { "id": 7, "state": "ready", "version": 1_700_000_000_123u64, "seq": 41 },
+                { "id": 8, "state": "cloud", "version": 0, "seq": 42 },
             ])
         );
         for (state, name) in [
@@ -227,6 +255,74 @@ mod tests {
             (ThumbState::Unsupported, "unsupported"),
         ] {
             assert_eq!(serde_json::to_value(state).unwrap(), name);
+        }
+        assert_eq!(
+            serde_json::to_value(Progress { done: 3, total: 9 }).unwrap(),
+            serde_json::json!({ "done": 3, "total": 9 })
+        );
+    }
+
+    #[test]
+    fn item_properties_reach_the_ui_in_the_agreed_shape() {
+        use lightfolder_core::media::MediaKind;
+        use lightfolder_core::metadata::{DateSource, DetailsState, Progress};
+
+        let properties = ItemProperties {
+            id: 7,
+            name: "IMG_2041.jpg".into(),
+            kind: MediaKind::Photo,
+            folder: "/photos/2019/Lisbon".into(),
+            size: 4_200_000,
+            details: DetailsState::Read,
+            date_ms: 1_552_399_509_000,
+            date_source: DateSource::Taken,
+            width: Some(4032),
+            height: Some(3024),
+            duration_ms: None,
+            camera: Some("Canon EOS 5D Mark II".into()),
+            lens: Some("EF24-105mm f/4L IS USM".into()),
+            exposure_seconds: Some(0.004),
+            f_number: Some(2.8),
+            iso: Some(100),
+            focal_length_mm: Some(50.0),
+            latitude: Some(38.7223),
+            longitude: Some(-9.1393),
+        };
+        assert_eq!(
+            serde_json::to_value(properties).unwrap(),
+            serde_json::json!({
+                "id": 7,
+                "name": "IMG_2041.jpg",
+                "kind": "photo",
+                "folder": "/photos/2019/Lisbon",
+                "size": 4_200_000,
+                "details": "read",
+                "dateMs": 1_552_399_509_000i64,
+                "dateSource": "taken",
+                "width": 4032,
+                "height": 3024,
+                "durationMs": null,
+                "camera": "Canon EOS 5D Mark II",
+                "lens": "EF24-105mm f/4L IS USM",
+                "exposureSeconds": 0.004,
+                "fNumber": 2.8,
+                "iso": 100,
+                "focalLengthMm": 50.0,
+                "latitude": 38.7223,
+                "longitude": -9.1393,
+            })
+        );
+        for (state, name) in [
+            (DetailsState::Cloud, "cloud"),
+            (DetailsState::Unreadable, "unreadable"),
+        ] {
+            assert_eq!(serde_json::to_value(state).unwrap(), name);
+        }
+        for (source, name) in [
+            (DateSource::Recorded, "recorded"),
+            (DateSource::Modified, "modified"),
+        ] {
+            assert_eq!(serde_json::to_value(source).unwrap(), name);
         }
         assert_eq!(
             serde_json::to_value(Progress { done: 3, total: 9 }).unwrap(),

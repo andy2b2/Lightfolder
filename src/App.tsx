@@ -11,18 +11,51 @@ import {
 import FolderList from "./FolderList";
 import { countOf } from "./format";
 import Grid from "./Grid";
+import PropertiesPanel from "./PropertiesPanel";
 import RemoveFolderDialog from "./RemoveFolderDialog";
 import { keepOnlyInView, NO_SELECTION, type Selection } from "./selection";
+import { useDetailsProgress } from "./useDetails";
 import { useLibrary } from "./useLibrary";
 import { useThumbnailProgress } from "./useThumbnails";
 import { useView } from "./useView";
 
 const ALL_PHOTOS: View = { kind: "all" };
 
-/** The choices in the Sort box, in the order shown. */
-const SORTS: { label: string; sort: Sort }[] = [
-  { label: "Name, A to Z", sort: { by: "name", descending: false } },
-  { label: "Name, Z to A", sort: { by: "name", descending: true } },
+/**
+ * The choices in the Sort box, in the order shown. The first is the one
+ * the app opens with.
+ */
+const SORTS: { key: string; label: string; sort: Sort }[] = [
+  {
+    key: "date-oldest",
+    label: "Date taken, oldest first",
+    sort: { by: "date", descending: false },
+  },
+  {
+    key: "date-newest",
+    label: "Date taken, newest first",
+    sort: { by: "date", descending: true },
+  },
+  {
+    key: "name-a-z",
+    label: "Name, A to Z",
+    sort: { by: "name", descending: false },
+  },
+  {
+    key: "name-z-a",
+    label: "Name, Z to A",
+    sort: { by: "name", descending: true },
+  },
+  {
+    key: "size-smallest",
+    label: "Size, smallest first",
+    sort: { by: "size", descending: false },
+  },
+  {
+    key: "size-largest",
+    label: "Size, largest first",
+    sort: { by: "size", descending: true },
+  },
 ];
 
 /** Thumbnail sizes the slider offers, in pixels. */
@@ -32,11 +65,13 @@ export default function App() {
   const appInfo = useAppInfo();
   const { library, error } = useLibrary();
   const thumbnailProgress = useThumbnailProgress();
+  const details = useDetailsProgress();
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
   const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
-  const [sortChoice, setSortChoice] = useState(0);
+  const [sortKey, setSortKey] = useState(SORTS[0].key);
+  const [propertiesShown, setPropertiesShown] = useState(true);
   const [tileSize, setTileSize] = useState(TILE_SIZE.initial);
   const [selection, setSelection] = useState<Selection>(NO_SELECTION);
 
@@ -49,10 +84,13 @@ export default function App() {
     )
       ? ALL_PHOTOS
       : openedView;
+  const sort = (SORTS.find(({ key }) => key === sortKey) ?? SORTS[0]).sort;
   const { loaded, error: viewError } = useView(
     view,
-    SORTS[sortChoice].sort,
+    sort,
     library,
+    // Dates change as files are read, and with them the order by date.
+    sort.by === "date" ? details.version : 0,
   );
   const ids = loaded?.ids;
 
@@ -119,17 +157,25 @@ export default function App() {
         <label className="toolbar-control">
           Sort
           <select
-            value={sortChoice}
-            onChange={(event) => setSortChoice(Number(event.target.value))}
+            value={sortKey}
+            onChange={(event) => setSortKey(event.target.value)}
           >
-            {SORTS.map(({ label }, choice) => (
-              <option key={label} value={choice}>
+            {SORTS.map(({ key, label }) => (
+              <option key={key} value={key}>
                 {label}
               </option>
             ))}
           </select>
         </label>
-        <label className="toolbar-control toolbar-end">
+        <button
+          type="button"
+          className="toolbar-end"
+          aria-pressed={propertiesShown}
+          onClick={() => setPropertiesShown((shown) => !shown)}
+        >
+          Properties
+        </button>
+        <label className="toolbar-control">
           Size
           <input
             type="range"
@@ -193,6 +239,13 @@ export default function App() {
             />
           )}
         </main>
+
+        {propertiesShown && (
+          <PropertiesPanel
+            selection={selection}
+            detailsVersion={details.version}
+          />
+        )}
       </div>
 
       <footer className="status-bar">
@@ -211,6 +264,12 @@ export default function App() {
             ? `Scanning… ${countOf(filesFoundSoFar, "file", "files")} found`
             : ""}
         </span>
+        {details.progress && (
+          <span>
+            Reading details {details.progress.done.toLocaleString("en-US")} of{" "}
+            {details.progress.total.toLocaleString("en-US")}
+          </span>
+        )}
         {thumbnailProgress && (
           <span>
             Making thumbnails {thumbnailProgress.done.toLocaleString("en-US")}{" "}

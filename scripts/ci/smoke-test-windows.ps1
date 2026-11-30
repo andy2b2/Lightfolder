@@ -122,12 +122,14 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
 
   $online = @()
   if ($env:GRID_LIBRARY) {
-    # The first photo of every third folder. In name order these are spread
-    # through the first screens of "All photos".
-    $first = @(Get-ChildItem $env:GRID_LIBRARY -Recurse -File -Filter 'IMG_0001.jpg' | Sort-Object FullName)
-    for ($i = 1; $i -lt $first.Count; $i += 3) {
-      $first[$i].Attributes = $first[$i].Attributes -bor [System.IO.FileAttributes]::Offline
-      $online += $first[$i]
+    # Every second JPEG among the first 16 photos of every folder. The grid
+    # opens in date order, which shows one folder after another, so
+    # whichever folder is oldest has some of these on the first screen.
+    $marked = @(Get-ChildItem $env:GRID_LIBRARY -Recurse -File -Filter 'IMG_00*.jpg' |
+      Where-Object { $_.BaseName -match '^IMG_00(0[2468]|1[0246])$' })
+    foreach ($file in $marked) {
+      $file.Attributes = $file.Attributes -bor [System.IO.FileAttributes]::Offline
+      $online += $file
     }
     Write-Note "Marked $($online.Count) photos as online only"
   }

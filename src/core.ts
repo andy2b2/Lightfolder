@@ -47,7 +47,11 @@ export type AddFolderResult =
 export type View = { kind: "all" } | { kind: "folder"; folderId: number };
 
 export interface Sort {
-  by: "name";
+  /**
+   * `date` is the date taken; for a video, its recording date; for a file
+   * that holds neither, its modified time.
+   */
+  by: "date" | "name" | "size";
   descending: boolean;
 }
 
@@ -69,19 +73,80 @@ export interface ItemDetails {
  *   on this computer.
  * - `unsupported`: a kind of file that has no thumbnails yet.
  */
-export type ThumbState = "ready" | "pending" | "failed" | "cloud" | "unsupported";
+export type ThumbState =
+  "ready" | "pending" | "failed" | "cloud" | "unsupported";
 
 export interface ThumbInfo {
   id: number;
   state: ThumbState;
   /** Different for each thumbnail an item has had. 0 unless `ready`. */
   version: number;
+  /**
+   * Goes up with everything the core says about thumbnails. An answer to
+   * `requestThumbnails` and the news from `onThumbnailsChanged` can arrive
+   * in either order; of two things said about one item, the one with the
+   * higher number is the newer.
+   */
+  seq: number;
 }
 
 /** How far the background thumbnail work has got. */
 export interface ThumbnailProgress {
   done: number;
   total: number;
+}
+
+/** How far the background reading of what is inside each file has got. */
+export interface DetailsProgress {
+  done: number;
+  total: number;
+}
+
+/**
+ * Everything the properties panel shows about one item. What the file does
+ * not say is `null`.
+ */
+export interface ItemProperties {
+  id: number;
+  name: string;
+  kind: "photo" | "video";
+  /** The full path of the folder the file is in. */
+  folder: string;
+  /** In bytes. */
+  size: number;
+  /**
+   * - `read`: the file has been read.
+   * - `cloud`: its contents are online only (OneDrive, iCloud). Lightfolder
+   *   never downloads it, so nothing from inside the file is known.
+   * - `unreadable`: it could not be opened just now.
+   */
+  details: "read" | "cloud" | "unreadable";
+  /**
+   * The date the item is sorted by, as the clock on the wall showed it:
+   * milliseconds from the start of 1970 to that date and time of day, with
+   * no time zone. Show it with `formatDateTime`.
+   */
+  dateMs: number;
+  /**
+   * Where that date came from: the date `taken` written by the camera, the
+   * date a video was `recorded`, or the file's `modified` time because the
+   * file holds no date of its own (or has not been read).
+   */
+  dateSource: "taken" | "recorded" | "modified";
+  /** In pixels, the right way up. */
+  width: number | null;
+  height: number | null;
+  /** A video's length in milliseconds. */
+  durationMs: number | null;
+  camera: string | null;
+  lens: string | null;
+  exposureSeconds: number | null;
+  fNumber: number | null;
+  iso: number | null;
+  focalLengthMm: number | null;
+  /** In degrees; north and east are positive. */
+  latitude: number | null;
+  longitude: number | null;
 }
 
 export function getAppInfo(): Promise<AppInfo> {
@@ -119,7 +184,9 @@ export async function getViewItems(
   // the fast route, Tauri falls back to sending them as a list of numbers,
   // one per byte.
   const bytes =
-    answer instanceof ArrayBuffer ? new Uint8Array(answer) : Uint8Array.from(answer);
+    answer instanceof ArrayBuffer
+      ? new Uint8Array(answer)
+      : Uint8Array.from(answer);
   return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
 }
 
@@ -141,7 +208,35 @@ export function requestThumbnails(
   nearby: number[],
   folderId: number | null,
 ): Promise<ThumbInfo[]> {
-  return invoke<ThumbInfo[]>("request_thumbnails", { visible, nearby, folderId });
+  return invoke<ThumbInfo[]>("request_thumbnails", {
+    visible,
+    nearby,
+    folderId,
+  });
+}
+
+/**
+ * Everything the properties panel shows about one item, or `null` if it is
+ * no longer in the library. If the item's file has not been read yet the
+ * core reads it now, unless its contents are online only.
+ */
+export function getItemProperties(id: number): Promise<ItemProperties | null> {
+  return invoke<ItemProperties | null>("get_item_properties", { id });
+}
+
+/**
+ * Calls `onProgress` each time more files have had their details read.
+ * Items may sort differently by date afterwards.
+ */
+export function onDetailsProgress(
+  onProgress: (progress: DetailsProgress) => void,
+): () => void {
+  const listening = listen<DetailsProgress>("details-progress", (event) =>
+    onProgress(event.payload),
+  );
+  return () => {
+    listening.then((stop) => stop()).catch(() => {});
+  };
 }
 
 /**

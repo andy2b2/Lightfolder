@@ -207,6 +207,75 @@ mod platform {
     }
 }
 
+/// A disk for tests, shared by everything that opens photo files.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::collections::HashSet;
+    use std::io;
+    use std::path::Path;
+    use std::sync::{Condvar, Mutex};
+
+    use super::{Disk, Opened, RealDisk};
+
+    /// The real disk, with three additions: named files can be made to look
+    /// cloud-only, every file opened is written down, and opening can be held
+    /// up until the test lets it go.
+    #[derive(Default)]
+    pub(crate) struct TestDisk {
+        cloud_only: Mutex<HashSet<String>>,
+        opened: Mutex<Vec<String>>,
+        held: Mutex<bool>,
+        released: Condvar,
+    }
+
+    impl TestDisk {
+        fn name(path: &Path) -> String {
+            path.file_name().unwrap().to_string_lossy().into_owned()
+        }
+
+        fn is_marked(&self, path: &Path) -> bool {
+            self.cloud_only.lock().unwrap().contains(&Self::name(path))
+        }
+
+        pub(crate) fn mark_cloud_only(&self, name: &str) {
+            self.cloud_only.lock().unwrap().insert(name.to_owned());
+        }
+
+        pub(crate) fn download(&self, name: &str) {
+            self.cloud_only.lock().unwrap().remove(name);
+        }
+
+        pub(crate) fn opened(&self) -> Vec<String> {
+            self.opened.lock().unwrap().clone()
+        }
+
+        pub(crate) fn hold(&self) {
+            *self.held.lock().unwrap() = true;
+        }
+
+        pub(crate) fn release(&self) {
+            *self.held.lock().unwrap() = false;
+            self.released.notify_all();
+        }
+    }
+
+    impl Disk for TestDisk {
+        fn open(&self, path: &Path) -> io::Result<Opened> {
+            if self.is_marked(path) {
+                return Ok(Opened::CloudOnly);
+            }
+            self.opened.lock().unwrap().push(Self::name(path));
+            let held = self.held.lock().unwrap();
+            drop(self.released.wait_while(held, |held| *held).unwrap());
+            RealDisk.open(path)
+        }
+
+        fn is_cloud_only(&self, path: &Path) -> io::Result<bool> {
+            Ok(self.is_marked(path))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

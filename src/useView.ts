@@ -31,7 +31,8 @@ function sameItems(a: Uint32Array, b: Uint32Array): boolean {
 
 /**
  * Keeps the list of items for a view up to date: asks the core when the
- * view or sort changes, and again whenever the library changes.
+ * view or sort changes, and again whenever the library changes or `refresh`
+ * does.
  *
  * The previous list stays in place until the new one arrives, and is kept
  * as the very same object when nothing in it changed, so the grid does not
@@ -41,6 +42,7 @@ export function useView(
   view: View,
   sort: Sort,
   library: Library | null,
+  refresh = 0,
 ): ViewState {
   const [state, setState] = useState<ViewState>({ loaded: null, error: null });
   const key = viewKey(view, sort);
@@ -66,7 +68,7 @@ export function useView(
     };
     // `key` stands in for `view` and `sort`, which are new objects each time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, library]);
+  }, [key, library, refresh]);
 
   return state;
 }

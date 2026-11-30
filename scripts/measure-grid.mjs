@@ -205,7 +205,26 @@ function jumpAndTime(jumps, what, done) {
         times.push(performance.now() - started);
         requestAnimationFrame(next);
       } else if (performance.now() - started > 20000) {
-        done({ error: `tiles had no ${what} 20 seconds after jump ${jump}` });
+        // Say what the tiles were showing, to help find out why.
+        const showing = {};
+        const waiting = [];
+        for (const tile of onScreen) {
+          if (!tile.dataset.thumb || tile.dataset.thumb === "pending") {
+            waiting.push(`${tile.getAttribute("aria-label")} (item ${tile.id})`);
+          }
+          const state =
+            tile.getAttribute("aria-label") === "Loading"
+              ? "no name"
+              : tile.dataset.thumb === "ready" && !tile.querySelector(".tile-picture.has-image")
+                ? "ready, picture not loaded"
+                : (tile.dataset.thumb ?? "no answer from the core");
+          showing[state] = (showing[state] ?? 0) + 1;
+        }
+        const summary = Object.entries(showing)
+          .map(([state, count]) => `${count} ${state}`)
+          .join(", ");
+        const names = waiting.length > 0 ? `; waiting for ${waiting.slice(0, 5).join(", ")}` : "";
+        done({ error: `tiles had no ${what} 20 seconds after jump ${jump} (${summary}${names})` });
       } else {
         requestAnimationFrame(check);
       }
@@ -259,8 +278,12 @@ function timeUntilShown(action, done) {
     box.dispatchEvent(new Event("change", { bubbles: true }));
   };
   const actions = {
-    sortZtoA: { run: () => chooseSort("1"), changes: firstItemId },
-    sortAtoZ: { run: () => chooseSort("0"), changes: firstItemId },
+    sortZtoA: { run: () => chooseSort("name-z-a"), changes: firstItemId },
+    sortAtoZ: { run: () => chooseSort("name-a-z"), changes: firstItemId },
+    sortNewest: { run: () => chooseSort("date-newest"), changes: firstItemId },
+    sortOldest: { run: () => chooseSort("date-oldest"), changes: firstItemId },
+    sortLargest: { run: () => chooseSort("size-largest"), changes: firstItemId },
+    sortSmallest: { run: () => chooseSort("size-smallest"), changes: firstItemId },
     openBiggestFolder: {
       run: () => {
         const rows = [...document.querySelectorAll(".folder-list li button")];
@@ -485,8 +508,12 @@ async function main() {
 
     say("Time until the window shows the result (target: under 200 ms):");
     const timings = [
-      ["Sort, Z to A", "sortZtoA"],
-      ["Sort, A to Z", "sortAtoZ"],
+      ["Sort by date taken, newest first", "sortNewest"],
+      ["Sort by name, Z to A", "sortZtoA"],
+      ["Sort by name, A to Z", "sortAtoZ"],
+      ["Sort by size, largest first", "sortLargest"],
+      ["Sort by size, smallest first", "sortSmallest"],
+      ["Sort by date taken, oldest first", "sortOldest"],
       ["Open the biggest folder", "openBiggestFolder"],
       ["Open All photos", "openAllPhotos"],
       ["Select all", "selectAll"],
@@ -502,11 +529,18 @@ async function main() {
       }
     }
     must(await inWindow(timeUntilShown, "selectNothing"));
-    if (items > 1 && firstTiles.sortZtoA === firstTiles.sortAtoZ) {
-      fail(`both sort orders start with ${firstTiles.sortAtoZ}; sorting did not change the order shown.`);
+    for (const [one, other] of [
+      ["sortZtoA", "sortAtoZ"],
+      ["sortNewest", "sortOldest"],
+      ["sortLargest", "sortSmallest"],
+    ]) {
+      if (items > 1 && firstTiles[one] === firstTiles[other]) {
+        fail(`${one} and ${other} both start with ${firstTiles[one]}; sorting did not change the order shown.`);
+      }
     }
-    if (firstTiles.sortAtoZ !== seen.firstTile) {
-      fail(`sorting A to Z again starts with ${firstTiles.sortAtoZ}, not ${seen.firstTile} as at the start.`);
+    // The app opens sorted by date taken, oldest first.
+    if (firstTiles.sortOldest !== seen.firstTile) {
+      fail(`sorting by date, oldest first, again starts with ${firstTiles.sortOldest}, not ${seen.firstTile} as at the start.`);
     }
 
     if (options.screenshot) {

@@ -5,64 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use image::{ImageFormat, Rgb, RgbImage};
 
 use super::*;
-
-/// The real disk, with three additions: named files can be made to look
-/// cloud-only, every file opened is written down, and opening can be held
-/// up until the test lets it go.
-#[derive(Default)]
-struct TestDisk {
-    cloud_only: Mutex<HashSet<String>>,
-    opened: Mutex<Vec<String>>,
-    held: Mutex<bool>,
-    released: Condvar,
-}
-
-impl TestDisk {
-    fn name(path: &Path) -> String {
-        path.file_name().unwrap().to_string_lossy().into_owned()
-    }
-
-    fn is_marked(&self, path: &Path) -> bool {
-        self.cloud_only.lock().unwrap().contains(&Self::name(path))
-    }
-
-    fn mark_cloud_only(&self, name: &str) {
-        self.cloud_only.lock().unwrap().insert(name.to_owned());
-    }
-
-    fn download(&self, name: &str) {
-        self.cloud_only.lock().unwrap().remove(name);
-    }
-
-    fn opened(&self) -> Vec<String> {
-        self.opened.lock().unwrap().clone()
-    }
-
-    fn hold(&self) {
-        *self.held.lock().unwrap() = true;
-    }
-
-    fn release(&self) {
-        *self.held.lock().unwrap() = false;
-        self.released.notify_all();
-    }
-}
-
-impl Disk for TestDisk {
-    fn open(&self, path: &Path) -> io::Result<Opened> {
-        if self.is_marked(path) {
-            return Ok(Opened::CloudOnly);
-        }
-        self.opened.lock().unwrap().push(Self::name(path));
-        let held = self.held.lock().unwrap();
-        drop(self.released.wait_while(held, |held| *held).unwrap());
-        RealDisk.open(path)
-    }
-
-    fn is_cloud_only(&self, path: &Path) -> io::Result<bool> {
-        Ok(self.is_marked(path))
-    }
-}
+use crate::disk::testing::TestDisk;
 
 struct Fixture {
     folder: tempfile::TempDir,
@@ -232,6 +175,41 @@ fn tiles_on_screen_get_thumbnails_and_the_window_is_told() {
     thumbnailer.shutdown();
 }
 
+/// An answer and the news of a finished thumbnail reach the window by
+/// different routes, so the window may get them in either order. The
+/// numbers on them say which is the newer.
+#[test]
+fn answers_and_news_are_numbered_in_the_order_they_were_made() {
+    let fixture = Fixture::new(&[
+        ("a.jpg", picture(800, 600, [200, 30, 30])),
+        ("broken.jpg", b"this is not a picture".to_vec()),
+    ]);
+    let (a, broken) = (fixture.id("a.jpg"), fixture.id("broken.jpg"));
+    let thumbnailer = fixture.thumbnailer(2, false);
+
+    let answer = thumbnailer.request(&[a, broken], &[], None).unwrap();
+    assert!(answer.iter().all(|tile| tile.state == ThumbState::Pending));
+    let answered = answer[0].seq;
+    assert!(answer.iter().all(|tile| tile.seq == answered));
+
+    // The news that follows is newer than the answer, whichever of the two
+    // the window receives first.
+    thumbnailer.wait_until_idle();
+    let told = fixture.told();
+    assert_eq!(
+        states(&told),
+        in_order([(a, ThumbState::Ready), (broken, ThumbState::Failed)])
+    );
+    assert!(told.iter().all(|tile| tile.seq > answered));
+    assert_ne!(told[0].seq, told[1].seq);
+
+    // And a later answer is newer than that news.
+    let again = thumbnailer.request(&[a, broken], &[], None).unwrap();
+    let newest_news = told.iter().map(|tile| tile.seq).max().unwrap();
+    assert!(again.iter().all(|tile| tile.seq > newest_news));
+    thumbnailer.shutdown();
+}
+
 #[test]
 fn thumbnails_are_kept_between_runs_and_not_made_twice() {
     let fixture = Fixture::new(&[("a.jpg", picture(800, 600, [200, 30, 30]))]);
@@ -348,11 +326,11 @@ fn a_cloud_only_file_is_never_opened_and_gets_its_thumbnail_once_downloaded() {
     // The user (not Lightfolder) brings the file onto this computer.
     fixture.disk.download("online.jpg");
     let answer = thumbnailer.request(&[here, online], &[], None).unwrap();
-    assert!(answer.contains(&ThumbInfo {
-        id: online,
-        state: ThumbState::Cloud,
-        version: 0
-    }));
+    assert!(
+        answer
+            .iter()
+            .any(|tile| tile.id == online && tile.state == ThumbState::Cloud)
+    );
     thumbnailer.wait_until_idle();
     assert_eq!(states(&fixture.told()), [(online, ThumbState::Ready)]);
     assert!(thumbnailer.picture(online).unwrap().is_some());

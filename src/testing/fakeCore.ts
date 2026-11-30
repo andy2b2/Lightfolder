@@ -5,6 +5,7 @@ import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import type {
   AddFolderResult,
   ItemDetails,
+  ItemProperties,
   Library,
   Sort,
   ThumbInfo,
@@ -20,18 +21,53 @@ export interface FakeCore {
    * photo has one and no video does.
    */
   thumbStateOf: (item: ItemDetails) => ThumbState;
+  /**
+   * What the core says about an item for the properties panel. To begin
+   * with, every photo was taken with the same camera a minute after the
+   * one before, and every video is 42 seconds long. A test may answer
+   * with a promise to make the core slow.
+   */
+  propertiesOf: (
+    item: FakeItem,
+  ) => ItemProperties | null | Promise<ItemProperties | null>;
+  /**
+   * The number on the last thumbnail answer. News a test sends with
+   * `emit("thumbnails-changed", …)` should carry a higher `seq`, as the
+   * real core's does; `newsSeq()` gives one.
+   */
+  lastSeq: number;
+  newsSeq: () => number;
+  /**
+   * When set, answers about thumbnails are held back until this settles,
+   * as when the news of a finished thumbnail overtakes the answer.
+   */
+  delayThumbnailAnswer: Promise<void> | null;
   /** Every call the UI made, as [command, arguments]. */
   calls: [string, unknown][];
+  /** The invented items, for tests that change one. */
+  items: () => FakeItem[];
 }
 
-interface FakeItem extends ItemDetails {
+export interface FakeItem extends ItemDetails {
   folderId: number;
+  /** The full path of the folder. */
+  folder: string;
+  size: number;
+  /** The date it is sorted by. Tests may change it. */
+  dateMs: number;
 }
+
+/** 12 March 2019, 14:05:09: when the first invented item was taken. */
+export const FIRST_DATE_MS = Date.UTC(2019, 2, 12, 14, 5, 9);
 
 /**
  * Invents the items a library would hold: each folder gets as many as its
  * count says, named IMG_0001.jpg and up, with every tenth one a video.
  * Item numbers run 1, 2, 3 and so on through the folders in order.
+ *
+ * The photos were taken in the order of their names, a minute apart, and
+ * the videos after all the photos, so sorting by date gives the same order
+ * as sorting by name. Sizes go up and down with no pattern.
  */
 function itemsOf(library: Library): FakeItem[] {
   const items: FakeItem[] = [];
@@ -40,11 +76,18 @@ function itemsOf(library: Library): FakeItem[] {
       for (let number = 1; number <= folder.itemCount; number++) {
         const video = number % 10 === 0;
         const padded = String(number).padStart(4, "0");
+        const id = items.length + 1;
         items.push({
-          id: items.length + 1,
+          id,
           name: video ? `MOV_${padded}.mp4` : `IMG_${padded}.jpg`,
           kind: video ? "video" : "photo",
           folderId: folder.id,
+          folder: [libraryFolder.path, ...folder.relPath.split("/")]
+            .filter((part) => part !== "")
+            .join("/"),
+          size: 1_000_000 + ((id * 7919) % 5000) * 1000,
+          dateMs:
+            FIRST_DATE_MS + ((video ? 1_000_000 : 0) + number - 1) * 60_000,
         });
       }
     }
@@ -60,18 +103,46 @@ export function fakeCore(library: Library): FakeCore {
     library,
     addFolderResult: { outcome: "cancelled" },
     thumbStateOf: (item) => (item.kind === "photo" ? "ready" : "unsupported"),
+    propertiesOf: (item) => ({
+      id: item.id,
+      name: item.name,
+      kind: item.kind,
+      folder: item.folder,
+      size: item.size,
+      details: "read",
+      dateMs: item.dateMs,
+      dateSource: item.kind === "photo" ? "taken" : "recorded",
+      width: item.kind === "photo" ? 4032 : 1920,
+      height: item.kind === "photo" ? 3024 : 1080,
+      durationMs: item.kind === "photo" ? null : 42_000,
+      camera: item.kind === "photo" ? "Canon EOS 5D Mark II" : null,
+      lens: item.kind === "photo" ? "EF24-105mm f/4L IS USM" : null,
+      exposureSeconds: item.kind === "photo" ? 1 / 250 : null,
+      fNumber: item.kind === "photo" ? 2.8 : null,
+      iso: item.kind === "photo" ? 100 : null,
+      focalLengthMm: item.kind === "photo" ? 50 : null,
+      latitude: item.kind === "photo" ? 38.7223 : null,
+      longitude: item.kind === "photo" ? -9.1393 : null,
+    }),
+    lastSeq: 0,
+    newsSeq: () => {
+      core.lastSeq += 1;
+      return core.lastSeq;
+    },
+    delayThumbnailAnswer: null,
     calls: [],
+    items: () => currentItems(),
   };
 
   let itemsFor: Library | null = null;
   let items: FakeItem[] = [];
-  const currentItems = () => {
+  function currentItems() {
     if (itemsFor !== core.library) {
       itemsFor = core.library;
       items = itemsOf(core.library);
     }
     return items;
-  };
+  }
 
   mockConvertFileSrc("linux");
   mockIPC(
@@ -91,8 +162,14 @@ export function fakeCore(library: Library): FakeCore {
           const inView = currentItems().filter(
             (item) => view.kind === "all" || item.folderId === view.folderId,
           );
-          inView.sort(
-            (a, b) => byName.compare(a.name, b.name) || a.id - b.id,
+          const inNameOrder = (a: FakeItem, b: FakeItem) =>
+            byName.compare(a.name, b.name) || a.id - b.id;
+          inView.sort((a, b) =>
+            sort.by === "date"
+              ? a.dateMs - b.dateMs || inNameOrder(a, b)
+              : sort.by === "size"
+                ? a.size - b.size || inNameOrder(a, b)
+                : inNameOrder(a, b),
           );
           if (sort.descending) inView.reverse();
           return new Uint32Array(inView.map((item) => item.id)).buffer;
@@ -113,12 +190,22 @@ export function fakeCore(library: Library): FakeCore {
             nearby: number[];
           };
           const all = currentItems();
-          return [...visible, ...nearby].flatMap((id): ThumbInfo[] => {
+          core.lastSeq += 1;
+          const seq = core.lastSeq;
+          const answer = [...visible, ...nearby].flatMap((id): ThumbInfo[] => {
             const item = all[id - 1];
             if (!item) return [];
             const state = core.thumbStateOf(item);
-            return [{ id, state, version: state === "ready" ? 1 : 0 }];
+            return [{ id, state, version: state === "ready" ? 1 : 0, seq }];
           });
+          return core.delayThumbnailAnswer
+            ? core.delayThumbnailAnswer.then(() => answer)
+            : answer;
+        }
+        case "get_item_properties": {
+          const { id } = args as { id: number };
+          const item = currentItems()[id - 1];
+          return item ? core.propertiesOf(item) : null;
         }
         default:
           throw new Error(`the UI called an unknown command: ${command}`);
