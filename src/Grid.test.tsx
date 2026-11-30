@@ -9,10 +9,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import App from "./App";
 import type { Library } from "./core";
-import { callsTo, fakeCore } from "./testing/fakeCore";
+import { callsTo, fakeCore, type FakeCore } from "./testing/fakeCore";
 
 /** 50,000 items, in a folder of 12 and a folder of 49,988. */
 const bigLibrary: Library = {
@@ -376,4 +376,165 @@ test("a folder with nothing in it yet says so instead of showing an empty grid",
 
   expect(await screen.findByRole("heading", { name: "Scanning…" })).toBeInTheDocument();
   expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+// Thumbnails (milestone 3).
+
+/** The 12-item folder: items 1 to 12, of which number 10 is a video. */
+async function openSkiing(prepare?: (core: FakeCore) => void) {
+  const core = fakeCore(bigLibrary);
+  prepare?.(core);
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /^2018 \/ Skiing/ }));
+  await screen.findByText("12 items");
+  await waitForNames();
+  return core;
+}
+
+const imageOf = (tile: HTMLElement) => tile.querySelector("img");
+const thumbnailRequests = (core: FakeCore) =>
+  callsTo(core, "request_thumbnails").map(
+    ([, args]) =>
+      args as { visible: number[]; nearby: number[]; folderId: number | null },
+  );
+
+test("a photo's tile loads its thumbnail from the core, and a video's does not", async () => {
+  await openSkiing();
+
+  const photo = await screen.findByRole("option", { name: "IMG_0009.jpg" });
+  await waitFor(() =>
+    expect(imageOf(photo)).toHaveAttribute("src", "thumb://localhost/9?v=1"),
+  );
+  // Nothing about the tile says "picture of…": the name is under it.
+  expect(imageOf(photo)).toHaveAttribute("alt", "");
+  // The neutral square stays until the picture has really loaded.
+  expect(photo.querySelector(".tile-picture")).not.toHaveClass("has-image");
+  fireEvent.load(imageOf(photo)!);
+  expect(photo.querySelector(".tile-picture")).toHaveClass("has-image");
+
+  expect(imageOf(screen.getByRole("option", { name: "MOV_0010.mp4" }))).toBeNull();
+});
+
+test("the core is told which tiles are on screen, which are near, and the open folder", async () => {
+  const { core, grid } = await openApp();
+
+  await waitFor(() => expect(thumbnailRequests(core)).toHaveLength(1));
+  // 4 rows of 4 are on screen. Four more rows below are near.
+  const [first] = thumbnailRequests(core);
+  expect(first.visible).toHaveLength(16);
+  expect(first.nearby).toHaveLength(16);
+  expect(first.folderId).toBeNull();
+  expect(new Set([...first.visible, ...first.nearby]).size).toBe(32);
+
+  // Row 1,001 exactly at the top: each row is 190 pixels, after an 8 pixel edge.
+  scrollTo(grid, 190 * 1000 + 8);
+  await waitFor(() => expect(thumbnailRequests(core).length).toBeGreaterThan(1));
+  const latest = thumbnailRequests(core).at(-1)!;
+  expect(latest.visible).toHaveLength(16);
+  // Rows above as well as below, and none of the tiles from the top.
+  expect(latest.nearby).toHaveLength(32);
+  expect(latest.visible.some((id) => first.visible.includes(id))).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: /^2018 \/ Skiing/ }));
+  await waitFor(() => expect(thumbnailRequests(core).at(-1)!.folderId).toBe(11));
+});
+
+test("a tile that scrolls out of the grid lets go of its picture", async () => {
+  const { grid } = await openApp();
+  await waitFor(() =>
+    expect(grid.querySelector("img")).toHaveAttribute(
+      "src",
+      expect.stringContaining("thumb://"),
+    ),
+  );
+  const image = grid.querySelector("img")!;
+
+  scrollTo(grid, 190 * 1000 + 8);
+
+  // The old tile is gone from the window, and no longer holds a picture
+  // for the web engine to keep in memory.
+  await waitFor(() => expect(image.isConnected).toBe(false));
+  expect(image).not.toHaveAttribute("src");
+});
+
+test("a thumbnail still being made appears when the core says it is ready", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = () => "pending";
+  });
+  const photo = screen.getByRole("option", { name: "IMG_0003.jpg" });
+  await waitFor(() => expect(photo).toHaveAttribute("data-thumb", "pending"));
+  expect(imageOf(photo)).toBeNull();
+
+  await emit("thumbnails-changed", [{ id: 3, state: "ready", version: 77 }]);
+
+  await waitFor(() =>
+    expect(imageOf(photo)).toHaveAttribute("src", "thumb://localhost/3?v=77"),
+  );
+  // Its neighbours are still waiting.
+  expect(imageOf(screen.getByRole("option", { name: "IMG_0004.jpg" }))).toBeNull();
+});
+
+test("an online-only file shows a cloud, says why, and is asked about again later", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = await openSkiing((core) => {
+      core.thumbStateOf = (item) => (item.id === 5 ? "cloud" : "ready");
+    });
+    const cloud = await screen.findByRole("option", {
+      name: "IMG_0005.jpg, online only",
+    });
+    expect(imageOf(cloud)).toBeNull();
+    expect(cloud.querySelector("svg")).not.toBeNull();
+    expect(cloud.querySelector(".tile-picture")).toHaveAttribute(
+      "title",
+      expect.stringContaining("does not download"),
+    );
+
+    // The file arrives on this computer. Nothing was scrolled or clicked.
+    core.thumbStateOf = () => "ready";
+    const before = thumbnailRequests(core).length;
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    await waitFor(() =>
+      expect(thumbnailRequests(core).length).toBeGreaterThan(before),
+    );
+    const now = await screen.findByRole("option", { name: "IMG_0005.jpg" });
+    await waitFor(() => expect(imageOf(now)).not.toBeNull());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a file that cannot be read as a picture is marked, and so is a thumbnail that fails to load", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = (item) => (item.id === 2 ? "failed" : "ready");
+  });
+
+  const damaged = await screen.findByRole("option", {
+    name: "IMG_0002.jpg, could not be read",
+  });
+  expect(imageOf(damaged)).toBeNull();
+  expect(damaged.querySelector("svg")).not.toBeNull();
+
+  const other = screen.getByRole("option", { name: "IMG_0004.jpg" });
+  await waitFor(() => expect(imageOf(other)).not.toBeNull());
+  fireEvent.error(imageOf(other)!);
+  expect(
+    screen.getByRole("option", { name: "IMG_0004.jpg, could not be read" }),
+  ).toBe(other);
+  expect(imageOf(other)).toBeNull();
+});
+
+test("the status bar says how far the thumbnails have got, and stops when they are done", async () => {
+  await openSkiing();
+
+  await emit("thumbnail-progress", { done: 1200, total: 50000 });
+  expect(
+    await screen.findByText("Making thumbnails 1,200 of 50,000"),
+  ).toBeInTheDocument();
+
+  await emit("thumbnail-progress", { done: 50000, total: 50000 });
+  await waitFor(() =>
+    expect(screen.queryByText(/Making thumbnails/)).toBeNull(),
+  );
 });

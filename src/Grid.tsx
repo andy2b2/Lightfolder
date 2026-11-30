@@ -9,6 +9,7 @@ import {
   type MouseEvent,
 } from "react";
 import { flushSync } from "react-dom";
+import { thumbnailUrl, type ThumbState } from "./core";
 import {
   cellPosition,
   contentTop,
@@ -30,6 +31,7 @@ import {
 } from "./selection";
 import { useElementSize } from "./useElementSize";
 import { useItemDetails } from "./useItemDetails";
+import { useThumbnails } from "./useThumbnails";
 
 /** Rows built above and below the window, ready before they scroll in. */
 const EXTRA_ROWS = 3;
@@ -56,6 +58,8 @@ interface GridProps {
   viewKey: string;
   /** The item numbers to show, in order. */
   ids: Uint32Array;
+  /** The folder the view shows, or `null` for a view across folders. */
+  folderId: number | null;
   /** The width and height of a tile's picture, in pixels. */
   tileSize: number;
   selection: Selection;
@@ -70,6 +74,7 @@ interface GridProps {
 export default function Grid({
   viewKey,
   ids,
+  folderId,
   tileSize,
   selection,
   onSelectionChange,
@@ -85,6 +90,17 @@ export default function Grid({
   const top = contentTop(layout, scrollTop, size.height);
   const range = itemsOnScreen(layout, top, size.height, EXTRA_ROWS);
   const detailsOf = useItemDetails(ids, range);
+  // Thumbnails are made for the tiles in the window first, then for about a
+  // screenful above and below, ready before they scroll in.
+  const visible = itemsOnScreen(layout, top, size.height, 0);
+  const rowsOnScreen = Math.ceil(size.height / layout.cellHeight);
+  const nearby = itemsOnScreen(
+    layout,
+    top,
+    size.height,
+    Math.max(EXTRA_ROWS, rowsOnScreen),
+  );
+  const thumbOf = useThumbnails(ids, visible, nearby, folderId);
 
   function scrollTo(newTop: number) {
     const target = scrollTopFor(layout, newTop, size.height);
@@ -173,6 +189,7 @@ export default function Grid({
   for (let index = range.first; index < range.end; index++) {
     const id = ids[index];
     const details = detailsOf(id);
+    const thumb = thumbOf(id);
     const { x, y } = cellPosition(layout, index);
     tiles.push(
       <Tile
@@ -184,6 +201,8 @@ export default function Grid({
         count={ids.length}
         name={details?.name}
         video={details?.kind === "video"}
+        thumbState={thumb?.state}
+        thumbVersion={thumb?.version ?? 0}
         selected={selection.ids.has(id)}
         cursor={selection.cursor === id}
       />,
@@ -233,6 +252,21 @@ export default function Grid({
   );
 }
 
+const CLOUD_NOTE =
+  "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer.";
+const UNREADABLE_NOTE = "Lightfolder could not read this file as a picture.";
+
+/**
+ * Lets go of a thumbnail's picture as soon as its tile leaves the grid.
+ * Without this the web engine keeps the picture, opened out in memory,
+ * until it next tidies up, and scrolling far makes that hundreds of
+ * megabytes.
+ */
+function releaseWhenGone(image: HTMLImageElement | null) {
+  if (image === null) return;
+  return () => image.removeAttribute("src");
+}
+
 interface TileProps {
   index: number;
   id: number;
@@ -242,11 +276,18 @@ interface TileProps {
   /** Missing while the details are on their way. */
   name: string | undefined;
   video: boolean;
+  /** Missing until the core has said what the tile should show. */
+  thumbState: ThumbState | undefined;
+  thumbVersion: number;
   selected: boolean;
   cursor: boolean;
 }
 
-/** One placeholder tile: a neutral square with the file's name under it. */
+/**
+ * One tile: the item's thumbnail with the file's name under it. Until the
+ * thumbnail arrives, and for files that have none, it is a neutral square
+ * of the same size, so nothing ever moves.
+ */
 const Tile = memo(function Tile({
   index,
   id,
@@ -255,25 +296,69 @@ const Tile = memo(function Tile({
   count,
   name,
   video,
+  thumbState,
+  thumbVersion,
   selected,
   cursor,
 }: TileProps) {
+  const src = thumbState === "ready" ? thumbnailUrl(id, thumbVersion) : null;
+  // Which address has finished loading, and which failed to.
+  const [shown, setShown] = useState<string | null>(null);
+  const [broken, setBroken] = useState<string | null>(null);
+  const cloud = thumbState === "cloud";
+  const unreadable = thumbState === "failed" || (src !== null && broken === src);
+
   let className = "tile";
   if (selected) className += " selected";
   if (cursor) className += " cursor";
+  let pictureClass = "tile-picture";
+  if (video) pictureClass += " video";
+  if (src !== null && shown === src) pictureClass += " has-image";
+
+  let label = name ?? "Loading";
+  if (cloud) label += ", online only";
+  if (unreadable) label += ", could not be read";
+
   return (
     <div
       id={`tile-${id}`}
       className={className}
       role="option"
       aria-selected={selected}
-      aria-label={name ?? "Loading"}
+      aria-label={label}
       aria-posinset={index + 1}
       aria-setsize={count}
       data-index={index}
+      data-thumb={unreadable ? "failed" : thumbState}
       style={{ transform: `translate(${x}px, ${y}px)` }}
     >
-      <div className={video ? "tile-picture video" : "tile-picture"} />
+      <div
+        className={pictureClass}
+        title={cloud ? CLOUD_NOTE : unreadable ? UNREADABLE_NOTE : undefined}
+      >
+        {src !== null && !unreadable && (
+          <img
+            ref={releaseWhenGone}
+            className="tile-image"
+            src={src}
+            alt=""
+            draggable={false}
+            decoding="async"
+            onLoad={() => setShown(src)}
+            onError={() => setBroken(src)}
+          />
+        )}
+        {cloud && (
+          <svg className="tile-mark" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 18.5h10a4 4 0 0 0 .6-7.96 5.5 5.5 0 0 0-10.6-1.3A4.75 4.75 0 0 0 7 18.5Z" />
+          </svg>
+        )}
+        {unreadable && (
+          <svg className="tile-mark" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 5.5h16v13H4zM4.5 18 19.5 6" />
+          </svg>
+        )}
+      </div>
       <div className="tile-name">{name ?? "\u00a0"}</div>
     </div>
   );

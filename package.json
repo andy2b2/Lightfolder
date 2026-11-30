@@ -17,6 +17,7 @@
     "generate-library": "cargo run --quiet --release --locked --manifest-path src-tauri/Cargo.toml -p lightfolder-core --bin generate-library --",
     "scan-benchmark": "cargo run --quiet --release --locked --manifest-path src-tauri/Cargo.toml -p lightfolder-core --bin scan-benchmark --",
     "view-benchmark": "cargo run --quiet --release --locked --manifest-path src-tauri/Cargo.toml -p lightfolder-core --bin view-benchmark --",
+    "thumbnail-benchmark": "cargo run --quiet --release --locked --manifest-path src-tauri/Cargo.toml -p lightfolder-core --bin thumbnail-benchmark --",
     "measure-grid": "node scripts/measure-grid.mjs"
   },
   "dependencies": {

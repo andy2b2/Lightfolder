@@ -1,13 +1,16 @@
-//! Lightfolder's index, folder scanner, and the views the grid shows.
+//! Lightfolder's index, folder scanner, thumbnail maker, and the views the
+//! grid shows.
 //!
 //! Nothing here knows about the window, so all of it can be tested and
 //! measured from the command line.
 
+pub mod disk;
 pub mod index;
 pub mod library;
 pub mod listing;
 pub mod media;
 pub mod scanner;
+pub mod thumbs;
 pub mod views;
 
 use std::fmt;

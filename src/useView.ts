@@ -5,6 +5,8 @@ import { getViewItems, type Library, type Sort, type View } from "./core";
 export interface LoadedView {
   key: string;
   ids: Uint32Array;
+  /** The folder the items are in, or `null` for a view across folders. */
+  folderId: number | null;
 }
 
 export interface ViewState {
@@ -42,6 +44,7 @@ export function useView(
 ): ViewState {
   const [state, setState] = useState<ViewState>({ loaded: null, error: null });
   const key = viewKey(view, sort);
+  const folderId = view.kind === "folder" ? view.folderId : null;
 
   useEffect(() => {
     if (library === null) return;
@@ -52,7 +55,7 @@ export function useView(
         setState((previous) =>
           previous.loaded?.key === key && sameItems(previous.loaded.ids, ids)
             ? previous
-            : { loaded: { key, ids }, error: null },
+            : { loaded: { key, ids, folderId }, error: null },
         );
       })
       .catch((error: unknown) => {

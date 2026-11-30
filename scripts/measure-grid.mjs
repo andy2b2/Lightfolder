@@ -1,11 +1,17 @@
 #!/usr/bin/env node
 // Opens the real, built app and measures the grid from inside its window:
 // how smoothly it scrolls, and how long opening a folder, changing the sort,
-// and selecting everything take. Also checks the grid works at all: that
-// the tiles on screen always cover the window and get their names.
+// and selecting everything take, and how soon thumbnails appear. Also
+// checks the grid works at all: that the tiles on screen always cover the
+// window and get their names.
 //
 //   node scripts/measure-grid.mjs <the lightfolder program> [--expect 50000]
 //        [--screenshot grid.png] [--native-driver <path>] [--summary <file>]
+//        [--expect-thumbnails] [--thumbnail-minutes 15]
+//
+// It waits for the whole library's thumbnails before timing the scrolling,
+// for at most that many minutes. To time a first run, delete the thumbnail
+// cache (thumbs.db in the app's cache folder) beforehand.
 //
 // The app is driven through WebDriver, the standard remote control for web
 // pages, using Tauri's `tauri-driver`. This is known to work on Linux.
@@ -25,21 +31,32 @@ import { setTimeout as sleep } from "node:timers/promises";
 const DRIVER = "http://127.0.0.1:4444";
 
 function parseArguments(argv) {
-  const options = { program: null, expect: null, screenshot: null, nativeDriver: null, summary: null };
+  const options = {
+    program: null,
+    expect: null,
+    screenshot: null,
+    nativeDriver: null,
+    summary: null,
+    thumbnailMinutes: 15,
+    expectThumbnails: false,
+  };
   const names = {
     "--expect": "expect",
+    "--thumbnail-minutes": "thumbnailMinutes",
     "--screenshot": "screenshot",
     "--native-driver": "nativeDriver",
     "--summary": "summary",
   };
   for (let index = 0; index < argv.length; index++) {
     const name = names[argv[index]];
-    if (name) options[name] = argv[++index];
+    if (argv[index] === "--expect-thumbnails") options.expectThumbnails = true;
+    else if (name) options[name] = argv[++index];
     else if (!options.program) options.program = argv[index];
     else throw new Error(`unexpected argument: ${argv[index]}`);
   }
   if (!options.program) throw new Error("say where the built lightfolder program is");
   if (options.expect !== null) options.expect = Number(options.expect);
+  options.thumbnailMinutes = Number(options.thumbnailMinutes);
   return options;
 }
 
@@ -150,8 +167,12 @@ function scrollAndCheck(pixelsPerSecond, milliseconds, done) {
   });
 }
 
-/** Jumps to places all over the view and times how long the names take. */
-function jumpAndTime(jumps, done) {
+/**
+ * Jumps to places all over the view and times how long the names take, or
+ * (`what` is "thumbnails") how long until every tile on screen shows its
+ * thumbnail, or the mark that says it has none.
+ */
+function jumpAndTime(jumps, what, done) {
   const grid = document.querySelector(".grid");
   const furthest = grid.scrollHeight - grid.clientHeight;
   const times = [];
@@ -175,11 +196,16 @@ function jumpAndTime(jumps, done) {
         return box.bottom > area.top && box.top < area.bottom;
       });
       const named = onScreen.every((tile) => tile.getAttribute("aria-label") !== "Loading");
-      if (onScreen.length > 0 && named) {
+      const pictured = onScreen.every((tile) => {
+        const state = tile.dataset.thumb;
+        if (!state || state === "pending") return false;
+        return state !== "ready" || tile.querySelector(".tile-picture.has-image") !== null;
+      });
+      if (onScreen.length > 0 && named && (what === "names" || pictured)) {
         times.push(performance.now() - started);
         requestAnimationFrame(next);
-      } else if (performance.now() - started > 5000) {
-        done({ error: `tiles had no names 5 seconds after jump ${jump}` });
+      } else if (performance.now() - started > 20000) {
+        done({ error: `tiles had no ${what} 20 seconds after jump ${jump}` });
       } else {
         requestAnimationFrame(check);
       }
@@ -187,6 +213,25 @@ function jumpAndTime(jumps, done) {
     requestAnimationFrame(check);
   }
   next();
+}
+
+/** What the tiles in the window show, and how far the thumbnail work has got. */
+function describeThumbnails(done) {
+  const grid = document.querySelector(".grid");
+  const area = grid.getBoundingClientRect();
+  const onScreen = [...grid.querySelectorAll(".tile")].filter((tile) => {
+    const box = tile.getBoundingClientRect();
+    return box.bottom > area.top && box.top < area.bottom;
+  });
+  const count = (state) => onScreen.filter((tile) => tile.dataset.thumb === state).length;
+  done({
+    onScreen: onScreen.length,
+    pictures: onScreen.filter((tile) => tile.querySelector(".tile-picture.has-image")).length,
+    cloud: count("cloud"),
+    failed: count("failed"),
+    unsupported: count("unsupported"),
+    work: document.querySelector(".status-bar")?.textContent.match(/Making thumbnails [\d,]+ of [\d,]+/)?.[0] ?? null,
+  });
 }
 
 /**
@@ -373,7 +418,41 @@ async function main() {
     }
     if (seen.tiles > 400) fail(`${seen.tiles} tiles were built; only the ones on screen should be.`);
 
-    say("Scrolling (a frame at 60 per second lasts 16.7 ms):");
+    // Thumbnails. First with the background work still going, as when a
+    // folder has just been added: the tiles on screen must not wait for it.
+    const early = await inWindow(describeThumbnails);
+    const jumpedEarly = must(await inWindow(jumpAndTime, 20, "thumbnails"));
+    say(
+      `Thumbnails, jumping to 20 places ${early.work ? `during "${early.work}"` : "with every thumbnail already made"}: ` +
+        `all shown in ${jumpedEarly.median.toFixed(0)} ms typically, ${jumpedEarly.longest.toFixed(0)} ms at worst ` +
+        `(targets: under 1,000 ms not yet made, under 100 ms once made)`,
+    );
+    const waitStarted = Date.now();
+    let thumbnails;
+    for (;;) {
+      thumbnails = await inWindow(describeThumbnails);
+      if (thumbnails.work === null) break;
+      if (Date.now() - waitStarted > options.thumbnailMinutes * 60_000) {
+        fail(`thumbnails were still being made after ${options.thumbnailMinutes} minutes: ${thumbnails.work}`);
+        break;
+      }
+      await sleep(500);
+    }
+    if (early.work) {
+      say(`Thumbnails for the whole library finished ${((Date.now() - waitStarted) / 1000).toFixed(0)} s later`);
+    }
+    await sleep(500);
+    thumbnails = await inWindow(describeThumbnails);
+    say(
+      `Tiles in the window: ${thumbnails.onScreen}, of which ${thumbnails.pictures} show a thumbnail, ` +
+        `${thumbnails.cloud} a cloud, ${thumbnails.failed} could not be read, ` +
+        `${thumbnails.unsupported} are kinds with no thumbnails yet`,
+    );
+    if (options.expectThumbnails && thumbnails.pictures === 0) {
+      fail("no tile in the window shows a thumbnail.");
+    }
+
+    say("Scrolling, with thumbnails (a frame at 60 per second lasts 16.7 ms):");
     const wholeViewIn10Seconds = Math.round((seen.scrollHeight - seen.gridHeight) / 10);
     const speeds = [
       ["Steady, 1,500 pixels per second", 1_500, 5_000],
@@ -393,10 +472,15 @@ async function main() {
       }
     }
 
-    const jumped = must(await inWindow(jumpAndTime, 20));
+    const jumped = must(await inWindow(jumpAndTime, 20, "names"));
     say(
       `Jumping to 20 places: names shown in ${jumped.median.toFixed(0)} ms typically, ` +
         `${jumped.longest.toFixed(0)} ms at worst`,
+    );
+    const jumpedLate = must(await inWindow(jumpAndTime, 20, "thumbnails"));
+    say(
+      `Jumping to 20 places, every thumbnail already made: all shown in ${jumpedLate.median.toFixed(0)} ms typically, ` +
+        `${jumpedLate.longest.toFixed(0)} ms at worst (target: under 100 ms)`,
     );
 
     say("Time until the window shows the result (target: under 200 ms):");

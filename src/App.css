@@ -305,8 +305,44 @@ input[type="range"] {
   background-clip: padding-box;
 }
 
-/* A play triangle marks a video until real thumbnails arrive. It is drawn
-   with borders because the app loads no images, not even built-in ones. */
+/* The thumbnail: the whole photo, fitted inside the square. The neutral
+   square behind it goes once the picture has loaded. */
+.tile-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 3px;
+  object-fit: contain;
+  opacity: 0;
+}
+
+.tile-picture.has-image {
+  background-color: transparent;
+}
+
+.tile-picture.has-image .tile-image {
+  opacity: 1;
+}
+
+/* The cloud on a file that is online only, and the crossed-out picture on a
+   file that could not be read. */
+.tile-mark {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 40%;
+  height: 40%;
+  transform: translate(-50%, -50%);
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* A play triangle marks a video until video thumbnails arrive. It is drawn
+   with borders, so no picture file has to be loaded for it. */
 .tile-picture.video::after {
   content: "";
   position: absolute;

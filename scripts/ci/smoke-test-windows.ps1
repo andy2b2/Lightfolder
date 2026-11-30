@@ -92,19 +92,115 @@ try {
 }
 
 # A picture of the grid showing a big library, for a person to look at.
+# Some photos are first marked the way OneDrive marks files whose contents
+# are online only; they must show a cloud and never be opened. Then the grid
+# is paged through, to see how much memory the app uses once many thumbnails
+# have been shown.
+function Write-Note($text) {
+  Write-Host $text
+  if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $text }
+}
+
+# Lightfolder's own process and the web engine's helpers, as Task Manager's
+# "Memory" column counts them.
+function Write-Memory($label) {
+  $processes = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process |
+    Where-Object { $_.Name -match '^(lightfolder|msedgewebview2)(#\d+)?$' }
+  $core = ($processes | Where-Object Name -match '^lightfolder' | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB
+  $web = ($processes | Where-Object Name -match '^msedgewebview2' | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB
+  Write-Note ("Memory {0}: Lightfolder {1:N0} MB, web engine {2:N0} MB, together {3:N0} MB (target: under 400 MB)" -f $label, $core, $web, ($core + $web))
+}
+
 if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
   if (-not $app.WaitForExit(20000)) { throw 'Lightfolder did not close.' }
   Remove-Item (Join-Path $dataFolder 'index.db*') -Force
   Copy-Item $env:GRID_INDEX (Join-Path $dataFolder 'index.db')
+  # On Windows the thumbnail cache is in the same folder as the index.
+  $cache = Join-Path $dataFolder 'thumbs.db'
+  Remove-Item "$cache*" -Force -ErrorAction SilentlyContinue
+  if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '### The installed app on a 50,000-file library: Windows' }
+
+  $online = @()
+  if ($env:GRID_LIBRARY) {
+    # The first photo of every third folder. In name order these are spread
+    # through the first screens of "All photos".
+    $first = @(Get-ChildItem $env:GRID_LIBRARY -Recurse -File -Filter 'IMG_0001.jpg' | Sort-Object FullName)
+    for ($i = 1; $i -lt $first.Count; $i += 3) {
+      $first[$i].Attributes = $first[$i].Attributes -bor [System.IO.FileAttributes]::Offline
+      $online += $first[$i]
+    }
+    Write-Note "Marked $($online.Count) photos as online only"
+  }
+
   Write-Host 'Opening Lightfolder on the prepared library ...'
+  $started = Get-Date
   $app = Start-Process -FilePath $program -PassThru
   try {
     Wait-ForWindow $app
     Start-Sleep -Seconds 8
     if ($app.HasExited) { throw "Lightfolder closed by itself with exit code $($app.ExitCode)." }
-  } finally {
     Save-Screenshot $env:GRID_SCREENSHOT_PATH
-    if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+    if (-not (Test-Path $cache)) { throw "Expected the thumbnail cache at $cache, but it is not there." }
+
+    # The whole library's thumbnails are made in the background. They are
+    # done when the cache has stopped growing.
+    $before = -1
+    $now = 0
+    for ($i = 0; $i -lt 60; $i++) {
+      $now = [math]::Floor((Get-ChildItem "$cache*" | Measure-Object Length -Sum).Sum / 1MB)
+      if ($now -eq $before) { break }
+      $before = $now
+      Start-Sleep -Seconds 5
+    }
+    $seconds = [math]::Round(((Get-Date) - $started).TotalSeconds)
+    Write-Note "Thumbnails for the whole library: the cache stopped growing at $now MB, $seconds seconds after the app was opened"
+    Write-Memory 'with every thumbnail made and the first screen showing'
+
+    # Click in the grid, then press Page Down 2,000 times.
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -Namespace Lightfolder -Name Desktop -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT area);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
+public struct RECT { public int Left, Top, Right, Bottom; }
+'@
+    $app.Refresh()
+    $window = $app.MainWindowHandle
+    $area = New-Object Lightfolder.Desktop+RECT
+    [void][Lightfolder.Desktop]::SetForegroundWindow($window)
+    [void][Lightfolder.Desktop]::GetWindowRect($window, [ref]$area)
+    $x = [int]($area.Left + ($area.Right - $area.Left) * 0.7)
+    $y = [int]($area.Top + ($area.Bottom - $area.Top) * 0.5)
+    [void][Lightfolder.Desktop]::SetCursorPos($x, $y)
+    [Lightfolder.Desktop]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    [Lightfolder.Desktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 500
+    # Each Page Down brings about six new tiles into this small window. In
+    # rounds, to show whether memory keeps growing or levels off.
+    foreach ($round in 1..4) {
+      for ($i = 0; $i -lt 500; $i++) {
+        [System.Windows.Forms.SendKeys]::SendWait('{PGDN}')
+        Start-Sleep -Milliseconds 30
+      }
+      Start-Sleep -Seconds 3
+      if ($app.HasExited) { throw "Lightfolder closed by itself while paging through the grid." }
+      Write-Memory "after paging down $($round * 500) times"
+    }
+    Save-Screenshot $env:GRID_PAGED_SCREENSHOT_PATH
+
+    # The app must leave the online-only mark alone: it never opened them.
+    foreach ($file in $online) {
+      $file.Refresh()
+      if (-not ($file.Attributes -band [System.IO.FileAttributes]::Offline)) {
+        throw "$($file.FullName) lost its online-only mark."
+      }
+    }
+  } finally {
+    if (-not $app.HasExited) {
+      if (-not (Test-Path $env:GRID_SCREENSHOT_PATH)) { Save-Screenshot $env:GRID_SCREENSHOT_PATH }
+      Stop-Process -Id $app.Id
+    }
   }
 }
 

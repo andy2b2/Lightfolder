@@ -77,6 +77,7 @@ jobs:
             smoke-test: pwsh scripts/ci/smoke-test-windows.ps1
             screenshot: Lightfolder-on-Windows.png
             grid-screenshot: Lightfolder-grid-on-Windows.png
+            paged-screenshot: Lightfolder-grid-after-paging-on-Windows.png
           - name: Mac installer
             os: macos-latest
             # One download for both kinds of Mac: Apple Silicon and Intel.
@@ -86,6 +87,7 @@ jobs:
             smoke-test: bash scripts/ci/smoke-test-mac.sh
             screenshot: Lightfolder-on-Mac.png
             grid-screenshot: Lightfolder-grid-on-Mac.png
+            paged-screenshot: Lightfolder-grid-after-paging-on-Mac.png
     steps:
       - uses: actions/checkout@v7
 
@@ -112,9 +114,20 @@ jobs:
         run: npm run core:test
 
       # The plan's targets: the first scan of 50,000 files takes under 10
-      # seconds, and opening a folder or changing the sort takes under 0.2
-      # second. 200,000 files is the headroom check. The results appear on
-      # the run's Summary page.
+      # seconds; opening a folder or changing the sort takes under 0.2
+      # second; a screenful of thumbnails not yet made appears within a
+      # second, and at once when made before; thumbnails are made at 100 a
+      # second or more in the background. Everything is measured at 200,000
+      # files as well as 50,000. The results appear on the run's Summary page.
+      #
+      # The thumbnail limits here are looser than the plan's targets
+      # because GitHub's build machines have 3 or 4 slow processors, fewer
+      # than a laptop. They are set at about half of what those machines
+      # manage, to catch a change that makes thumbnails much slower. Each
+      # result says in words whether the plan's own target was met. The
+      # Windows machines are slowest at opening files that are brand new,
+      # as the test library's are; most likely the virus scanner looking
+      # at each one the first time it is opened, though that is a guess.
       - name: Measure the core's speed
         shell: bash
         run: |
@@ -127,6 +140,10 @@ jobs:
             npm run --silent generate-library -- "$RUNNER_TEMP/library-200k" --files 200000
             npm run --silent scan-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 40
             npm run --silent view-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 0.8
+            npm run --silent thumbnail-benchmark -- camera --megapixels 12 --min-per-second 30 --max-screenful-seconds 2
+            npm run --silent thumbnail-benchmark -- camera --megapixels 24 --photos 300 --min-per-second 15 --max-screenful-seconds 3
+            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 3
+            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k" --max-screenful-seconds 3
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -134,13 +151,18 @@ jobs:
         run: npm run tauri build -- ${{ matrix.build-args }}
 
       # Both scripts then reopen the app on the 50,000-file library made
-      # above and take a second picture, of the grid.
+      # above, take a picture of the grid with its thumbnails, page through
+      # it, and report how much memory the app uses. On Windows some photos
+      # are first marked "online only", to show the cloud that stands in for
+      # a thumbnail the app must not download.
       - name: Install the app, open it, and check that a window appears
         run: ${{ matrix.smoke-test }}
         env:
           SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.screenshot }}
           GRID_INDEX: ${{ runner.temp }}/index-50k.db
+          GRID_LIBRARY: ${{ runner.temp }}/library-50k
           GRID_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
+          GRID_PAGED_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.paged-screenshot }}
 
       - name: Upload the installer
         uses: actions/upload-artifact@v7
@@ -162,5 +184,13 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
+          archive: false
+          if-no-files-found: warn
+
+      - name: Upload a screenshot of the grid after paging through it
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/${{ matrix.paged-screenshot }}
           archive: false
           if-no-files-found: warn

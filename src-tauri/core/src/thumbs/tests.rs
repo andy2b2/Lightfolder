@@ -1,0 +1,631 @@
+use std::fs::{self, File};
+use std::io;
+use std::time::{Duration, UNIX_EPOCH};
+
+use image::{ImageFormat, Rgb, RgbImage};
+
+use super::*;
+
+/// The real disk, with three additions: named files can be made to look
+/// cloud-only, every file opened is written down, and opening can be held
+/// up until the test lets it go.
+#[derive(Default)]
+struct TestDisk {
+    cloud_only: Mutex<HashSet<String>>,
+    opened: Mutex<Vec<String>>,
+    held: Mutex<bool>,
+    released: Condvar,
+}
+
+impl TestDisk {
+    fn name(path: &Path) -> String {
+        path.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    fn is_marked(&self, path: &Path) -> bool {
+        self.cloud_only.lock().unwrap().contains(&Self::name(path))
+    }
+
+    fn mark_cloud_only(&self, name: &str) {
+        self.cloud_only.lock().unwrap().insert(name.to_owned());
+    }
+
+    fn download(&self, name: &str) {
+        self.cloud_only.lock().unwrap().remove(name);
+    }
+
+    fn opened(&self) -> Vec<String> {
+        self.opened.lock().unwrap().clone()
+    }
+
+    fn hold(&self) {
+        *self.held.lock().unwrap() = true;
+    }
+
+    fn release(&self) {
+        *self.held.lock().unwrap() = false;
+        self.released.notify_all();
+    }
+}
+
+impl Disk for TestDisk {
+    fn open(&self, path: &Path) -> io::Result<Opened> {
+        if self.is_marked(path) {
+            return Ok(Opened::CloudOnly);
+        }
+        self.opened.lock().unwrap().push(Self::name(path));
+        let held = self.held.lock().unwrap();
+        drop(self.released.wait_while(held, |held| *held).unwrap());
+        RealDisk.open(path)
+    }
+
+    fn is_cloud_only(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.is_marked(path))
+    }
+}
+
+struct Fixture {
+    folder: tempfile::TempDir,
+    library: Arc<Library>,
+    disk: Arc<TestDisk>,
+    events: Arc<Mutex<Vec<ThumbEvent>>>,
+}
+
+fn picture(width: u32, height: u32, colour: [u8; 3]) -> Vec<u8> {
+    let mut bytes = io::Cursor::new(Vec::new());
+    RgbImage::from_pixel(width, height, Rgb(colour))
+        .write_to(&mut bytes, ImageFormat::Jpeg)
+        .unwrap();
+    bytes.into_inner()
+}
+
+impl Fixture {
+    /// A library folder holding the given files, scanned.
+    fn new(files: &[(&str, Vec<u8>)]) -> Fixture {
+        let folder = tempfile::tempdir().unwrap();
+        let photos = folder.path().join("Photos");
+        for (name, contents) in files {
+            let path = photos.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        let library = Library::open(&folder.path().join("index.db"), Arc::new(|| {})).unwrap();
+        library.add_folder(&photos).unwrap();
+        library.wait_for_scans();
+        Fixture {
+            folder,
+            library,
+            disk: Arc::new(TestDisk::default()),
+            events: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.folder.path().join("Photos").join(name)
+    }
+
+    fn thumbnailer(&self, workers: usize, background: bool) -> Arc<Thumbnailer> {
+        let events = self.events.clone();
+        Thumbnailer::open(
+            self.library.clone(),
+            &self.folder.path().join("thumbs.db"),
+            Arc::new(move |event| events.lock().unwrap().push(event)),
+            ThumbnailerOptions {
+                workers,
+                tile_workers: 0,
+                background,
+                disk: self.disk.clone(),
+                replan_after: Duration::ZERO,
+                recheck_after: Duration::ZERO,
+            },
+        )
+        .unwrap()
+    }
+
+    fn id(&self, name: &str) -> u32 {
+        self.library
+            .index
+            .read(|connection| {
+                connection.query_row("SELECT id FROM items WHERE name = ?1", [name], |row| {
+                    row.get(0)
+                })
+            })
+            .unwrap()
+    }
+
+    fn folder_id(&self, rel_path: &str) -> i64 {
+        self.library
+            .index
+            .read(|connection| {
+                connection.query_row(
+                    "SELECT id FROM folders WHERE rel_path = ?1",
+                    [rel_path],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap()
+    }
+
+    /// What the window has been told about tiles since the last call.
+    fn told(&self) -> Vec<ThumbInfo> {
+        std::mem::take(&mut *self.events.lock().unwrap())
+            .into_iter()
+            .filter_map(|event| match event {
+                ThumbEvent::Changed(tiles) => Some(tiles),
+                ThumbEvent::Progress(_) => None,
+            })
+            .flatten()
+            .collect()
+    }
+
+    fn last_progress(&self) -> Option<Progress> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                ThumbEvent::Progress(progress) => Some(*progress),
+                ThumbEvent::Changed(_) => None,
+            })
+    }
+}
+
+/// Each tile's state, in item number order.
+fn states(tiles: &[ThumbInfo]) -> Vec<(u32, ThumbState)> {
+    let mut states: Vec<_> = tiles.iter().map(|tile| (tile.id, tile.state)).collect();
+    states.sort_by_key(|(id, _)| *id);
+    states
+}
+
+fn in_order<const N: usize>(states: [(u32, ThumbState); N]) -> Vec<(u32, ThumbState)> {
+    let mut states = states.to_vec();
+    states.sort_by_key(|(id, _)| *id);
+    states
+}
+
+fn size_of(jpeg: &[u8]) -> (u32, u32) {
+    let picture = image::load_from_memory(jpeg).unwrap();
+    (picture.width(), picture.height())
+}
+
+#[test]
+fn tiles_on_screen_get_thumbnails_and_the_window_is_told() {
+    let fixture = Fixture::new(&[
+        ("a.jpg", picture(800, 600, [200, 30, 30])),
+        ("b.jpg", picture(600, 800, [30, 200, 30])),
+    ]);
+    let (a, b) = (fixture.id("a.jpg"), fixture.id("b.jpg"));
+    let thumbnailer = fixture.thumbnailer(2, false);
+
+    let answer = thumbnailer.request(&[a], &[b], None).unwrap();
+    assert_eq!(
+        states(&answer),
+        in_order([(a, ThumbState::Pending), (b, ThumbState::Pending)])
+    );
+    assert!(answer.iter().all(|tile| tile.version == 0));
+
+    thumbnailer.wait_until_idle();
+    let told = fixture.told();
+    assert_eq!(
+        states(&told),
+        in_order([(a, ThumbState::Ready), (b, ThumbState::Ready)])
+    );
+    assert!(told.iter().all(|tile| tile.version > 0));
+    assert_eq!(
+        size_of(&thumbnailer.picture(a).unwrap().unwrap()),
+        (320, 240)
+    );
+    assert_eq!(
+        size_of(&thumbnailer.picture(b).unwrap().unwrap()),
+        (240, 320)
+    );
+
+    // Asked again, the answer is immediate and nothing more is announced.
+    let again = thumbnailer.request(&[a, b], &[], None).unwrap();
+    assert_eq!(
+        states(&again),
+        in_order([(a, ThumbState::Ready), (b, ThumbState::Ready)])
+    );
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.told(), []);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn thumbnails_are_kept_between_runs_and_not_made_twice() {
+    let fixture = Fixture::new(&[("a.jpg", picture(800, 600, [200, 30, 30]))]);
+    let a = fixture.id("a.jpg");
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+    let first = thumbnailer.request(&[a], &[], None).unwrap();
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+    assert_eq!(fixture.disk.opened(), ["a.jpg"]);
+
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+    let second = thumbnailer.request(&[a], &[], None).unwrap();
+
+    assert_eq!(second, first);
+    assert_eq!(second[0].state, ThumbState::Ready);
+    assert_eq!(
+        fixture.disk.opened(),
+        ["a.jpg"],
+        "the file was opened again"
+    );
+    assert_eq!(thumbnailer.progress(), Progress { done: 1, total: 1 });
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn the_whole_library_is_done_in_the_background() {
+    let fixture = Fixture::new(&[
+        ("a.jpg", picture(400, 300, [200, 30, 30])),
+        ("2019/b.jpg", picture(400, 300, [30, 200, 30])),
+        ("2019/Lisbon/c.JPG", picture(400, 300, [30, 30, 200])),
+        ("2019/clip.mp4", b"not looked at".to_vec()),
+        ("2019/phone.heic", b"not looked at".to_vec()),
+    ]);
+    let thumbnailer = fixture.thumbnailer(3, true);
+
+    thumbnailer.wait_until_idle();
+
+    for name in ["a.jpg", "b.jpg", "c.JPG"] {
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_some(),
+            "{name}"
+        );
+    }
+    for name in ["clip.mp4", "phone.heic"] {
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_none(),
+            "{name}"
+        );
+    }
+    let mut opened = fixture.disk.opened();
+    opened.sort();
+    assert_eq!(opened, ["a.jpg", "b.jpg", "c.JPG"]);
+    assert_eq!(thumbnailer.progress(), Progress { done: 3, total: 3 });
+    assert_eq!(
+        fixture.last_progress(),
+        Some(Progress { done: 3, total: 3 })
+    );
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_file_that_is_not_a_picture_is_remembered_and_not_tried_again() {
+    let fixture = Fixture::new(&[("broken.jpg", b"this is not a picture".to_vec())]);
+    let broken = fixture.id("broken.jpg");
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    thumbnailer.request(&[broken], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(broken, ThumbState::Failed)]);
+    assert_eq!(thumbnailer.picture(broken).unwrap(), None);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    let answer = thumbnailer.request(&[broken], &[], None).unwrap();
+    assert_eq!(states(&answer), [(broken, ThumbState::Failed)]);
+    assert_eq!(fixture.disk.opened(), ["broken.jpg"], "it was tried again");
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_cloud_only_file_is_never_opened_and_gets_its_thumbnail_once_downloaded() {
+    let fixture = Fixture::new(&[
+        ("here.jpg", picture(400, 300, [200, 30, 30])),
+        ("online.jpg", picture(400, 300, [30, 200, 30])),
+    ]);
+    fixture.disk.mark_cloud_only("online.jpg");
+    let (here, online) = (fixture.id("here.jpg"), fixture.id("online.jpg"));
+    // The background pass meets the file too.
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+
+    let answer = thumbnailer.request(&[here, online], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(
+        states(&answer),
+        in_order([(here, ThumbState::Ready), (online, ThumbState::Cloud)])
+    );
+    assert_eq!(thumbnailer.picture(online).unwrap(), None);
+    assert_eq!(fixture.disk.opened(), ["here.jpg"]);
+    // Nothing is left waiting, so the status bar's count can finish.
+    assert_eq!(thumbnailer.progress(), Progress { done: 2, total: 2 });
+
+    // Looking again while it is still online changes nothing.
+    fixture.told();
+    thumbnailer.request(&[here, online], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.told(), []);
+    assert_eq!(fixture.disk.opened(), ["here.jpg"]);
+
+    // The user (not Lightfolder) brings the file onto this computer.
+    fixture.disk.download("online.jpg");
+    let answer = thumbnailer.request(&[here, online], &[], None).unwrap();
+    assert!(answer.contains(&ThumbInfo {
+        id: online,
+        state: ThumbState::Cloud,
+        version: 0
+    }));
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(online, ThumbState::Ready)]);
+    assert!(thumbnailer.picture(online).unwrap().is_some());
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_cloud_only_file_seen_first_on_screen_is_announced_as_cloud() {
+    let fixture = Fixture::new(&[
+        ("online.jpg", picture(400, 300, [30, 200, 30])),
+        ("online.mp4", b"not looked at".to_vec()),
+        ("here.mp4", b"not looked at".to_vec()),
+    ]);
+    fixture.disk.mark_cloud_only("online.jpg");
+    fixture.disk.mark_cloud_only("online.mp4");
+    let ids = [
+        fixture.id("online.jpg"),
+        fixture.id("online.mp4"),
+        fixture.id("here.mp4"),
+    ];
+    let thumbnailer = fixture.thumbnailer(2, false);
+
+    let answer = thumbnailer.request(&ids, &[], None).unwrap();
+    assert_eq!(
+        states(&answer),
+        in_order([
+            (ids[0], ThumbState::Pending),
+            (ids[1], ThumbState::Unsupported),
+            (ids[2], ThumbState::Unsupported)
+        ])
+    );
+    thumbnailer.wait_until_idle();
+
+    // The video that is on this computer has nothing new to show.
+    assert_eq!(
+        states(&fixture.told()),
+        in_order([(ids[0], ThumbState::Cloud), (ids[1], ThumbState::Cloud)])
+    );
+    assert_eq!(fixture.disk.opened(), [] as [&str; 0]);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_changed_file_gets_a_new_thumbnail() {
+    let fixture = Fixture::new(&[("a.jpg", picture(800, 600, [200, 30, 30]))]);
+    let a = fixture.id("a.jpg");
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&[a], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    let before = fixture.told()[0];
+
+    // The file is replaced by a portrait picture, and the index hears of it.
+    let replacement = picture(600, 800, [30, 30, 200]);
+    let new_size = replacement.len() as i64;
+    fs::write(fixture.path("a.jpg"), replacement).unwrap();
+    fixture
+        .library
+        .index
+        .write(move |transaction| {
+            transaction.execute(
+                "UPDATE items SET size = ?1, modified_ns = modified_ns + 1 WHERE id = ?2",
+                rusqlite::params![new_size, a],
+            )
+        })
+        .unwrap();
+    thread::sleep(Duration::from_millis(2));
+
+    let answer = thumbnailer.request(&[a], &[], None).unwrap();
+    assert_eq!(answer[0].state, ThumbState::Pending);
+    thumbnailer.wait_until_idle();
+    let after = fixture.told()[0];
+    assert_eq!(after.state, ThumbState::Ready);
+    assert_ne!(after.version, before.version);
+    assert_eq!(
+        size_of(&thumbnailer.picture(a).unwrap().unwrap()),
+        (240, 320)
+    );
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_tried_again_after_the_library_changes() {
+    let fixture = Fixture::new(&[("a.jpg", picture(400, 300, [200, 30, 30]))]);
+    let a = fixture.id("a.jpg");
+    let contents = fs::read(fixture.path("a.jpg")).unwrap();
+    let modified = fs::metadata(fixture.path("a.jpg"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    fs::remove_file(fixture.path("a.jpg")).unwrap();
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    thumbnailer.request(&[a], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(a, ThumbState::Failed)]);
+    // Not tried over and over while nothing has changed.
+    let answer = thumbnailer.request(&[a], &[], None).unwrap();
+    assert_eq!(answer[0].state, ThumbState::Failed);
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.disk.opened().len(), 1);
+
+    // The drive comes back.
+    fs::write(fixture.path("a.jpg"), contents).unwrap();
+    File::options()
+        .write(true)
+        .open(fixture.path("a.jpg"))
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    thumbnailer.library_changed();
+    let answer = thumbnailer.request(&[a], &[], None).unwrap();
+    assert_eq!(answer[0].state, ThumbState::Pending);
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(a, ThumbState::Ready)]);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn tiles_that_scrolled_away_are_dropped() {
+    let fixture = Fixture::new(&[
+        ("a.jpg", picture(400, 300, [200, 30, 30])),
+        ("b.jpg", picture(400, 300, [200, 30, 30])),
+        ("c.jpg", picture(400, 300, [200, 30, 30])),
+        ("d.jpg", picture(400, 300, [200, 30, 30])),
+    ]);
+    let ids: Vec<u32> = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+        .iter()
+        .map(|name| fixture.id(name))
+        .collect();
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    // The one worker starts on the first tile and is held there.
+    fixture.disk.hold();
+    thumbnailer.request(&ids[..3], &[], None).unwrap();
+    while fixture.disk.opened().is_empty() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    // The window scrolls: only the last tile is on screen now.
+    thumbnailer.request(&ids[3..], &[], None).unwrap();
+    fixture.disk.release();
+    thumbnailer.wait_until_idle();
+
+    assert_eq!(fixture.disk.opened(), ["a.jpg", "d.jpg"]);
+    // Only the tile now on screen is announced.
+    assert_eq!(states(&fixture.told()), [(ids[3], ThumbState::Ready)]);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn tiles_on_screen_go_first_then_nearby_then_the_open_folder_then_newest_folders() {
+    let mut files = Vec::new();
+    for folder in ["old", "middle", "new"] {
+        for number in 1..=3 {
+            files.push((
+                format!("{folder}/{folder}{number}.jpg"),
+                picture(40, 30, [200, 30, 30]),
+            ));
+        }
+    }
+    let files: Vec<(&str, Vec<u8>)> = files
+        .iter()
+        .map(|(name, contents)| (name.as_str(), contents.clone()))
+        .collect();
+    let folder = tempfile::tempdir().unwrap();
+    let photos = folder.path().join("Photos");
+    for (name, contents) in &files {
+        let path = photos.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, contents).unwrap();
+        let year = match name.split('/').next().unwrap() {
+            "old" => 2001,
+            "middle" => 2010,
+            _ => 2020,
+        };
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs((year - 1970) * 31_557_600))
+            .unwrap();
+    }
+    let library = Library::open(&folder.path().join("index.db"), Arc::new(|| {})).unwrap();
+    library.add_folder(&photos).unwrap();
+    library.wait_for_scans();
+    let fixture = Fixture {
+        folder,
+        library,
+        disk: Arc::new(TestDisk::default()),
+        events: Arc::new(Mutex::new(Vec::new())),
+    };
+
+    // The one worker starts on the newest folder and is held there.
+    fixture.disk.hold();
+    let thumbnailer = fixture.thumbnailer(1, true);
+    while fixture.disk.opened().is_empty() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    // The window opens the old folder, showing its third photo, with its
+    // second just off screen.
+    thumbnailer
+        .request(
+            &[fixture.id("old3.jpg")],
+            &[fixture.id("old2.jpg")],
+            Some(fixture.folder_id("old")),
+        )
+        .unwrap();
+    fixture.disk.release();
+    thumbnailer.wait_until_idle();
+
+    let opened = fixture.disk.opened();
+    let kinds: Vec<String> = opened
+        .iter()
+        .map(|name| {
+            name.chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .collect::<String>()
+        })
+        .map(|name| name.trim_end_matches("jpg").to_owned())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "new", // already under way
+            "old", "old", "old", // the open folder
+            "new", "new", // then the newest folder
+            "middle", "middle", "middle",
+        ]
+    );
+    // Within the open folder: the tile on screen, the one just off screen,
+    // then the rest.
+    assert_eq!(opened[1..4], ["old3.jpg", "old2.jpg", "old1.jpg"]);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn removing_a_folder_drops_its_thumbnails() {
+    let fixture = Fixture::new(&[
+        ("a.jpg", picture(400, 300, [200, 30, 30])),
+        ("b.jpg", picture(400, 300, [200, 30, 30])),
+    ]);
+    let a = fixture.id("a.jpg");
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+    assert!(thumbnailer.picture(a).unwrap().is_some());
+
+    let library_folder = fixture.library.snapshot().unwrap().library_folders[0].id;
+    fixture.library.remove_folder(library_folder).unwrap();
+    thumbnailer.library_changed();
+    thumbnailer.wait_until_idle();
+
+    assert_eq!(thumbnailer.picture(a).unwrap(), None);
+    assert!(thumbnailer.cache.everything().unwrap().is_empty());
+    assert_eq!(thumbnailer.progress(), Progress { done: 0, total: 0 });
+    // A tile for an item that is gone is left out of the answer.
+    assert_eq!(thumbnailer.request(&[a], &[], None).unwrap(), []);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn photos_found_later_join_the_background_work() {
+    let fixture = Fixture::new(&[("a.jpg", picture(400, 300, [200, 30, 30]))]);
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+
+    let more = fixture.folder.path().join("More");
+    fs::create_dir_all(&more).unwrap();
+    fs::write(more.join("z.jpg"), picture(400, 300, [30, 30, 200])).unwrap();
+    fixture.library.add_folder(&more).unwrap();
+    fixture.library.wait_for_scans();
+    thumbnailer.library_changed();
+    thumbnailer.wait_until_idle();
+
+    assert!(thumbnailer.picture(fixture.id("z.jpg")).unwrap().is_some());
+    assert_eq!(thumbnailer.progress(), Progress { done: 2, total: 2 });
+    thumbnailer.shutdown();
+}

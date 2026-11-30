@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
+use lightfolder_core::thumbs::ThumbInfo;
 use lightfolder_core::views::{ItemDetails, Sort, View};
 use serde::Serialize;
 use tauri::ipc::Response;
@@ -118,6 +119,26 @@ pub fn get_item_details(
         .map_err(|error| error.to_string())
 }
 
+/// Says which tiles the window is showing: `visible` are on screen and
+/// `nearby` are just off it, and `folder_id` is the open folder, if one is.
+/// Returns what each tile should show now. Thumbnails still to be made are
+/// started, the visible ones first, and announced as they finish. Tiles
+/// asked for last time and not this time are dropped from the queue.
+#[tauri::command(async)]
+pub fn request_thumbnails(
+    state: State<'_, AppState>,
+    visible: Vec<u32>,
+    nearby: Vec<u32>,
+    folder_id: Option<i64>,
+) -> Result<Vec<ThumbInfo>, String> {
+    state
+        .thumbnailer
+        .as_ref()
+        .map_err(Clone::clone)?
+        .request(&visible, &nearby, folder_id)
+        .map_err(|error| error.to_string())
+}
+
 /// Lowest byte first, which is how the UI's `Uint32Array` reads them on
 /// every computer Lightfolder runs on.
 fn item_numbers_as_bytes(ids: &[u32]) -> Vec<u8> {
@@ -174,6 +195,56 @@ mod tests {
                 { "outcome": "added", "libraryFolderId": 4 },
                 { "outcome": "alreadyInLibrary", "libraryFolderId": 2 },
             ])
+        );
+    }
+
+    #[test]
+    fn thumbnail_states_reach_the_ui_in_the_agreed_shape() {
+        use lightfolder_core::thumbs::{Progress, ThumbState};
+
+        let tiles = [
+            ThumbInfo {
+                id: 7,
+                state: ThumbState::Ready,
+                version: 1_700_000_000_123,
+            },
+            ThumbInfo {
+                id: 8,
+                state: ThumbState::Cloud,
+                version: 0,
+            },
+        ];
+        assert_eq!(
+            serde_json::to_value(tiles).unwrap(),
+            serde_json::json!([
+                { "id": 7, "state": "ready", "version": 1_700_000_000_123u64 },
+                { "id": 8, "state": "cloud", "version": 0 },
+            ])
+        );
+        for (state, name) in [
+            (ThumbState::Pending, "pending"),
+            (ThumbState::Failed, "failed"),
+            (ThumbState::Unsupported, "unsupported"),
+        ] {
+            assert_eq!(serde_json::to_value(state).unwrap(), name);
+        }
+        assert_eq!(
+            serde_json::to_value(Progress { done: 3, total: 9 }).unwrap(),
+            serde_json::json!({ "done": 3, "total": 9 })
+        );
+    }
+
+    // The window may load pictures from the thumbnail address and nowhere
+    // else outside the app itself.
+    #[test]
+    fn the_window_may_load_thumbnails() {
+        let csp = tauri_config()["app"]["security"]["csp"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            csp.contains("img-src 'self' thumb: http://thumb.localhost;"),
+            "{csp}"
         );
     }
 
