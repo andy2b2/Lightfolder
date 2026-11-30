@@ -26,7 +26,7 @@ use crate::Result;
 use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
 use crate::media::{MediaKind, is_common_photo};
-use cache::ThumbCache;
+use cache::{CacheLag, ThumbCache};
 use picture::{LargePictures, MakeError, make_thumbnail};
 
 /// The window is told about finished thumbnails in batches, this often at
@@ -39,6 +39,9 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const MOST_REQUESTED: usize = 2_000;
 /// How many "last looked at" times are kept before the list is emptied.
 const MOST_CHECK_TIMES: usize = 20_000;
+/// How long background work holds off before looking again whether the
+/// cache's disk has caught up.
+const BEHIND_WAIT: Duration = Duration::from_millis(20);
 
 /// What a tile should show in place of, or as, its thumbnail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -154,7 +157,9 @@ pub struct SlowestSteps {
     pub opening_ms: u64,
     /// Reading the photo and making the small picture from it.
     pub making_ms: u64,
-    /// Writing the small picture into the cache.
+    /// Handing the small picture to the cache. It is written into the
+    /// cache's file afterwards, so this is only long when the writing has
+    /// fallen far behind.
     pub saving_ms: u64,
 }
 
@@ -476,14 +481,21 @@ impl Thumbnailer {
         }
     }
 
-    /// Waits until every thumbnail that can be made has been made. For
-    /// tests and speed measurements.
+    /// For speed measurements.
+    pub fn cache_lag(&self) -> CacheLag {
+        self.cache.lag()
+    }
+
+    /// Waits until every thumbnail that can be made has been made and
+    /// written into the cache. For tests and speed measurements.
     pub fn wait_until_idle(&self) {
         let state = self.lock();
-        let _state = self
+        let state = self
             .idle
             .wait_while(state, |state| !self.is_idle(state))
             .unwrap();
+        drop(state);
+        self.cache.flush();
     }
 
     /// Stops the worker threads once each has finished the thumbnail it is
@@ -495,6 +507,8 @@ impl Thumbnailer {
         for worker in workers {
             let _ = worker.join();
         }
+        // What was made must not be lost by closing the app.
+        self.cache.flush();
         self.idle.notify_all();
     }
 
@@ -597,6 +611,13 @@ impl Thumbnailer {
                 return Next::Plan(state.library_version);
             }
             wait = Some(due_in);
+        }
+
+        // When the cache's disk cannot keep up, the background holds off,
+        // so that what has been made does not pile up in memory. Tiles on
+        // screen were dealt with above and carry on.
+        if !state.background.is_empty() && self.cache.is_behind() {
+            return Next::Wait(Some(wait.map_or(BEHIND_WAIT, |wait| wait.min(BEHIND_WAIT))));
         }
 
         while let Some(folder) = state.background.front_mut() {

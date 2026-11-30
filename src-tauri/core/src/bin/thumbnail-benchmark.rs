@@ -631,8 +631,14 @@ fn library(
     }
     let steps = thumbnailer.slowest_steps();
     println!(
-        "  The longest any one thumbnail spent on each step, in the whole run: finding the item {} ms, opening the photo {} ms, reading and shrinking it {} ms, saving into the cache {} ms",
+        "  The longest any one thumbnail spent on each step, in the whole run: finding the item {} ms, opening the photo {} ms, reading and shrinking it {} ms, handing it to the cache {} ms",
         steps.finding_ms, steps.opening_ms, steps.making_ms, steps.saving_ms
+    );
+    let lag = thumbnailer.cache_lag();
+    println!(
+        "  Writing the cache's file, which happens behind the making: the longest single write took {} ms; at most {:.1} MB was waiting to be written",
+        lag.slowest_write_ms,
+        lag.most_unsaved_bytes as f64 / 1_048_576.0
     );
     check(
         &mut passed,

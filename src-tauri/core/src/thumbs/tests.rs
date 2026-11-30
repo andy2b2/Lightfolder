@@ -178,6 +178,99 @@ fn tiles_on_screen_get_thumbnails_and_the_window_is_told() {
 /// An answer and the news of a finished thumbnail reach the window by
 /// different routes, so the window may get them in either order. The
 /// numbers on them say which is the newer.
+/// Asks about `ids` as tiles on screen until none is still waiting, and
+/// gives up after ten seconds.
+fn states_once_settled(thumbnailer: &Thumbnailer, ids: &[u32]) -> Vec<(u32, ThumbState)> {
+    let started = Instant::now();
+    loop {
+        let answer = thumbnailer.request(ids, &[], None).unwrap();
+        if answer.iter().all(|tile| tile.state != ThumbState::Pending)
+            || started.elapsed() > Duration::from_secs(10)
+        {
+            return states(&answer);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn tiles_on_screen_do_not_wait_for_the_caches_disk() {
+    let fixture = Fixture::new(&[
+        ("a.jpg", picture(400, 300, [200, 30, 30])),
+        ("b.jpg", picture(300, 400, [30, 200, 30])),
+    ]);
+    let (a, b) = (fixture.id("a.jpg"), fixture.id("b.jpg"));
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    // The disk the cache is on has stopped answering, as a busy or slow
+    // one does for seconds at a time.
+    let held = thumbnailer.cache.hold_writes();
+
+    assert_eq!(
+        states_once_settled(&thumbnailer, &[a, b]),
+        in_order([(a, ThumbState::Ready), (b, ThumbState::Ready)])
+    );
+    assert_eq!(thumbnailer.cache.written(), 0);
+    let jpeg = thumbnailer.picture(a).unwrap().expect("a thumbnail");
+    assert_eq!(size_of(&jpeg), (320, 240));
+    assert_eq!(states(&fixture.told()).len(), 2);
+
+    // Once the disk answers they are written, and are there the next time.
+    drop(held);
+    thumbnailer.wait_until_idle();
+    assert_eq!(thumbnailer.cache.written(), 2);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    let again = fixture.thumbnailer(1, false);
+    assert_eq!(again.picture(a).unwrap(), Some(jpeg));
+    again.shutdown();
+}
+
+#[test]
+fn the_background_holds_off_while_the_caches_disk_is_behind_and_tiles_carry_on() {
+    let fixture = Fixture::new(&[
+        ("a.jpg", picture(400, 300, [200, 30, 30])),
+        ("b.jpg", picture(400, 300, [30, 200, 30])),
+        ("c.jpg", picture(400, 300, [30, 30, 200])),
+        ("d.jpg", picture(400, 300, [200, 200, 30])),
+    ]);
+    let thumbnailer = fixture.thumbnailer(1, true);
+    // One unwritten thumbnail already counts as behind.
+    thumbnailer.cache.set_room(1, usize::MAX);
+    let held = thumbnailer.cache.hold_writes();
+
+    // The background makes one, and then waits for the disk.
+    let started = Instant::now();
+    while thumbnailer.progress().done < 1 && started.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(150));
+    assert_eq!(thumbnailer.progress(), Progress { done: 1, total: 4 });
+
+    // A tile on screen is still made at once.
+    let d = fixture.id("d.jpg");
+    let on_screen = if thumbnailer.picture(d).unwrap().is_some() {
+        fixture.id("a.jpg")
+    } else {
+        d
+    };
+    assert_eq!(
+        states_once_settled(&thumbnailer, &[on_screen]),
+        [(on_screen, ThumbState::Ready)]
+    );
+    assert!(thumbnailer.picture(on_screen).unwrap().is_some());
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(thumbnailer.progress(), Progress { done: 2, total: 4 });
+
+    // The disk catches up, and so does the background.
+    drop(held);
+    thumbnailer.wait_until_idle();
+    assert_eq!(thumbnailer.progress(), Progress { done: 4, total: 4 });
+    assert_eq!(thumbnailer.cache.written(), 4);
+    thumbnailer.shutdown();
+}
+
 #[test]
 fn answers_and_news_are_numbered_in_the_order_they_were_made() {
     let fixture = Fixture::new(&[
