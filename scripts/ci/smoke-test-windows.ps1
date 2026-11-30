@@ -156,7 +156,7 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
     Write-Note "Thumbnails for the whole library: the cache stopped growing at $now MB, $seconds seconds after the app was opened"
     Write-Memory 'with every thumbnail made and the first screen showing'
 
-    # Click in the grid, then press Page Down 300 times.
+    # Click in the grid, then press Page Down 2,000 times.
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -Namespace Lightfolder -Name Desktop -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
@@ -176,13 +176,17 @@ public struct RECT { public int Left, Top, Right, Bottom; }
     [Lightfolder.Desktop]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
     [Lightfolder.Desktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 500
-    for ($i = 0; $i -lt 300; $i++) {
-      [System.Windows.Forms.SendKeys]::SendWait('{PGDN}')
-      Start-Sleep -Milliseconds 30
+    # Each Page Down brings about six new tiles into this small window. In
+    # rounds, to show whether memory keeps growing or levels off.
+    foreach ($round in 1..4) {
+      for ($i = 0; $i -lt 500; $i++) {
+        [System.Windows.Forms.SendKeys]::SendWait('{PGDN}')
+        Start-Sleep -Milliseconds 30
+      }
+      Start-Sleep -Seconds 3
+      if ($app.HasExited) { throw "Lightfolder closed by itself while paging through the grid." }
+      Write-Memory "after paging down $($round * 500) times"
     }
-    Start-Sleep -Seconds 3
-    if ($app.HasExited) { throw "Lightfolder closed by itself while paging through the grid." }
-    Write-Memory 'after paging down 300 times (about 6,000 thumbnails shown)'
     Save-Screenshot $env:GRID_PAGED_SCREENSHOT_PATH
 
     # The app must leave the online-only mark alone: it never opened them.

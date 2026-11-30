@@ -164,9 +164,16 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
   report_memory "with every thumbnail made and the first screen showing"
 
   swiftc -O scripts/ci/page-mac-grid.swift -o "$work/page-grid"
-  if "$work/page-grid" 300; then
+  # Each Page Down brings about six new tiles into this small window. In
+  # rounds, to show whether memory keeps growing or levels off.
+  if "$work/page-grid" 500; then
     sleep 3
-    report_memory "after paging down 300 times (about 6,000 thumbnails shown)"
+    report_memory "after paging down 500 times"
+    for round in 2 3 4; do
+      "$work/page-grid" 500
+      sleep 3
+      report_memory "after paging down $(( round * 500 )) times"
+    done
     pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself while paging through the grid."
     if [ -n "${GRID_PAGED_SCREENSHOT_PATH:-}" ]; then
       screencapture -x "$GRID_PAGED_SCREENSHOT_PATH" || echo "warning: could not take a picture after paging" >&2

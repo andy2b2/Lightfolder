@@ -162,7 +162,7 @@ GitHub Actions is GitHub's build service: computers that run a list of instructi
 | Job | Runs on | What it does |
 |---|---|---|
 | Checks (code style and tests) | Linux | Checks the code's style and runs the tests for the UI and the core. |
-| Windows installer | Windows | Runs the core's tests, measures the core's speed (scanning, the grid's answers, and thumbnails, at 50,000 and 200,000 files), builds the `.exe` installer, installs it, and opens the app. Fails unless a Lightfolder window appears and a second copy refuses to open. Then it marks some photos of a 50,000-item library as online only, opens the installed app on it, takes a screenshot of the grid, pages down 300 times, and reports how much memory the app is using. |
+| Windows installer | Windows | Runs the core's tests, measures the core's speed (scanning, the grid's answers, and thumbnails, at 50,000 and 200,000 files), builds the `.exe` installer, installs it, and opens the app. Fails unless a Lightfolder window appears and a second copy refuses to open. Then it marks some photos of a 50,000-item library as online only, opens the installed app on it, takes a screenshot of the grid, pages down 2,000 times, and reports how much memory the app is using along the way. |
 | Mac installer | Mac | The same, building the `.dmg` for both Apple Silicon and Intel Macs. (A Mac offers no way to mark a file as online only for a test, so that part is Windows only.) |
 
 A green tick next to a run means all three passed. The speeds and memory each system measured are printed on the run's Summary page, above the downloads. Lightfolder itself is not offered for Linux; the first job uses Linux only because it is the quickest machine for checks.
