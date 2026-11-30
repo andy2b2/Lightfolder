@@ -1,0 +1,57 @@
+# Installs the freshly built Windows installer the way a user would (silently),
+# opens Lightfolder, and fails unless a window titled "Lightfolder" appears and
+# stays open. Used by the automatic build in .github/workflows/build.yml.
+
+$ErrorActionPreference = 'Stop'
+
+$installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis/Lightfolder_*_x64-setup.exe' |
+  Select-Object -First 1
+if (-not $installer) { throw 'No Windows installer was built.' }
+
+Write-Host "Installing $($installer.Name) ..."
+$install = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+if ($install.ExitCode -ne 0) { throw "The installer failed with exit code $($install.ExitCode)." }
+
+# The plan promises a per-user install here, with no administrator password.
+$installFolder = Join-Path $env:LOCALAPPDATA 'Lightfolder'
+$program = Join-Path $installFolder 'lightfolder.exe'
+if (-not (Test-Path $program)) {
+  Get-ChildItem $installFolder -ErrorAction SilentlyContinue | Out-Host
+  throw "Expected the app at $program after installing, but it is not there."
+}
+Write-Host "Installed to $installFolder"
+
+Write-Host 'Opening Lightfolder ...'
+$app = Start-Process -FilePath $program -PassThru
+$deadline = (Get-Date).AddSeconds(60)
+$title = ''
+while ((Get-Date) -lt $deadline) {
+  if ($app.HasExited) { throw "Lightfolder closed by itself with exit code $($app.ExitCode)." }
+  $app.Refresh()
+  $title = $app.MainWindowTitle
+  if ($title -eq 'Lightfolder') { break }
+  Start-Sleep -Seconds 1
+}
+if ($title -ne 'Lightfolder') { throw 'No window titled "Lightfolder" appeared within 60 seconds.' }
+Write-Host 'A window titled "Lightfolder" is open.'
+
+# Give the window time to draw, then make sure the app did not crash meanwhile.
+Start-Sleep -Seconds 5
+if ($app.HasExited) { throw "Lightfolder closed by itself with exit code $($app.ExitCode)." }
+
+if ($env:SCREENSHOT_PATH) {
+  try {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $graphics.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+    $bitmap.Save($env:SCREENSHOT_PATH, [System.Drawing.Imaging.ImageFormat]::Png)
+    Write-Host "Saved a screenshot to $env:SCREENSHOT_PATH"
+  } catch {
+    Write-Warning "Could not take a screenshot: $_"
+  }
+}
+
+Stop-Process -Id $app.Id
+Write-Host 'Windows smoke test passed.'

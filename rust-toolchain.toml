@@ -1,0 +1,5 @@
+# The exact Rust version used to build Lightfolder, so every computer and the
+# automatic builds behave the same. To update, change the number below.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

@@ -1,0 +1,27 @@
+[package]
+name = "lightfolder"
+version = "0.1.0"
+description = "A lightweight photo and video folder viewer for Windows and Mac."
+edition = "2024"
+publish = false
+
+[lib]
+# The library needs a different name from the program, or Windows builds clash:
+# https://github.com/rust-lang/cargo/issues/8519
+name = "lightfolder_lib"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2.13.0", features = [] }
+
+[dev-dependencies]
+serde_json = "1"
+
+# Smaller, faster installed app at the cost of a slower release build.
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
