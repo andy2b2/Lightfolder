@@ -2,7 +2,7 @@
 
 Lightfolder is a lightweight desktop app for Windows and Mac that shows the photos and videos in the folders you pick as fast-scrolling thumbnails, and lets you organise them. It is a replacement for Picasa.
 
-**Where it is today:** early. You can add a folder, and Lightfolder finds every photo and video inside it and lists the folders with how many each one holds. You can also take a folder out of the list again. It does not show pictures yet; thumbnails come in a later step. Installers for Windows and Mac are built automatically every time the code changes.
+**Where it is today:** early. You can add a folder, and Lightfolder finds every photo and video inside it. It shows them as a grid of tiles that you can scroll, sort by name, resize, and select from, however many there are. The tiles are still plain grey squares with the file's name underneath; real thumbnails come in the next step. Installers for Windows and Mac are built automatically every time the code changes.
 
 **Your files are safe.** This version only reads the names, sizes, and dates of your files. It never changes, moves, or deletes anything in your folders, and it keeps its own notes outside them (see [Where Lightfolder keeps its notes](#where-lightfolder-keeps-its-notes)).
 
@@ -23,7 +23,7 @@ You do not need to install any developer tools to try the app. GitHub builds the
    | Windows 10 or 11 | `Lightfolder_0.1.0_x64-setup.exe` |
    | Mac (macOS 12 or later, Apple Silicon or Intel) | `Lightfolder_0.1.0_universal.dmg` |
 
-   The two `.png` files next to them are screenshots the build took of the app running, as proof that it opened.
+   The `.png` files next to them are screenshots the build took of the app running, as proof that it opened and that the grid draws.
 
 GitHub deletes these files 90 days after the build. If they are gone, open the run and choose **Re-run all jobs** to make fresh ones.
 
@@ -55,7 +55,24 @@ A window titled "Lightfolder" with an **Add folder** button at the top left and 
 
 1. Click **Add folder** and pick a folder that holds photos or videos. Its subfolders are included.
 2. The list on the left fills with every folder that holds photos or videos, each with a count. The bottom-left corner shows the total. A folder of 50,000 files takes well under a second on a normal disk.
-3. To take a folder out of the list, click the **×** next to its name and confirm. This only makes Lightfolder forget the folder. Nothing on your disk is deleted or changed, and you can add the folder again at any time.
+3. The main area fills with a grid of grey tiles, one for each photo and video, with the file's name under each. A tile with a small triangle on it is a video. **All photos** at the top of the list shows everything; click a folder to see only what is in it.
+4. To take a folder out of the list, click the **×** next to its name and confirm. This only makes Lightfolder forget the folder. Nothing on your disk is deleted or changed, and you can add the folder again at any time.
+
+Things to try in the grid:
+
+| To do this | Do this |
+|---|---|
+| Scroll | Use the mouse wheel, the touchpad, or the scroll bar. |
+| Change the order | Pick **Name, A to Z** or **Name, Z to A** in the **Sort** box. Numbers in names are ordered the way a file manager orders them: `IMG_9` comes before `IMG_10`. |
+| Make the tiles bigger or smaller | Drag the **Size** slider at the top right. |
+| Select one tile | Click it. |
+| Select several | Hold Ctrl (Command on a Mac) and click each one. Click one again to take it out. |
+| Select a run of tiles | Click the first, then hold Shift and click the last. |
+| Select everything in view | Press Ctrl+A (Command+A on a Mac). |
+| Select nothing | Press Escape, or click the empty space between tiles. |
+| Move with the keyboard | Use the arrow keys, Page Up, Page Down, Home, and End. Hold Shift to select as you go. |
+
+The bottom-left corner shows how many items the view holds and how many are selected. Selecting does nothing else yet; it is there for the steps that come later (move, copy, delete).
 
 Other things this version does:
 
@@ -83,20 +100,23 @@ Lightfolder is built with [Tauri](https://tauri.app), a toolkit for making norma
 - **The UI** is the window you see. It is written in TypeScript with React, the same tools used to build websites. It lives in `src/`.
 - **The core** does the real work (today: scanning folders and keeping the index; later: making thumbnails, moving files). It is written in Rust, a fast language that produces a normal program. It lives in `src-tauri/`.
 
-The UI never touches your disk. It can only ask the core to do the things on one short list, which is kept in `src/core.ts` (the UI's side) and `src-tauri/src/commands.rs` (the core's side). Today the list has four entries: "what is your name and version?", "what is in the library?", "let the user pick a folder and add it", and "forget this folder". The core also tells the UI whenever the library changes, so the list on screen stays current during a scan.
+The UI never touches your disk. It can only ask the core to do the things on one short list, which is kept in `src/core.ts` (the UI's side) and `src-tauri/src/commands.rs` (the core's side). Today the list has six entries: "what is your name and version?", "what is in the library?", "let the user pick a folder and add it", "forget this folder", "which items are in this view, in this order?", and "what are the names of these items?". The core also tells the UI whenever the library changes, so the list on screen stays current during a scan.
 
 The index is a [SQLite](https://www.sqlite.org) database, a widely used format that stores tables in a single file.
 
+The grid stays fast with any number of items because it never builds more than the tiles you can see, plus a few rows above and below. For a view of 50,000 items the core hands over 50,000 plain numbers in order, and the UI asks for names only for the few dozen tiles on screen.
+
 | Path | What it is |
 |---|---|
-| `src/` | The UI. `App.tsx` is the window's contents, `FolderList.tsx` is the list on the left, and `App.test.tsx` holds the tests. |
+| `src/` | The UI. `App.tsx` is the window's contents, `FolderList.tsx` is the list on the left, and `Grid.tsx` is the grid. `gridLayout.ts` works out where each tile goes and `selection.ts` keeps track of what is selected. Files ending in `.test.ts` or `.test.tsx` are the tests. |
 | `src-tauri/src/` | The part of the core that talks to the window. `commands.rs` holds what the UI may ask for, with its tests. |
-| `src-tauri/core/` | The part of the core that does the work, kept separate so it can be tested and timed without opening a window. `listing.rs` reads one folder, `scanner.rs` walks a whole folder tree, `index.rs` is the index file, and `library.rs` ties them together. |
-| `src-tauri/core/src/bin/` | Two small helper programs: one makes a large test library, the other times a scan. See [Measuring scan speed](#measuring-scan-speed). |
+| `src-tauri/core/` | The part of the core that does the work, kept separate so it can be tested and timed without opening a window. `listing.rs` reads one folder, `scanner.rs` walks a whole folder tree, `index.rs` is the index file, `library.rs` ties them together, and `views.rs` answers "which items, in what order?". |
+| `src-tauri/core/src/bin/` | Three small helper programs: one makes a large test library, one times a scan, and one times the core's answers for the grid. See [Measuring speed](#measuring-speed). |
 | `src-tauri/tauri.conf.json` | App settings: name, window size, and how the installers are built. |
 | `src-tauri/icons/` | A placeholder app icon. `source.svg` is the drawing the other files were made from. |
 | `.github/workflows/build.yml` | The instructions GitHub follows to check the code and build the installers. |
 | `scripts/ci/` | Small scripts the automatic build uses to install the app and check that it opens. |
+| `scripts/measure-grid.mjs` | Opens the real app, scrolls and sorts the grid, and reports how smooth and quick it was. See [Measuring speed](#measuring-speed). |
 | `package.json`, `package-lock.json` | The UI's list of libraries, and the exact versions in use. |
 | `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock` | The same two lists for the core. |
 | `rust-toolchain.toml` | The exact Rust version to build with. |
@@ -108,10 +128,10 @@ GitHub Actions is GitHub's build service: computers that run a list of instructi
 | Job | Runs on | What it does |
 |---|---|---|
 | Checks (code style and tests) | Linux | Checks the code's style and runs the tests for the UI and the core. |
-| Windows installer | Windows | Runs the core's tests, measures scan speed, builds the `.exe` installer, installs it, and opens the app. Fails unless a Lightfolder window appears and a second copy refuses to open. |
+| Windows installer | Windows | Runs the core's tests, measures the core's speed, builds the `.exe` installer, installs it, and opens the app. Fails unless a Lightfolder window appears and a second copy refuses to open. Then it opens the installed app on a 50,000-item library and takes a screenshot of the grid, for a person to look at. |
 | Mac installer | Mac | The same, building the `.dmg` for both Apple Silicon and Intel Macs. |
 
-A green tick next to a run means all three passed. The scan speed each system measured is printed on the run's Summary page, above the downloads. Lightfolder itself is not offered for Linux; the first job uses Linux only because it is the quickest machine for checks.
+A green tick next to a run means all three passed. The speeds each system measured are printed on the run's Summary page, above the downloads. Lightfolder itself is not offered for Linux; the first job uses Linux only because it is the quickest machine for checks.
 
 ## Working on the code
 
@@ -139,6 +159,8 @@ Run these in the project folder.
 | `npm run tauri build` | Builds the installer for the system you are on. On Windows it lands in `src-tauri/target/release/bundle/nsis/`. |
 | `npm run generate-library -- <new folder>` | Makes a test library of 50,000 small photos and videos. See below. |
 | `npm run scan-benchmark -- <folder>` | Times a first scan of a folder. See below. |
+| `npm run view-benchmark -- <folder>` | Times the core's answers for the grid. See below. |
+| `npm run measure-grid -- <program>` | Measures scrolling and sorting in the real app. See below. |
 
 On a Mac, build the same two-in-one installer the automatic build makes with:
 
@@ -151,9 +173,9 @@ It lands in `src-tauri/target/universal-apple-darwin/release/bundle/dmg/`.
 
 The version number is set in two places that should stay the same: `version` in `src-tauri/Cargo.toml` (what the app and installers show) and `version` in `package.json`.
 
-### Measuring scan speed
+### Measuring speed
 
-The plan sets a target: the first scan of a 50,000-file library finishes in under 10 seconds. Two commands check it on any computer.
+**Scanning.** The plan sets a target: the first scan of a 50,000-file library finishes in under 10 seconds. Two commands check it on any computer.
 
 ```
 npm run generate-library -- C:\Temp\test-library
@@ -163,5 +185,27 @@ npm run scan-benchmark -- C:\Temp\test-library --expect 50000
 The first command creates a new folder holding 50,000 tiny photos and videos (about 200 MB on disk) spread over 250 folders, plus a few files that must not be counted. It refuses to write into a folder that already has anything in it. Add `--files 200000` for a bigger library.
 
 The second command scans that folder three times, each time into a fresh throwaway index, and prints how long each scan took. It ends with `PASS` or `FAIL` against the 10-second target and checks that exactly the expected number of files was found. It never touches the index the real app uses.
+
+**The core's answers for the grid.** The plan's target is that a view of 50,000 items appears in under 0.2 seconds.
+
+```
+npm run view-benchmark -- C:\Temp\test-library --expect 50000
+```
+
+This scans the folder into a throwaway index, then asks the core the questions the grid asks (everything by name, the same reversed, one folder, and the names for one screen of tiles) five times each. It prints the slowest answer to each and ends with `PASS` or `FAIL`.
+
+**The grid in the real app.** The plan's target is smooth scrolling, 60 frames per second, through 50,000 tiles.
+
+```
+cargo install tauri-driver --locked
+npm run tauri build -- --no-bundle
+npm run measure-grid -- src-tauri/target/release/lightfolder --expect 50000
+```
+
+Add the test library to Lightfolder first, in the app, so there is something to show. The command then opens the app by itself, scrolls the grid at three speeds while timing every frame, jumps around the view, changes the sort order, opens a folder, and selects everything, and prints how long each took. Close Lightfolder before running it, because only one copy can be open.
+
+So far this only works on Linux, where it also needs the `webkit2gtk-driver` package. Apple offers no such tool for apps on a Mac. On Windows the tool exists (Microsoft's Edge WebDriver), but it could not reach the app's window when tried on GitHub's build machines, so the automatic build does not measure the grid on Windows; it only takes a screenshot of it.
+
+It scrolls by moving the view from inside the window, 60 times a second. That measures whether the grid can keep up, but it is not the same as a person turning a mouse wheel, so try that by hand too.
 
 Delete the test folder when you are done.

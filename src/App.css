@@ -10,6 +10,8 @@
   --accent-text: #ffffff;
   --hover: #eceff3;
   --danger: #b3261e;
+  --placeholder: #e3e7ec;
+  --selected: #d7e5fb;
 
   font-family:
     system-ui,
@@ -33,6 +35,8 @@
     --accent-text: #0d1117;
     --hover: #2a2f36;
     --danger: #f2b8b5;
+    --placeholder: #2a2f36;
+    --selected: #1f3a5f;
   }
 }
 
@@ -88,10 +92,35 @@ button.primary:hover:not(:disabled) {
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 16px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+}
+
+.toolbar-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+}
+
+.toolbar-end {
+  margin-left: auto;
+}
+
+select {
+  font: inherit;
+  color: var(--text);
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+input[type="range"] {
+  width: 140px;
+  accent-color: var(--accent);
 }
 
 .workspace {
@@ -136,11 +165,25 @@ button.primary:hover:not(:disabled) {
 }
 
 .folder {
+  width: 100%;
   padding-left: 24px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-align: left;
 }
 
-.folder:hover {
-  background: var(--hover);
+.folder.all-photos {
+  padding: 8px 12px 4px;
+  font-weight: 600;
+}
+
+.folder[aria-current] {
+  background: var(--selected);
+}
+
+.folder[aria-current]:hover {
+  background: var(--selected);
 }
 
 .folder-name {
@@ -215,6 +258,91 @@ button.primary:hover:not(:disabled) {
   margin: 0;
   max-width: 420px;
   color: var(--text-muted);
+}
+
+.grid {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: scroll;
+  outline: none;
+}
+
+.grid-space {
+  position: relative;
+  overflow: hidden;
+}
+
+.grid-window {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* Every tile is the same size, set once on the grid, so a tile only has to
+   say where it goes. */
+.tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--cell-width);
+  height: var(--cell-height);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  contain: strict;
+}
+
+.tile-picture {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--tile-size);
+  height: var(--tile-size);
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: var(--placeholder);
+  background-clip: padding-box;
+}
+
+/* A play triangle marks a video until real thumbnails arrive. It is drawn
+   with borders because the app loads no images, not even built-in ones. */
+.tile-picture.video::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  border-style: solid;
+  border-color: transparent transparent transparent var(--text-muted);
+  border-width: calc(var(--tile-size) * 0.09) 0 calc(var(--tile-size) * 0.09)
+    calc(var(--tile-size) * 0.15);
+  transform: translate(-40%, -50%);
+}
+
+.tile-name {
+  width: var(--tile-size);
+  height: 22px;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 22px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile.selected .tile-picture {
+  border-color: var(--accent);
+  background-color: var(--selected);
+}
+
+.tile.selected .tile-name {
+  color: var(--text);
+}
+
+.grid:focus-visible .tile.cursor .tile-picture {
+  outline: 2px solid var(--text);
+  outline-offset: -1px;
 }
 
 .status-bar {

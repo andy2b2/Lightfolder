@@ -39,22 +39,21 @@ codesign --verify --deep --strict "$app" || fail "The app's ad-hoc signature is 
 
 swiftc -O scripts/ci/list-mac-windows.swift -o "$work/list-windows"
 
-echo "Opening Lightfolder ..."
-open "$app"
-
-found=""
-for _ in $(seq 1 60); do
-  if "$work/list-windows" | grep -qi "^lightfolder	"; then
-    found=yes
-    break
-  fi
-  sleep 1
-done
-if [ -z "$found" ]; then
+wait_for_window() {
+  for _ in $(seq 1 60); do
+    if "$work/list-windows" | grep -qi "^lightfolder	"; then
+      return
+    fi
+    sleep 1
+  done
   echo "Windows on screen:"
   "$work/list-windows" || true
   fail "No Lightfolder window appeared within 60 seconds."
-fi
+}
+
+echo "Opening Lightfolder ..."
+open "$app"
+wait_for_window
 echo "A Lightfolder window is open: $("$work/list-windows" | grep -i "^lightfolder	" | head -n 1)"
 
 # Give the window time to draw, then make sure the app did not crash meanwhile.
@@ -90,4 +89,29 @@ if [ -n "${SCREENSHOT_PATH:-}" ]; then
 fi
 
 pkill -x lightfolder || true
+
+# There is no tool to drive the Mac's web engine from a script, so the grid
+# is checked by eye: open the app on a ready-made 50,000-file library and
+# take a picture for a person to look at.
+if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
+  echo "Opening Lightfolder on a ready-made library ..."
+  for _ in $(seq 1 20); do
+    pgrep -x lightfolder >/dev/null || break
+    sleep 1
+  done
+  pgrep -x lightfolder >/dev/null && fail "Lightfolder did not close."
+  rm -f "${index}"*
+  cp "$GRID_INDEX" "$index"
+  open "$app"
+  wait_for_window
+  sleep 8
+  pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself on the ready-made library."
+  if screencapture -x "$GRID_SCREENSHOT_PATH"; then
+    echo "Saved a picture of the grid to $GRID_SCREENSHOT_PATH"
+  else
+    echo "warning: could not take a picture of the grid" >&2
+  fi
+  pkill -x lightfolder || true
+fi
+
 echo "Mac smoke test passed."

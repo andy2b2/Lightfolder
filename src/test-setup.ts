@@ -7,3 +7,26 @@ afterEach(() => {
   cleanup();
   clearMocks();
 });
+
+// The test browser (jsdom) does no layout, so every element measures 0 by 0
+// and the grid would have no room for tiles. Give the grid a fixed size.
+export const GRID_SIZE = { width: 800, height: 600 };
+
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+globalThis.ResizeObserver = ResizeObserverStub;
+
+for (const [property, size] of [
+  ["clientWidth", GRID_SIZE.width],
+  ["clientHeight", GRID_SIZE.height],
+] as const) {
+  Object.defineProperty(HTMLElement.prototype, property, {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.classList.contains("grid") ? size : 0;
+    },
+  });
+}

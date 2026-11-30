@@ -43,6 +43,21 @@ export type AddFolderResult =
   | { outcome: "added"; libraryFolderId: number }
   | { outcome: "alreadyInLibrary"; libraryFolderId: number };
 
+/** A set of items the grid can show. */
+export type View = { kind: "all" } | { kind: "folder"; folderId: number };
+
+export interface Sort {
+  by: "name";
+  descending: boolean;
+}
+
+/** What a tile shows about one item. */
+export interface ItemDetails {
+  id: number;
+  name: string;
+  kind: "photo" | "video";
+}
+
 export function getAppInfo(): Promise<AppInfo> {
   return invoke<AppInfo>("app_info");
 }
@@ -59,6 +74,32 @@ export function addFolder(): Promise<AddFolderResult> {
 /** Makes the app forget a library folder. Nothing on disk is touched. */
 export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("remove_library_folder", { libraryFolderId });
+}
+
+/**
+ * The item numbers of everything in a view, in the order asked for.
+ * They arrive as raw bytes, four per item, so a view of 50,000 items is
+ * 200 KB and needs no parsing.
+ */
+export async function getViewItems(
+  view: View,
+  sort: Sort,
+): Promise<Uint32Array> {
+  const answer = await invoke<ArrayBuffer | number[]>("get_view_items", {
+    view,
+    sort,
+  });
+  // Raw bytes normally arrive as an ArrayBuffer. If the web engine refuses
+  // the fast route, Tauri falls back to sending them as a list of numbers,
+  // one per byte.
+  const bytes =
+    answer instanceof ArrayBuffer ? new Uint8Array(answer) : Uint8Array.from(answer);
+  return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+}
+
+/** Details of the given items. Items that no longer exist are left out. */
+export function getItemDetails(ids: number[]): Promise<ItemDetails[]> {
+  return invoke<ItemDetails[]>("get_item_details", { ids });
 }
 
 /**

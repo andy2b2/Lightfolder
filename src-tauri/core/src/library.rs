@@ -25,7 +25,7 @@ const NOTIFY_INTERVAL: Duration = Duration::from_millis(250);
 pub type ChangeListener = Arc<dyn Fn() + Send + Sync>;
 
 pub struct Library {
-    index: Index,
+    pub(crate) index: Index,
     on_change: ChangeListener,
     /// The scan of each library folder that is running or has finished since
     /// the app started.
@@ -37,6 +37,8 @@ struct Scan {
     cancel: AtomicBool,
     files_found: AtomicU64,
     outcome: Mutex<ScanOutcome>,
+    /// Set once the scan has ended and the change listener has been told.
+    announced: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -276,7 +278,8 @@ impl Library {
         })
     }
 
-    /// Waits until no scan is running. For tests and speed measurements.
+    /// Waits until no scan is running and the change listener has heard
+    /// about the last one ending. For tests and speed measurements.
     pub fn wait_for_scans(&self) {
         let scans = self.scans.lock().unwrap();
         let _scans = self
@@ -284,7 +287,7 @@ impl Library {
             .wait_while(scans, |scans| {
                 scans
                     .values()
-                    .any(|scan| matches!(*scan.outcome.lock().unwrap(), ScanOutcome::Running))
+                    .any(|scan| !scan.announced.load(Ordering::Relaxed))
             })
             .unwrap();
     }
@@ -299,6 +302,7 @@ impl Library {
             cancel: AtomicBool::new(false),
             files_found: AtomicU64::new(0),
             outcome: Mutex::new(ScanOutcome::Running),
+            announced: AtomicBool::new(false),
         });
         scans.insert(library_folder_id, scan.clone());
 
@@ -312,13 +316,17 @@ impl Library {
                     Err(error) => ScanOutcome::Failed(error.to_string()),
                 };
             }
+            (library.on_change)();
+            scan.announced.store(true, Ordering::Relaxed);
+            // Taking the lock first means a waiter is either not yet
+            // checking, or already waiting to be woken.
             drop(library.scans.lock().unwrap());
             library.scan_finished.notify_all();
-            (library.on_change)();
         });
         if let Err(error) = spawned {
             let scan = &scans[&library_folder_id];
             *scan.outcome.lock().unwrap() = ScanOutcome::Failed(error.to_string());
+            scan.announced.store(true, Ordering::Relaxed);
         }
     }
 

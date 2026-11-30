@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
+use lightfolder_core::views::{ItemDetails, Sort, View};
 use serde::Serialize;
+use tauri::ipc::Response;
 use tauri::{State, Window};
 use tauri_plugin_dialog::DialogExt;
 
@@ -90,9 +92,49 @@ pub fn remove_library_folder(
         .map_err(|error| error.to_string())
 }
 
+/// The item numbers of everything in a view, in order. Sent as raw bytes,
+/// four per item, because a list of 50,000 numbers is sent every time a view
+/// opens or the sort changes.
+#[tauri::command(async)]
+pub fn get_view_items(
+    state: State<'_, AppState>,
+    view: View,
+    sort: Sort,
+) -> Result<Response, String> {
+    let ids = library(&state)?
+        .view_items(view, sort)
+        .map_err(|error| error.to_string())?;
+    Ok(Response::new(item_numbers_as_bytes(&ids)))
+}
+
+/// What the tiles on screen show about their items.
+#[tauri::command(async)]
+pub fn get_item_details(
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+) -> Result<Vec<ItemDetails>, String> {
+    library(&state)?
+        .item_details(&ids)
+        .map_err(|error| error.to_string())
+}
+
+/// Lowest byte first, which is how the UI's `Uint32Array` reads them on
+/// every computer Lightfolder runs on.
+fn item_numbers_as_bytes(ids: &[u32]) -> Vec<u8> {
+    ids.iter().flat_map(|id| id.to_le_bytes()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_numbers_are_sent_four_bytes_each_lowest_byte_first() {
+        assert_eq!(
+            item_numbers_as_bytes(&[1, 0x0102_0304]),
+            [1, 0, 0, 0, 4, 3, 2, 1]
+        );
+    }
 
     fn tauri_config() -> serde_json::Value {
         serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json is valid")
