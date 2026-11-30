@@ -128,6 +128,15 @@ impl Library {
         Ok(library)
     }
 
+    /// The random name the index was given when it was created.
+    pub(crate) fn index_id(&self) -> Result<String> {
+        self.index.read(|connection| {
+            connection.query_row("SELECT value FROM about WHERE key = 'index_id'", [], |row| {
+                row.get(0)
+            })
+        })
+    }
+
     /// Adds a folder to the library and starts scanning it in the background.
     pub fn add_folder(self: &Arc<Self>, folder: &Path) -> Result<AddOutcome> {
         // The real, full path, so the same folder reached two ways is
