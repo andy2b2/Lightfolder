@@ -128,8 +128,8 @@ GitHub Actions is GitHub's build service: computers that run a list of instructi
 | Job | Runs on | What it does |
 |---|---|---|
 | Checks (code style and tests) | Linux | Checks the code's style and runs the tests for the UI and the core. |
-| Windows installer | Windows | Runs the core's tests, measures the core's speed, builds the `.exe` installer, installs it, and opens the app. Fails unless a Lightfolder window appears and a second copy refuses to open. Then it loads a 50,000-item library into the installed app and measures the grid. |
-| Mac installer | Mac | The same, building the `.dmg` for both Apple Silicon and Intel Macs, except for the last step: there is no tool for driving the window on a Mac, so the build only takes a screenshot of the grid with 50,000 items for a person to look at. |
+| Windows installer | Windows | Runs the core's tests, measures the core's speed, builds the `.exe` installer, installs it, and opens the app. Fails unless a Lightfolder window appears and a second copy refuses to open. Then it opens the installed app on a 50,000-item library and takes a screenshot of the grid, for a person to look at. |
+| Mac installer | Mac | The same, building the `.dmg` for both Apple Silicon and Intel Macs. |
 
 A green tick next to a run means all three passed. The speeds each system measured are printed on the run's Summary page, above the downloads. Lightfolder itself is not offered for Linux; the first job uses Linux only because it is the quickest machine for checks.
 
@@ -199,12 +199,12 @@ This scans the folder into a throwaway index, then asks the core the questions t
 ```
 cargo install tauri-driver --locked
 npm run tauri build -- --no-bundle
-npm run measure-grid -- src-tauri\target\release\lightfolder.exe --expect 50000
+npm run measure-grid -- src-tauri/target/release/lightfolder --expect 50000
 ```
 
 Add the test library to Lightfolder first, in the app, so there is something to show. The command then opens the app by itself, scrolls the grid at three speeds while timing every frame, jumps around the view, changes the sort order, opens a folder, and selects everything, and prints how long each took. Close Lightfolder before running it, because only one copy can be open.
 
-This works on Windows and Linux. On Windows it also needs Microsoft's [Edge WebDriver](https://developer.microsoft.com/microsoft-edge/tools/webdriver/), in the same version as the WebView2 runtime on the computer; pass its location with `--native-driver C:\path\to\msedgedriver.exe`. On Linux it needs the `webkit2gtk-driver` package. Apple offers no such tool for apps on a Mac, so there this cannot run.
+So far this only works on Linux, where it also needs the `webkit2gtk-driver` package. Apple offers no such tool for apps on a Mac. On Windows the tool exists (Microsoft's Edge WebDriver), but it could not reach the app's window when tried on GitHub's build machines, so the automatic build does not measure the grid on Windows; it only takes a screenshot of it.
 
 It scrolls by moving the view from inside the window, 60 times a second. That measures whether the grid can keep up, but it is not the same as a person turning a mouse wheel, so try that by hand too.
 

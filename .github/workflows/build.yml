@@ -131,21 +131,12 @@ jobs:
       - name: Build the installer
         run: npm run tauri build -- ${{ matrix.build-args }}
 
-      # The Mac script also reopens the app on the 50,000-file library made
-      # above and takes a second picture, of the grid.
+      # Both scripts then reopen the app on the 50,000-file library made
+      # above and take a second picture, of the grid.
       - name: Install the app, open it, and check that a window appears
         run: ${{ matrix.smoke-test }}
         env:
           SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.screenshot }}
-          GRID_INDEX: ${{ runner.temp }}/index-50k.db
-          GRID_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
-
-      # Drives the installed app from inside its window, on the 50,000-file
-      # library made above. The tool for this exists for Windows, not Mac.
-      - name: Measure the grid in the installed app
-        if: runner.os == 'Windows'
-        run: pwsh scripts/ci/measure-grid-windows.ps1
-        env:
           GRID_INDEX: ${{ runner.temp }}/index-50k.db
           GRID_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
 

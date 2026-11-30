@@ -7,39 +7,26 @@
 //   node scripts/measure-grid.mjs <the lightfolder program> [--expect 50000]
 //        [--screenshot grid.png] [--native-driver <path>] [--summary <file>]
 //
-//   node scripts/measure-grid.mjs --attach 127.0.0.1:9222 --native-driver
-//        <path to msedgedriver.exe> [the other options]
-//
 // The app is driven through WebDriver, the standard remote control for web
-// pages. There are drivers for the web engines Windows and Linux use; there
-// is none for the Mac's.
+// pages, using Tauri's `tauri-driver`. This is known to work on Linux.
+// There is no such driver for the Mac's web engine. On Windows it did not
+// work when tried on GitHub's build machines: the app's web engine (WebView2
+// 157) started without the option that makes it listen for the driver, both
+// when the driver started the app and when the option was given by hand.
 //
-// The first form starts the app itself, through Tauri's `tauri-driver`.
 // Before running: build the app, install tauri-driver
 // (`cargo install tauri-driver --locked`), and open the app once to add a
 // folder. Close the app first; only one copy can run.
-//
-// The second form, for Windows, joins an app that is already open and was
-// started with the environment variable
-// WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222.
 
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const DRIVER = "http://127.0.0.1:4444";
 
 function parseArguments(argv) {
-  const options = {
-    program: null,
-    attach: null,
-    expect: null,
-    screenshot: null,
-    nativeDriver: null,
-    summary: null,
-  };
+  const options = { program: null, expect: null, screenshot: null, nativeDriver: null, summary: null };
   const names = {
-    "--attach": "attach",
     "--expect": "expect",
     "--screenshot": "screenshot",
     "--native-driver": "nativeDriver",
@@ -51,11 +38,7 @@ function parseArguments(argv) {
     else if (!options.program) options.program = argv[index];
     else throw new Error(`unexpected argument: ${argv[index]}`);
   }
-  if (options.attach) {
-    if (!options.nativeDriver) throw new Error("--attach needs --native-driver");
-  } else if (!options.program) {
-    throw new Error("say where the built lightfolder program is");
-  }
+  if (!options.program) throw new Error("say where the built lightfolder program is");
   if (options.expect !== null) options.expect = Number(options.expect);
   return options;
 }
@@ -306,23 +289,6 @@ function timeUntilShown(action, done) {
   requestAnimationFrame(settle);
 }
 
-/**
- * On Windows, lists the app's processes and its web engine's, with the
- * options each was started with. Used to explain a window that never
- * answered: was the app running, and was its web engine told to listen?
- */
-function describeProcesses() {
-  if (process.platform !== "win32") return Promise.resolve("");
-  const command =
-    "Get-CimInstance Win32_Process -Filter \"Name='lightfolder.exe' OR Name='msedgewebview2.exe'\" | " +
-    "ForEach-Object { \"$($_.ProcessId) (started by $($_.ParentProcessId)): $($_.CommandLine)\" }";
-  return new Promise((resolve) => {
-    execFile("powershell", ["-NoProfile", "-Command", command], (error, output) => {
-      resolve(error ? `could not list processes: ${error.message}` : output.trim() || "none");
-    });
-  });
-}
-
 async function main() {
   const options = parseArguments(process.argv.slice(2));
   const lines = [];
@@ -336,19 +302,8 @@ async function main() {
     failed = true;
   };
 
-  // Joining an open app needs no tauri-driver: the engine's own driver does it.
-  const [driverProgram, driverArguments, capabilities] = options.attach
-    ? [
-        options.nativeDriver,
-        ["--port=4444"],
-        { browserName: "webview2", "ms:edgeOptions": { debuggerAddress: options.attach } },
-      ]
-    : [
-        "tauri-driver",
-        options.nativeDriver ? ["--native-driver", options.nativeDriver] : [],
-        { browserName: "wry", "tauri:options": { application: options.program } },
-      ];
-  const driver = spawn(driverProgram, driverArguments, { stdio: ["ignore", "pipe", "pipe"] });
+  const driverArguments = options.nativeDriver ? ["--native-driver", options.nativeDriver] : [];
+  const driver = spawn("tauri-driver", driverArguments, { stdio: ["ignore", "pipe", "pipe"] });
   let driverOutput = "";
   for (const stream of [driver.stdout, driver.stderr]) {
     stream.on("data", (text) => {
@@ -363,32 +318,26 @@ async function main() {
 
   try {
     for (let attempt = 0; ; attempt++) {
-      if (driverProblem) throw new Error(`${driverProgram} could not start: ${driverProblem.message}`);
+      if (driverProblem) throw new Error(`tauri-driver could not start: ${driverProblem.message}`);
       try {
         await webdriver("GET", "/status");
         break;
       } catch (error) {
-        if (attempt === 50) throw new Error(`${driverProgram} did not answer: ${error.message}`);
+        if (attempt === 50) throw new Error(`tauri-driver did not answer: ${error.message}`);
         await sleep(200);
       }
     }
 
-    // If the window has not answered after 20 seconds, note what is running
-    // while it still is; the driver closes the app when it gives up.
-    let running = null;
-    const slow = setTimeout(() => {
-      running = describeProcesses();
-    }, 20_000);
     let created;
     try {
-      created = await webdriver("POST", "/session", { capabilities: { alwaysMatch: capabilities } });
+      created = await webdriver("POST", "/session", {
+        capabilities: {
+          alwaysMatch: { browserName: "wry", "tauri:options": { application: options.program } },
+        },
+      });
     } catch (error) {
-      const processes = await running;
-      if (processes) console.error(`Running 20 seconds after the app was started:\n${processes}`);
       if (driverOutput) console.error(`What the driver said:\n${driverOutput}`);
       throw new Error(`the app's window could not be reached. ${error.message.slice(0, 300)}`);
-    } finally {
-      clearTimeout(slow);
     }
     session = created.sessionId;
     await webdriver("POST", `/session/${session}/timeouts`, { script: 120_000 });
