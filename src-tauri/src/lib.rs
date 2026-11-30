@@ -19,7 +19,7 @@ pub struct AppState {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // Must be registered first. Opening the app a second time lands
         // here, in the copy that is already running.
         .plugin(tauri_plugin_single_instance::init(
@@ -37,19 +37,22 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
-            let library = open_library(app.handle());
-            app.manage(AppState { library });
-            Ok(())
-        })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::get_library,
             commands::add_folder,
             commands::remove_library_folder,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Lightfolder");
+        .build(tauri::generate_context!())
+        .expect("error while starting Lightfolder");
+
+    // Tauri creates the window when `run` starts, before any setup hook.
+    // Opening the library here, earlier still, means the window can never
+    // ask for a library that is not there yet, however slowly it starts.
+    let library = open_library(app.handle());
+    app.manage(AppState { library });
+
+    app.run(|_app, _event| {});
 }
 
 fn open_library(app: &AppHandle) -> Result<Arc<Library>, String> {
