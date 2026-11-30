@@ -842,7 +842,7 @@ fn folder_dates(library: &Library) -> Vec<(String, Option<i64>)> {
 }
 
 #[test]
-fn a_folder_is_dated_by_its_middle_item() {
+fn a_folder_is_dated_by_its_newest_item() {
     // In order of modified time, a day apart from 1 January 2020.
     let fixture = Fixture::new(&[
         ("Trip/a.jpg", CAMERA_JPG),
@@ -860,21 +860,22 @@ fn a_folder_is_dated_by_its_middle_item() {
         folder_dates(&fixture.library),
         [
             ("Scans".to_owned(), Some(new_year + 3 * day)),
-            ("Trip".to_owned(), Some(new_year + day)),
+            ("Trip".to_owned(), Some(new_year + 2 * day)),
         ]
     );
 
     let reader = fixture.reader(true);
     reader.wait_until_idle();
 
-    // Two of the three photos of the trip were taken in March 2019. The
-    // third, from August 2021, does not move the folder. The scan holds
-    // no date, so it goes by its modified time, on a clock an hour ahead.
+    // Two of the three photos of the trip were taken in March 2019 and
+    // the third in August 2021: the folder goes by the newest. The scan
+    // holds no date, so it goes by its modified time, on a clock an hour
+    // ahead.
     assert_eq!(
         folder_dates(&fixture.library),
         [
             ("Scans".to_owned(), Some(wall_clock(2020, 1, 4, 1, 0, 0))),
-            ("Trip".to_owned(), Some(wall_clock(2019, 3, 12, 14, 5, 9))),
+            ("Trip".to_owned(), Some(wall_clock(2021, 8, 1, 9, 30, 0))),
         ]
     );
     reader.shutdown();

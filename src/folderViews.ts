@@ -66,7 +66,7 @@ function listed(libraryFolder: LibraryFolder, folder: Folder): ListedFolder {
 /**
  * Every folder of every library folder in one flat list, grouped by year,
  * newest first, as Picasa listed them. A folder's date is the date of its
- * middle item (see `Folder.dateMs`).
+ * newest item (see `Folder.dateMs`).
  */
 export function foldersByDate(libraryFolders: LibraryFolder[]): YearGroup[] {
   const groups = new Map<number | null, ListedFolder[]>();

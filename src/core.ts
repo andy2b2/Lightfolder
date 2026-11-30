@@ -23,9 +23,9 @@ export interface Folder {
   itemCount: number;
   /**
    * The date the folder is listed under in the "By date" list: the date of
-   * its middle item when they are put in date order, as wall-clock
-   * milliseconds (see `ItemProperties.dateMs`). One stray file with a
-   * wrong date does not move the folder to another year.
+   * its newest photo or video, as wall-clock milliseconds (see
+   * `ItemProperties.dateMs`). Dates in the future, from a camera whose
+   * clock was set wrong, are passed over.
    */
   dateMs: number | null;
 }
