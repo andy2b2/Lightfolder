@@ -84,3 +84,14 @@ export function formatCoordinates(latitude: number, longitude: number): string {
     `${Math.abs(degrees).toFixed(4)}° ${degrees < 0 ? negative : positive}`;
   return `${part(latitude, "N", "S")}, ${part(longitude, "E", "W")}`;
 }
+
+/**
+ * What the computer's file manager is called: "Explorer" on Windows and
+ * "Finder" on a Mac. Elsewhere (Linux, where Lightfolder is only worked
+ * on) it is plainly "folder", as in "Show in folder".
+ */
+export function fileManagerName(userAgent: string = navigator.userAgent): string {
+  if (/Windows/i.test(userAgent)) return "Explorer";
+  if (/Mac/i.test(userAgent)) return "Finder";
+  return "folder";
+}

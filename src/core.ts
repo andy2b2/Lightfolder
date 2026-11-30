@@ -247,6 +247,43 @@ export function openVideo(id: number): Promise<void> {
   return invoke<void>("open_video", { id });
 }
 
+/** What came of "Save image as…". */
+export type SaveCopyResult =
+  | { outcome: "cancelled" }
+  /** The copy is saved, under this name in this folder. */
+  | { outcome: "saved"; name: string; folder: string };
+
+/**
+ * Asks where to save a copy of a photo or video, with the system's save
+ * dialog, and saves an exact copy of the original there. The original is
+ * only read, no file is ever replaced, and a file that is online only is
+ * not downloaded. Fails with a sentence to show.
+ */
+export function saveCopy(id: number): Promise<SaveCopyResult> {
+  return invoke<SaveCopyResult>("save_copy", { id });
+}
+
+/**
+ * Calls `onStart` with the file's name when a copy starts being written,
+ * after its place was chosen. A large video takes a while.
+ */
+export function onSavingCopy(onStart: (name: string) => void): () => void {
+  const listening = listen<string>("saving-copy", (event) =>
+    onStart(event.payload),
+  );
+  return () => {
+    listening.then((stop) => stop()).catch(() => {});
+  };
+}
+
+/**
+ * Opens the folder an item is in, in Explorer or Finder, with the file
+ * selected. Fails with a sentence to show.
+ */
+export function showInFolder(id: number): Promise<void> {
+  return invoke<void>("show_in_folder", { id });
+}
+
 /** The web pages the About box links to. */
 export type WebPage = "ffmpegSource" | "lightfolderCode";
 

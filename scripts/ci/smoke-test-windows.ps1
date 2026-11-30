@@ -159,7 +159,10 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
 
   Write-Host 'Opening Lightfolder on the prepared library ...'
   $started = Get-Date
-  $app = Start-Process -FilePath $program -PassThru
+  # What Lightfolder says when something goes wrong is kept, to be shown
+  # if a step below fails.
+  $said = Join-Path $env:RUNNER_TEMP 'lightfolder-said.txt'
+  $app = Start-Process -FilePath $program -PassThru -RedirectStandardError $said
   try {
     Wait-ForWindow $app
     Start-Sleep -Seconds 8
@@ -197,6 +200,7 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out RECT area);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint what, uint x, uint y, uint data, UIntPtr extra);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string title);
 public struct RECT { public int Left, Top, Right, Bottom; }
 '@
     $app.Refresh()
@@ -222,6 +226,188 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       Write-Memory "after paging down $($round * 500) times"
     }
     Save-Screenshot $env:GRID_PAGED_SCREENSHOT_PATH
+
+    # The right-click menu on a tile, tried as a person would use it, and
+    # the web engine's own leftovers, which must be gone. Pictures of each
+    # step are kept for a person to look at.
+    if ($env:MENU_SCREENSHOTS) {
+      New-Item -ItemType Directory -Force $env:MENU_SCREENSHOTS | Out-Null
+      if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value '### Right-clicking a tile: Windows' }
+      $library = (Resolve-Path $env:GRID_LIBRARY).Path
+      $saveInto = Join-Path $env:RUNNER_TEMP 'saved-from-lightfolder'
+      Remove-Item $saveInto -Recurse -Force -ErrorAction SilentlyContinue
+      New-Item -ItemType Directory -Force $saveInto | Out-Null
+      $shell = New-Object -ComObject Shell.Application
+
+      function Press($keys, $pause = 400) {
+        [System.Windows.Forms.SendKeys]::SendWait($keys)
+        Start-Sleep -Milliseconds $pause
+      }
+      function Click-At($px, $py, [switch]$Right) {
+        [void][Lightfolder.Desktop]::SetCursorPos($px, $py)
+        Start-Sleep -Milliseconds 150
+        if ($Right) {
+          [Lightfolder.Desktop]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
+          [Lightfolder.Desktop]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+        } else {
+          [Lightfolder.Desktop]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+          [Lightfolder.Desktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        }
+        Start-Sleep -Milliseconds 700
+      }
+      # The Explorer window showing a folder of the library, if there is one.
+      function Find-ExplorerWindow {
+        foreach ($candidate in @($shell.Windows())) {
+          try {
+            $folder = $candidate.Document.Folder.Self.Path
+            if ($folder -and $folder.StartsWith($library, [StringComparison]::OrdinalIgnoreCase)) { return $candidate }
+          } catch { }
+        }
+        return $null
+      }
+      function Find-SaveDialog {
+        foreach ($title in 'Save a copy of the photo', 'Save a copy of the video') {
+          # A plain $null would be handed over as an empty class name, which
+          # no window has.
+          $dialog = [Lightfolder.Desktop]::FindWindow([NullString]::Value, $title)
+          if ($dialog -ne [IntPtr]::Zero) { return $dialog }
+        }
+        return [IntPtr]::Zero
+      }
+      # Types a path into the save dialog's name box.
+      function Type-Path($path) { Press (($path -replace '([+^%~(){}\[\]])', '{$1}') + '{ENTER}') 1500 }
+
+      $width = $area.Right - $area.Left
+      $height = $area.Bottom - $area.Top
+      $original = $null
+      $copy = $null
+      # A point may fall between two tiles, where there is no menu, or on a
+      # photo marked online only, which is rightly not saved: try several.
+      foreach ($step in 0..9) {
+        $px = [int]($area.Left + $width * (0.32 + 0.045 * $step))
+        $py = [int]($area.Top + $height * (0.34 + 0.035 * $step))
+        Click-At $px $py
+        Click-At $px $py -Right
+        Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '1-right-click-on-a-tile.png')
+
+        # "Show in Explorer" is the second item.
+        Press '{DOWN}{DOWN}{ENTER}'
+        $explorer = $null
+        foreach ($wait in 1..20) {
+          $explorer = Find-ExplorerWindow
+          if ($explorer) { break }
+          Start-Sleep -Milliseconds 500
+        }
+        if (-not $explorer) { continue }
+        $selected = @()
+        foreach ($wait in 1..20) {
+          $selected = @($explorer.Document.SelectedItems())
+          if ($selected.Count -eq 1) { break }
+          Start-Sleep -Milliseconds 500
+        }
+        Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '2-show-in-explorer.png')
+        if ($selected.Count -ne 1) {
+          $focused = try { $explorer.Document.FocusedItem.Path } catch { '(could not be asked)' }
+          $saidSoFar = if (Test-Path $said) { (Get-Content $said -Raw) } else { '' }
+          throw "Explorer opened $($explorer.Document.Folder.Self.Path) with $($selected.Count) files selected; expected the one that was right-clicked. The file with the focus there is $focused. Lightfolder said: [$saidSoFar]"
+        }
+        $original = Get-Item -LiteralPath $selected[0].Path
+        $explorer.Quit()
+        Start-Sleep -Seconds 1
+
+        # "Save image as…" is the first item. It opens the system's save
+        # dialog, where a name is typed without its ending.
+        Click-At $px $py
+        Click-At $px $py -Right
+        Press '{DOWN}{ENTER}'
+        $dialog = [IntPtr]::Zero
+        foreach ($wait in 1..20) {
+          $dialog = Find-SaveDialog
+          if ($dialog -ne [IntPtr]::Zero) { break }
+          Start-Sleep -Milliseconds 500
+        }
+        if ($dialog -eq [IntPtr]::Zero) {
+          # An online-only photo: the window says so and no dialog opens.
+          Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS "save-not-offered-at-point-$step.png")
+          Press '{ESC}'
+          $original = $null
+          continue
+        }
+        Start-Sleep -Seconds 1
+        Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '3-save-dialog.png')
+        Type-Path (Join-Path $saveInto 'copy-from-lightfolder')
+        $expected = Join-Path $saveInto ('copy-from-lightfolder' + $original.Extension)
+        foreach ($wait in 1..60) {
+          if (Test-Path -LiteralPath $expected) { break }
+          Start-Sleep -Milliseconds 500
+        }
+        Start-Sleep -Seconds 1
+        Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '4-after-saving.png')
+        if (-not (Test-Path -LiteralPath $expected)) {
+          Get-ChildItem $saveInto | Out-Host
+          throw "Saving a copy of $($original.FullName) did not produce $expected."
+        }
+        $copy = Get-Item -LiteralPath $expected
+        break
+      }
+      if (-not $original -or -not $copy) { throw 'Right-clicking ten places in the grid never led to Explorer opening and a copy being saved.' }
+
+      Write-Note "Show in Explorer: Explorer opened $($original.DirectoryName) with $($original.Name) selected"
+      if ((Get-FileHash -LiteralPath $copy.FullName).Hash -ne (Get-FileHash -LiteralPath $original.FullName).Hash) {
+        throw "The saved copy $($copy.FullName) is not identical to $($original.FullName)."
+      }
+      if ($copy.LastWriteTimeUtc -ne $original.LastWriteTimeUtc) {
+        throw "The saved copy is dated $($copy.LastWriteTimeUtc), the original $($original.LastWriteTimeUtc)."
+      }
+      $left = @(Get-ChildItem $saveInto)
+      if ($left.Count -ne 1) {
+        $left | Out-Host
+        throw "Expected only the copy in $saveInto, found $($left.Count) files."
+      }
+      Write-Note "Save image as: the copy of $($original.Name) ($($copy.Length) bytes) is identical to the original, carries its date, and got the ending $($copy.Extension) that was not typed"
+
+      # Saving again under a name that is taken: Windows asks whether to
+      # replace the file, the answer given is yes, and Lightfolder must
+      # still leave the file that is there alone.
+      $taken = Join-Path $saveInto ('taken' + $original.Extension)
+      Set-Content -LiteralPath $taken -Value 'This file was here first.' -NoNewline
+      Click-At $px $py
+      Click-At $px $py -Right
+      Press '{DOWN}{ENTER}'
+      foreach ($wait in 1..20) {
+        if ((Find-SaveDialog) -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 500
+      }
+      if ((Find-SaveDialog) -eq [IntPtr]::Zero) { throw 'The save dialog did not open a second time.' }
+      Start-Sleep -Seconds 1
+      Type-Path (Join-Path $saveInto 'taken')
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '5-windows-asks-whether-to-replace.png')
+      Press 'y' 3000
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '6-lightfolder-does-not-replace.png')
+      if ((Find-SaveDialog) -ne [IntPtr]::Zero) { throw 'The save dialog is still open after answering its question.' }
+      if ((Get-Content -LiteralPath $taken -Raw) -ne 'This file was here first.') { throw "$taken was replaced." }
+      $left = @(Get-ChildItem $saveInto)
+      if ($left.Count -ne 2) {
+        $left | Out-Host
+        throw "Expected two files in $saveInto after the refused save, found $($left.Count)."
+      }
+      Write-Note 'Save image as, under a name that is taken, answering "Yes" to Windows''s question: the file that was there is untouched and nothing else was written'
+
+      # What a web browser would do with these: reload, print, find, view
+      # source, zoom, and a menu on a right-click away from the tiles. The
+      # picture taken afterwards must show the grid where it was, and
+      # nothing else.
+      Click-At $px $py
+      foreach ($keys in '{F5}', '^r', '^p', '^f', '^u', '^{ADD}', '^{ADD}', '%{LEFT}') { Press $keys 700 }
+      Click-At ([int]($area.Left + $width * 0.5)) ($area.Bottom - 22) -Right
+      Start-Sleep -Seconds 2
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '7-after-browser-keys-and-a-right-click-off-the-tiles.png')
+      if ($app.HasExited) { throw 'Lightfolder closed by itself while the browser keys were pressed.' }
+      Click-At ([int]($area.Left + 120)) ([int]($area.Top + $height * 0.5)) -Right
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '8-right-click-on-the-folder-list.png')
+      Press '{ESC}'
+      Write-Note 'Browser keys (reload, print, find, view source, zoom, back) and right-clicks away from the tiles were tried; the pictures show what happened'
+    }
 
     # The app must leave the online-only mark alone: it never opened them.
     foreach ($file in $online) {

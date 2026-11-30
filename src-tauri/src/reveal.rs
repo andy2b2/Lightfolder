@@ -1,0 +1,224 @@
+//! Shows a file in the computer's file manager: opens the folder it is in,
+//! with the file selected. The file itself is not opened.
+
+use std::io;
+use std::path::Path;
+
+/// What the file manager is called on this system.
+pub const FILE_MANAGER: &str = if cfg!(windows) {
+    "Explorer"
+} else if cfg!(target_os = "macos") {
+    "Finder"
+} else {
+    "The file manager"
+};
+
+#[cfg(windows)]
+pub fn reveal(path: &Path) -> io::Result<()> {
+    let plain = plain_windows_path(&path.to_string_lossy());
+    // Asked of the Windows shell itself, on a thread of its own because the
+    // shell wants its caller set up in a particular way, and because the
+    // asking goes on for a moment after this returns.
+    let (tell, heard) = std::sync::mpsc::channel();
+    {
+        let plain = plain.clone();
+        std::thread::Builder::new()
+            .name("show-in-explorer".into())
+            .spawn(move || ask_the_shell_to_select(&plain, &tell))?;
+    }
+    let asked = heard
+        .recv()
+        .unwrap_or_else(|_| Err(io::Error::other("asking the shell failed")));
+    match asked {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            eprintln!("The shell could not show {plain} ({error}); starting Explorer instead.");
+            start_explorer_on(&plain)
+        }
+    }
+}
+
+/// How long after Explorer was first asked it is asked again.
+#[cfg(windows)]
+const ASK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// The shell opens the folder, or brings forward the window already
+/// showing it, and selects the file. `tell` hears how the asking went.
+///
+/// It is asked twice. An Explorer window that has only just opened does
+/// not always select the file it was opened for: the folder appears with
+/// nothing selected. Asked again once the window is there, Explorer
+/// selects the file in that same window.
+#[cfg(windows)]
+fn ask_the_shell_to_select(path: &str, tell: &std::sync::mpsc::Sender<io::Result<()>>) {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ILClone, ILFindLastID, ILFree, ILRemoveLastID, SHOpenFolderAndSelectItems,
+        SHParseDisplayName,
+    };
+
+    let failed = |what: &str, code: i32| {
+        Err(io::Error::other(format!(
+            "{what} failed with {:#010x}",
+            code as u32
+        )))
+    };
+    let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `wide` ends in a zero and outlives the calls. `item` and
+    // `folder` are made by the shell, used only while they live, and given
+    // back to it to free; `file` points into `item`. The shell's set-up of
+    // this thread is undone before the thread ends.
+    unsafe {
+        let set_up = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        if set_up < 0 {
+            let _ = tell.send(failed("CoInitializeEx", set_up));
+            return;
+        }
+        let mut item = null_mut();
+        let found = SHParseDisplayName(wide.as_ptr(), null_mut(), &mut item, 0, null_mut());
+        if found < 0 || item.is_null() {
+            let _ = tell.send(failed("SHParseDisplayName", found));
+            CoUninitialize();
+            return;
+        }
+        // The folder, and the file as it is named within that folder.
+        let folder = ILClone(item);
+        let split = !folder.is_null() && ILRemoveLastID(folder) != 0;
+        let file = ILFindLastID(item).cast_const();
+        let select = || {
+            if split && !file.is_null() {
+                SHOpenFolderAndSelectItems(folder, 1, &file, 0)
+            } else {
+                SHOpenFolderAndSelectItems(item, 0, null(), 0)
+            }
+        };
+
+        let shown = select();
+        let _ = tell.send(if shown < 0 {
+            failed("SHOpenFolderAndSelectItems", shown)
+        } else {
+            Ok(())
+        });
+        if shown >= 0 {
+            std::thread::sleep(ASK_AGAIN_AFTER);
+            let again = select();
+            if again < 0 {
+                eprintln!(
+                    "Asking Explorer a second time to select {path} failed with {:#010x}.",
+                    again as u32
+                );
+            }
+        }
+        if !folder.is_null() {
+            ILFree(folder);
+        }
+        ILFree(item);
+        CoUninitialize();
+    }
+}
+
+/// The fallback: Explorer started with the file named on its command
+/// line. It opens the folder, but does not always select the file.
+#[cfg(windows)]
+fn start_explorer_on(path: &str) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    // Windows's own Explorer, by its full path, so that no other program
+    // of that name can be started instead.
+    let explorer = std::env::var_os("SystemRoot")
+        .map(|windows| Path::new(&windows).join("explorer.exe"))
+        .filter(|explorer| explorer.is_file())
+        .unwrap_or_else(|| "explorer.exe".into());
+    Command::new(explorer)
+        .raw_arg(select_argument(path))
+        .spawn()
+        .map(drop)
+}
+
+/// The path as Explorer understands it: with Windows's own separator, and
+/// without the prefix Windows puts on very long paths, which the shell
+/// does not take.
+#[cfg(any(windows, test))]
+fn plain_windows_path(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    if let Some(share) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{share}")
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        path
+    }
+}
+
+/// What Explorer is told. The path is always put in quotation marks, which
+/// a name with a comma or a space in it needs; a Windows file name cannot
+/// itself contain one.
+#[cfg(any(windows, test))]
+fn select_argument(path: &str) -> String {
+    format!("/select,\"{path}\"")
+}
+
+#[cfg(target_os = "macos")]
+pub fn reveal(path: &Path) -> io::Result<()> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(path)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("open -R ended with {status}")))
+    }
+}
+
+/// Lightfolder is not released for Linux; this is for working on it there.
+/// The folder is opened, without the file selected.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn reveal(path: &Path) -> io::Result<()> {
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::other("the file is in no folder"))?;
+    open::that_detached(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_put_the_way_explorer_understands_it() {
+        assert_eq!(
+            plain_windows_path(r"C:\Users\Andrew\Pictures\IMG 2041.jpg"),
+            r"C:\Users\Andrew\Pictures\IMG 2041.jpg"
+        );
+        assert_eq!(
+            plain_windows_path(r"D:\a\_temp/library\2012/IMG_0147.jpg"),
+            r"D:\a\_temp\library\2012\IMG_0147.jpg"
+        );
+        // A very long path, and one on another computer.
+        assert_eq!(
+            plain_windows_path(r"\\?\C:\Photos\IMG.jpg"),
+            r"C:\Photos\IMG.jpg"
+        );
+        assert_eq!(
+            plain_windows_path(r"\\?\UNC\nas\photos\IMG.jpg"),
+            r"\\nas\photos\IMG.jpg"
+        );
+        assert_eq!(
+            plain_windows_path(r"\\nas\photos\IMG.jpg"),
+            r"\\nas\photos\IMG.jpg"
+        );
+    }
+
+    #[test]
+    fn explorer_is_given_the_whole_path_in_quotation_marks() {
+        assert_eq!(
+            select_argument(r"C:\Users\Andrew\Pictures\2019, Lisbon\IMG 2041.jpg"),
+            r#"/select,"C:\Users\Andrew\Pictures\2019, Lisbon\IMG 2041.jpg""#
+        );
+    }
+}

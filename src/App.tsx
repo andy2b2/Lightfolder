@@ -3,6 +3,7 @@ import AboutDialog from "./AboutDialog";
 import {
   addFolder,
   getAppInfo,
+  onSavingCopy,
   removeLibraryFolder,
   type AppInfo,
   type LibraryFolder,
@@ -140,6 +141,12 @@ export default function App() {
     }
   }
 
+  // Saving a copy of a large video takes a while: say that it has begun.
+  useEffect(
+    () => onSavingCopy((name) => setNotice(`Saving a copy of ${name}…`)),
+    [],
+  );
+
   const onCancelRemove = useCallback(() => setRemoving(null), []);
   const onCloseAbout = useCallback(() => setAboutShown(false), []);
 
@@ -210,7 +217,16 @@ export default function App() {
         <main className="content">
           {notice && (
             <p className="notice" role="status">
-              {notice}
+              <span>{notice}</span>
+              <button
+                type="button"
+                className="notice-close"
+                aria-label="Close this message"
+                title="Close this message"
+                onClick={() => setNotice(null)}
+              >
+                ×
+              </button>
             </p>
           )}
           {error !== null ? (
@@ -243,7 +259,7 @@ export default function App() {
               tileSize={tileSize}
               selection={selection}
               onSelectionChange={setSelection}
-              onProblem={setNotice}
+              onNotice={setNotice}
             />
           )}
         </main>

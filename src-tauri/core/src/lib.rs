@@ -4,6 +4,7 @@
 //! Nothing here knows about the window, so all of it can be tested and
 //! measured from the command line.
 
+pub mod copy;
 pub mod disk;
 pub mod index;
 pub mod library;

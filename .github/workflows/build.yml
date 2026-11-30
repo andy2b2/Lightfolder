@@ -134,6 +134,7 @@ jobs:
             screenshot: Lightfolder-on-Windows.png
             grid-screenshot: Lightfolder-grid-on-Windows.png
             paged-screenshot: Lightfolder-grid-after-paging-on-Windows.png
+            menu-screenshots: Lightfolder-right-click-on-Windows
           - name: Mac installer
             os: macos-latest
             # One download for both kinds of Mac: Apple Silicon and Intel.
@@ -145,6 +146,7 @@ jobs:
             screenshot: Lightfolder-on-Mac.png
             grid-screenshot: Lightfolder-grid-on-Mac.png
             paged-screenshot: Lightfolder-grid-after-paging-on-Mac.png
+            menu-screenshots: Lightfolder-right-click-on-Mac
     steps:
       - uses: actions/checkout@v7
 
@@ -254,7 +256,11 @@ jobs:
       # thumbnails too, page through it, and report how much memory the app
       # uses. On Windows some photos
       # are first marked "online only", to show the cloud that stands in for
-      # a thumbnail the app must not download.
+      # a thumbnail the app must not download. Last, a tile is right-clicked
+      # and both items of Lightfolder's menu are used ("Show in Explorer" or
+      # "Show in Finder", and "Save image as", whose copy must be identical
+      # to the original and must never replace a file), and the keys a web
+      # browser would act on are pressed, with a picture taken at each step.
       - name: Install the app, open it, and check that a window appears
         run: ${{ matrix.smoke-test }}
         env:
@@ -263,6 +269,7 @@ jobs:
           GRID_LIBRARY: ${{ runner.temp }}/library-50k
           GRID_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
           GRID_PAGED_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.paged-screenshot }}
+          MENU_SCREENSHOTS: ${{ runner.temp }}/${{ matrix.menu-screenshots }}
 
       - name: Upload the installer
         uses: actions/upload-artifact@v7
@@ -293,4 +300,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/${{ matrix.paged-screenshot }}
           archive: false
+          if-no-files-found: warn
+
+      - name: Upload the pictures of the right-click menu being used
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.menu-screenshots }}
+          path: ${{ runner.temp }}/${{ matrix.menu-screenshots }}
           if-no-files-found: warn
