@@ -2,6 +2,7 @@
 //! The index and the scanner live in the `lightfolder-core` crate (`core/`).
 
 mod commands;
+mod reveal;
 
 use std::sync::{Arc, OnceLock};
 
@@ -68,6 +69,8 @@ pub fn run() {
             commands::get_item_properties,
             commands::open_video,
             commands::open_web_page,
+            commands::save_copy,
+            commands::show_in_folder,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Lightfolder");

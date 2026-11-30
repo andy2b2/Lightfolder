@@ -7,6 +7,7 @@ import type {
   ItemDetails,
   ItemProperties,
   Library,
+  SaveCopyResult,
   Sort,
   ThumbInfo,
   ThumbState,
@@ -28,6 +29,14 @@ export interface FakeCore {
   lengthOf: (item: FakeItem) => number | null;
   /** Set to make opening a video fail, with this as the reason. */
   openVideoProblem: string | null;
+  /**
+   * What "Save image as…" comes to: where the copy was saved, `null` if the
+   * save dialog was closed, or a sentence saying why it failed. To begin
+   * with the copy is saved under the item's own name in /home/me/Desktop.
+   */
+  saveCopyOutcome: (item: FakeItem) => SaveCopyResult | string;
+  /** Set to make showing an item in its folder fail, with this as the reason. */
+  showInFolderProblem: string | null;
   /**
    * What the core says about an item for the properties panel. To begin
    * with, every photo was taken with the same camera a minute after the
@@ -112,6 +121,12 @@ export function fakeCore(library: Library): FakeCore {
     thumbStateOf: (item) => (item.kind === "photo" ? "ready" : "unsupported"),
     lengthOf: () => null,
     openVideoProblem: null,
+    saveCopyOutcome: (item) => ({
+      outcome: "saved",
+      name: item.name,
+      folder: "/home/me/Desktop",
+    }),
+    showInFolderProblem: null,
     propertiesOf: (item) => ({
       id: item.id,
       name: item.name,
@@ -228,6 +243,15 @@ export function fakeCore(library: Library): FakeCore {
           if (core.openVideoProblem !== null) throw core.openVideoProblem;
           return null;
         case "open_web_page":
+          return null;
+        case "save_copy": {
+          const { id } = args as { id: number };
+          const outcome = core.saveCopyOutcome(currentItems()[id - 1]);
+          if (typeof outcome === "string") throw outcome;
+          return outcome;
+        }
+        case "show_in_folder":
+          if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
           return null;
         default:
           throw new Error(`the UI called an unknown command: ${command}`);

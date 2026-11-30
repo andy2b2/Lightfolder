@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,8 +10,14 @@ import {
   type MouseEvent,
 } from "react";
 import { flushSync } from "react-dom";
-import { openVideo, thumbnailUrl, type ThumbState } from "./core";
-import { formatDuration } from "./format";
+import {
+  openVideo,
+  saveCopy,
+  showInFolder,
+  thumbnailUrl,
+  type ThumbState,
+} from "./core";
+import { fileManagerName, formatDuration } from "./format";
 import {
   cellPosition,
   contentTop,
@@ -33,6 +40,7 @@ import {
 import { useElementSize } from "./useElementSize";
 import { useItemDetails } from "./useItemDetails";
 import { useThumbnails } from "./useThumbnails";
+import TileMenu, { type TileMenuItem } from "./TileMenu";
 
 /** Rows built above and below the window, ready before they scroll in. */
 const EXTRA_ROWS = 3;
@@ -65,9 +73,24 @@ interface GridProps {
   tileSize: number;
   selection: Selection;
   onSelectionChange: (selection: Selection) => void;
-  /** Called with a sentence to show when something asked for went wrong. */
-  onProblem: (message: string) => void;
+  /**
+   * Called with a sentence to show: something asked for was done, or went
+   * wrong.
+   */
+  onNotice: (message: string) => void;
 }
+
+/** The right-click menu that is open: where, and for which item. */
+interface OpenMenu {
+  x: number;
+  y: number;
+  id: number;
+  /** Several items are selected, this one among them. */
+  several: boolean;
+}
+
+const ONE_AT_A_TIME =
+  "Several items are selected. These work on one item at a time: click one, then right-click it.";
 
 /**
  * The thumbnail grid. Only the tiles in and near the window are ever built,
@@ -81,9 +104,10 @@ export default function Grid({
   tileSize,
   selection,
   onSelectionChange,
-  onProblem,
+  onNotice,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
   const size = useElementSize(scroller);
   const [scrollTop, setScrollTop] = useState(0);
 
@@ -167,8 +191,67 @@ export default function Grid({
     const id = ids[Number(tile.dataset.index)];
     if (detailsOf(id)?.kind !== "video") return;
     openVideo(id).catch((error) =>
-      onProblem(`The video could not be opened. ${String(error)}`),
+      onNotice(`The video could not be opened. ${String(error)}`),
     );
+  }
+
+  // A right-click on a tile opens Lightfolder's own menu for that item.
+  // Like a file manager, it first selects the tile, unless the tile is
+  // already part of what is selected.
+  function onContextMenu(event: MouseEvent<HTMLDivElement>) {
+    let tile = (event.target as Element).closest<HTMLElement>("[data-index]");
+    let { clientX: x, clientY: y } = event;
+    if (!tile && event.button !== 2 && selection.cursor !== null) {
+      // Asked for with the keyboard's menu key: the menu is for the item
+      // the keyboard is on, and opens on its tile.
+      tile = document.getElementById(`tile-${selection.cursor}`);
+      if (tile) {
+        const area = tile.getBoundingClientRect();
+        x = area.left + area.width / 2;
+        y = area.top + area.height / 2;
+      }
+    }
+    if (!tile) return;
+    event.preventDefault();
+    const index = Number(tile.dataset.index);
+    const id = ids[index];
+    const selected = selection.ids.has(id);
+    if (!selected) onSelectionChange(selectOnly(ids, index));
+    setMenu({ x, y, id, several: selected && selection.ids.size > 1 });
+  }
+
+  const closeMenu = useCallback(() => {
+    setMenu(null);
+    // Back to the grid, so that the arrow keys go on working.
+    scroller.current?.focus();
+  }, []);
+
+  function menuItems(id: number): TileMenuItem[] {
+    const video = detailsOf(id)?.kind === "video";
+    return [
+      {
+        label: video ? "Save video as…" : "Save image as…",
+        onChoose: () => {
+          saveCopy(id)
+            .then((result) => {
+              if (result.outcome !== "saved") return;
+              const original = detailsOf(id)?.name;
+              const what =
+                original === undefined || original === result.name
+                  ? result.name
+                  : `${original} as ${result.name}`;
+              onNotice(`Saved a copy of ${what} in ${result.folder}`);
+            })
+            .catch((error) => onNotice(String(error)));
+        },
+      },
+      {
+        label: `Show in ${fileManagerName()}`,
+        onChoose: () => {
+          showInFolder(id).catch((error) => onNotice(String(error)));
+        },
+      },
+    ];
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -230,42 +313,55 @@ export default function Grid({
     tiles.some((tile) => tile.props.id === selection.cursor);
 
   return (
-    <div
-      ref={scroller}
-      className="grid"
-      role="listbox"
-      aria-label="Photos and videos"
-      aria-multiselectable="true"
-      aria-activedescendant={
-        cursorOnScreen ? `tile-${selection.cursor}` : undefined
-      }
-      tabIndex={0}
-      onScroll={(event) => {
-        // Straight away, not when React next gets round to it: the new
-        // tiles must be in place before this frame is drawn.
-        const { scrollTop } = event.currentTarget;
-        flushSync(() => setScrollTop(scrollTop));
-      }}
-      onMouseDown={onMouseDown}
-      onDoubleClick={onDoubleClick}
-      onKeyDown={onKeyDown}
-      style={
-        {
-          "--tile-size": `${tileSize}px`,
-          "--cell-width": `${layout.cellWidth}px`,
-          "--cell-height": `${layout.cellHeight}px`,
-        } as CSSProperties
-      }
-    >
-      <div className="grid-space" style={{ height: layout.scrollHeight }}>
-        <div
-          className="grid-window"
-          style={{ transform: `translateY(${blockY}px)` }}
-        >
-          {tiles}
+    <>
+      <div
+        ref={scroller}
+        className="grid"
+        role="listbox"
+        aria-label="Photos and videos"
+        aria-multiselectable="true"
+        aria-activedescendant={
+          cursorOnScreen ? `tile-${selection.cursor}` : undefined
+        }
+        tabIndex={0}
+        onScroll={(event) => {
+          // Straight away, not when React next gets round to it: the new
+          // tiles must be in place before this frame is drawn.
+          const { scrollTop } = event.currentTarget;
+          flushSync(() => setScrollTop(scrollTop));
+        }}
+        onMouseDown={onMouseDown}
+        onDoubleClick={onDoubleClick}
+        onContextMenu={onContextMenu}
+        onKeyDown={onKeyDown}
+        style={
+          {
+            "--tile-size": `${tileSize}px`,
+            "--cell-width": `${layout.cellWidth}px`,
+            "--cell-height": `${layout.cellHeight}px`,
+          } as CSSProperties
+        }
+      >
+        <div className="grid-space" style={{ height: layout.scrollHeight }}>
+          <div
+            className="grid-window"
+            style={{ transform: `translateY(${blockY}px)` }}
+          >
+            {tiles}
+          </div>
         </div>
       </div>
-    </div>
+      {/* Beside the grid, not inside it: a press in the menu is not a press on the grid. */}
+      {menu && (
+        <TileMenu
+          x={menu.x}
+          y={menu.y}
+          items={menuItems(menu.id)}
+          unavailable={menu.several ? ONE_AT_A_TIME : null}
+          onClose={closeMenu}
+        />
+      )}
+    </>
   );
 }
 

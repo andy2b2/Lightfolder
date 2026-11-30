@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  fileManagerName,
   formatBytes,
   formatCoordinates,
   formatDateTime,
@@ -61,4 +62,20 @@ test("exposure settings are written the way photographers write them", () => {
 test("a position says north or south and east or west", () => {
   expect(formatCoordinates(38.7223, -9.1393)).toBe("38.7223° N, 9.1393° W");
   expect(formatCoordinates(-33.8568, 151.2153)).toBe("33.8568° S, 151.2153° E");
+});
+
+test("the file manager is called what the system calls it", () => {
+  expect(
+    fileManagerName(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0",
+    ),
+  ).toBe("Explorer");
+  expect(
+    fileManagerName(
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+    ),
+  ).toBe("Finder");
+  expect(
+    fileManagerName("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15"),
+  ).toBe("folder");
 });

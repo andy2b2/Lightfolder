@@ -142,6 +142,124 @@ megabytes_of() {
   echo $((total / 1048576))
 }
 
+picture() {
+  screencapture -x "$MENU_SCREENSHOTS/$1" || echo "warning: could not take the picture $1" >&2
+}
+
+# Runs a command, giving up on it after a number of seconds.
+within() {
+  perl -e 'alarm shift; exec @ARGV' "$@"
+}
+
+count_windows() {
+  "$work/list-windows" | grep -ci "^$1	" || true
+}
+
+# The right-click menu on a tile, tried as a person would use it, and the
+# web engine's own leftovers, which must be gone. Pictures of each step are
+# kept for a person to look at. The Mac's own dialogs cannot be relied on
+# to take keys from a script, so the steps that need them are reported and
+# do not fail the build; the copying itself is tested with the core.
+try_the_menu() {
+  mkdir -p "$MENU_SCREENSHOTS"
+  swiftc -O scripts/ci/mac-input.swift -o "$work/input"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "### Right-clicking a tile: Mac" >> "$GITHUB_STEP_SUMMARY"
+  local save_into="$work/saved-from-lightfolder" finder_before across down shown="" original=""
+  mkdir -p "$save_into"
+  finder_before=$(count_windows finder)
+
+  # A point may fall between two tiles, where there is no menu: try several.
+  for step in 0 1 2 3 4 5 6 7 8 9; do
+    across=$(awk -v step="$step" 'BEGIN { print 0.32 + 0.045 * step }')
+    down=$(awk -v step="$step" 'BEGIN { print 0.34 + 0.035 * step }')
+    "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700
+    picture 1-right-click-on-a-tile.png
+    # "Show in Finder" is the second item.
+    "$work/input" key down key down key return
+    for _ in $(seq 1 20); do
+      if [ "$(count_windows finder)" -gt "$finder_before" ]; then
+        shown=yes
+        break
+      fi
+      sleep 0.5
+    done
+    [ -n "$shown" ] && break
+  done
+  if [ -z "$shown" ]; then
+    picture 2-no-finder-window.png
+    fail "Right-clicking ten places in the grid and choosing \"Show in Finder\" never opened a Finder window."
+  fi
+  sleep 2
+  picture 2-show-in-finder.png
+  # Which file Finder has selected, if this Mac lets a script ask.
+  original=$(within 15 osascript -e 'tell application "Finder" to POSIX path of ((item 1 of (get selection)) as alias)' 2>/dev/null || true)
+  if [ -n "$original" ] && [[ "$original" == *"$(basename "$GRID_LIBRARY")"* ]] && [ -f "$original" ]; then
+    note "Show in Finder: Finder opened $(dirname "$original") with $(basename "$original") selected"
+  else
+    original=""
+    note "Show in Finder: a Finder window opened (see the picture); this Mac did not let the script ask Finder which file is selected"
+  fi
+  within 15 osascript -e 'tell application "Finder" to close every window' >/dev/null 2>&1 || true
+  open "$app"
+  sleep 2
+
+  # "Save image as…" is the first item. It opens the system's save dialog.
+  "$work/input" click "$across" "$down" rightclick "$across" "$down" key down key return wait 2500
+  picture 3-save-dialog.png
+  if [ "$(count_windows lightfolder)" -gt 1 ]; then
+    # "Go to folder", then the place and a name without its ending.
+    "$work/input" key cmd+shift+g wait 1500 type "$save_into/copy-from-lightfolder" wait 800
+    picture 4-typing-where-to-save.png
+    "$work/input" key return wait 2000 key return
+    local copy=""
+    for _ in $(seq 1 40); do
+      copy=$(find "$save_into" -type f ! -name "*.lightfolder-unfinished" | head -n 1)
+      [ -n "$copy" ] && break
+      sleep 0.5
+    done
+    sleep 1
+    picture 5-after-saving.png
+    if [ -n "$copy" ]; then
+      if [ -z "$original" ]; then
+        # Not known from Finder: look for it among the library's files of
+        # the same size.
+        while IFS= read -r candidate; do
+          if cmp -s "$candidate" "$copy"; then
+            original=$candidate
+            break
+          fi
+        done < <(find "$GRID_LIBRARY" -type f -size "$(stat -f %z "$copy")c")
+      fi
+      [ -n "$original" ] || fail "The saved copy $copy is identical to no file in the library."
+      cmp "$original" "$copy" || fail "The saved copy $copy is not identical to $original."
+      [ "$(stat -f %m "$original")" = "$(stat -f %m "$copy")" ] || fail "The saved copy does not carry the original's date."
+      [ "$(find "$save_into" -type f | wc -l | tr -d ' ')" = "1" ] || fail "Expected only the copy in $save_into."
+      note "Save image as: the copy $(basename "$copy") ($(stat -f %z "$copy") bytes) is identical to the original $(basename "$original") and carries its date"
+    else
+      note "Save image as: the save dialog opened (see the picture), but the script could not type a place into it on this Mac, so no copy was saved here"
+      "$work/input" key escape wait 500 key escape wait 500
+    fi
+  else
+    note "Save image as: no save dialog was seen on this Mac (see the picture)"
+    "$work/input" key escape
+  fi
+  if [ "$(count_windows lightfolder)" -gt 1 ]; then
+    "$work/input" key escape wait 500 key escape wait 500
+  fi
+
+  # What a web browser would do with these: reload, print, find, zoom, back,
+  # and a menu on a right-click away from the tiles. The picture taken
+  # afterwards must show the grid where it was, and nothing else.
+  "$work/input" click "$across" "$down" key cmd+r key cmd+p key cmd+f key cmd+= key cmd+= key cmd+[ wait 1000 \
+    rightclick 0.5 0.975 wait 1500
+  picture 6-after-browser-keys-and-a-right-click-off-the-tiles.png
+  pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself while the browser keys were pressed."
+  "$work/input" key escape rightclick 0.1 0.5 wait 1500
+  picture 7-right-click-on-the-folder-list.png
+  "$work/input" key escape
+  note "Browser keys (reload, print, find, zoom, back) and right-clicks away from the tiles were tried; the pictures show what happened"
+}
+
 if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
   echo "Opening Lightfolder on a ready-made library ..."
   for _ in $(seq 1 20); do
@@ -203,6 +321,9 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
     pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself while paging through the grid."
     if [ -n "${GRID_PAGED_SCREENSHOT_PATH:-}" ]; then
       screencapture -x "$GRID_PAGED_SCREENSHOT_PATH" || echo "warning: could not take a picture after paging" >&2
+    fi
+    if [ -n "${MENU_SCREENSHOTS:-}" ]; then
+      try_the_menu
     fi
   else
     note "Memory after paging through the grid was not measured: this build machine does not let a script press keys."

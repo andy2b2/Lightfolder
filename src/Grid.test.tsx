@@ -759,3 +759,229 @@ test("a video that cannot be opened says why", async () => {
     ),
   ).toBeInTheDocument();
 });
+
+// The right-click menu.
+
+const photoTile = () => screen.getByRole("option", { name: "IMG_0009.jpg" });
+const menuItem = (name: string | RegExp) => screen.getByRole("menuitem", { name });
+const rightClick = (tile: HTMLElement) =>
+  fireEvent.contextMenu(tile, { button: 2, clientX: 300, clientY: 200 });
+
+test("right-clicking a photo selects it and offers to save a copy or show it in its folder", async () => {
+  await openSkiing();
+
+  // Lightfolder's menu takes the place of the web engine's own.
+  expect(rightClick(photoTile())).toBe(false);
+
+  const menu = screen.getByRole("menu");
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+  ).toEqual(["Save image as…", "Show in folder"]);
+  expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
+  expect(menu).toHaveFocus();
+});
+
+test("a video's menu says video", async () => {
+  await openSkiing();
+
+  rightClick(videoTile());
+
+  expect(menuItem("Save video as…")).toBeInTheDocument();
+});
+
+test("right-clicking beside the tiles opens no menu", async () => {
+  await openSkiing();
+
+  fireEvent.contextMenu(screen.getByRole("listbox"), { button: 2 });
+
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test("saving a copy asks the core for that item and says where the copy went", async () => {
+  const core = await openSkiing();
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Save image as…"));
+
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(
+    await screen.findByText("Saved a copy of IMG_0009.jpg in /home/me/Desktop"),
+  ).toBeInTheDocument();
+  expect(callsTo(core, "save_copy").map(([, args]) => args)).toEqual([{ id: 9 }]);
+  // The keyboard is back in the grid.
+  expect(screen.getByRole("listbox")).toHaveFocus();
+});
+
+test("a copy saved under another name says both names", async () => {
+  await openSkiing((core) => {
+    core.saveCopyOutcome = () => ({
+      outcome: "saved",
+      name: "skiing.jpg",
+      folder: "D:\\Backup",
+    });
+  });
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Save image as…"));
+
+  expect(
+    await screen.findByText(
+      "Saved a copy of IMG_0009.jpg as skiing.jpg in D:\\Backup",
+    ),
+  ).toBeInTheDocument();
+});
+
+test("closing the save dialog without choosing says nothing", async () => {
+  const core = await openSkiing((core) => {
+    core.saveCopyOutcome = () => ({ outcome: "cancelled" });
+  });
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Save image as…"));
+
+  await waitFor(() => expect(callsTo(core, "save_copy")).toHaveLength(1));
+  expect(screen.queryByText(/Saved/)).toBeNull();
+});
+
+test("a copy that could not be saved says why, in the core's words", async () => {
+  const why =
+    "IMG_0009.jpg is online only: OneDrive or iCloud keeps it, and it is not on this computer. Lightfolder never downloads a file by itself, so no copy was saved. It can be saved once it is on this computer.";
+  await openSkiing((core) => {
+    core.saveCopyOutcome = () => why;
+  });
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Save image as…"));
+
+  expect(await screen.findByText(why)).toBeInTheDocument();
+});
+
+test("the window says when a copy starts being written", async () => {
+  await openSkiing();
+
+  await act(() => emit("saving-copy", "MOV_0010.mp4"));
+
+  expect(
+    await screen.findByText("Saving a copy of MOV_0010.mp4…"),
+  ).toBeInTheDocument();
+});
+
+test("showing an item in its folder asks the core for that item", async () => {
+  const core = await openSkiing();
+
+  rightClick(videoTile());
+  fireEvent.click(menuItem("Show in folder"));
+
+  await waitFor(() =>
+    expect(callsTo(core, "show_in_folder").map(([, args]) => args)).toEqual([
+      { id: 10 },
+    ]),
+  );
+});
+
+test("an item that cannot be shown in its folder says why", async () => {
+  await openSkiing((core) => {
+    core.showInFolderProblem = "C:\\Pictures\\IMG_0009.jpg is no longer there.";
+  });
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Show in folder"));
+
+  expect(
+    await screen.findByText("C:\\Pictures\\IMG_0009.jpg is no longer there."),
+  ).toBeInTheDocument();
+});
+
+test("with several items selected the menu keeps the selection and its items are greyed out", async () => {
+  const core = await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  fireEvent.mouseDown(videoTile(), { ctrlKey: true });
+
+  rightClick(photoTile());
+
+  expect(selectedNames()).toHaveLength(2);
+  expect(menuItem("Save image as…")).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("menu")).toHaveTextContent(
+    "Several items are selected. These work on one item at a time",
+  );
+  fireEvent.click(menuItem("Save image as…"));
+  fireEvent.click(menuItem("Show in folder"));
+  expect(callsTo(core, "save_copy")).toHaveLength(0);
+  expect(callsTo(core, "show_in_folder")).toHaveLength(0);
+});
+
+test("right-clicking a tile outside the selection selects that tile alone", async () => {
+  await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  fireEvent.mouseDown(videoTile(), { ctrlKey: true });
+
+  rightClick(screen.getByRole("option", { name: "IMG_0003.jpg" }));
+
+  expect(selectedNames()).toEqual(["IMG_0003.jpg"]);
+  expect(menuItem("Save image as…")).toHaveAttribute("aria-disabled", "false");
+});
+
+test("the menu works from the keyboard and closes on Escape", async () => {
+  const core = await openSkiing();
+  rightClick(photoTile());
+  const menu = screen.getByRole("menu");
+
+  fireEvent.keyDown(menu, { key: "ArrowDown" });
+  fireEvent.keyDown(menu, { key: "ArrowDown" });
+  fireEvent.keyDown(menu, { key: "Enter" });
+
+  await waitFor(() => expect(callsTo(core, "show_in_folder")).toHaveLength(1));
+  expect(screen.queryByRole("menu")).toBeNull();
+
+  rightClick(photoTile());
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  // Escape closed the menu and did not also clear the selection.
+  expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
+});
+
+test("the keyboard's menu key opens the menu for the item the keyboard is on", async () => {
+  await openSkiing();
+  fireEvent.mouseDown(photoTile());
+
+  // The web engine sends this to the grid itself, not to a tile.
+  fireEvent.contextMenu(screen.getByRole("listbox"), { button: 0 });
+
+  expect(menuItem("Save image as…")).toBeInTheDocument();
+  expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
+});
+
+test("a click elsewhere closes the menu", async () => {
+  await openSkiing();
+  rightClick(photoTile());
+
+  fireEvent.mouseDown(screen.getByRole("option", { name: "IMG_0003.jpg" }));
+
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(selectedNames()).toEqual(["IMG_0003.jpg"]);
+});
+
+test("choosing from the menu keeps the item selected", async () => {
+  await openSkiing();
+  rightClick(photoTile());
+
+  // A press in the menu is not a press on the grid behind it.
+  fireEvent.mouseDown(menuItem("Save image as…"));
+  fireEvent.click(menuItem("Save image as…"));
+
+  await screen.findByText(/^Saved a copy/);
+  expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
+});
+
+test("a message can be closed", async () => {
+  await openSkiing();
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Save image as…"));
+  await screen.findByText(/^Saved a copy/);
+
+  fireEvent.click(screen.getByRole("button", { name: "Close this message" }));
+
+  expect(screen.queryByText(/^Saved a copy/)).toBeNull();
+});

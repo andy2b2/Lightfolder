@@ -1,8 +1,11 @@
 //! The complete list of things the UI can ask the core to do.
 //! `src/core.ts` is the matching list on the UI side.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use lightfolder_core::copy::{self, SaveError};
+use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
@@ -10,10 +13,14 @@ use lightfolder_core::thumbs::ThumbInfo;
 use lightfolder_core::views::{ItemDetails, Sort, View};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
-use tauri::{State, Window};
+use tauri::{Emitter, State, Window};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::AppState;
+use crate::{AppState, reveal};
+
+/// Sent to the window when a copy starts being written, with the name of
+/// the file being copied. A large video takes a while.
+const SAVING_COPY: &str = "saving-copy";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AppInfo {
@@ -184,6 +191,139 @@ pub fn open_video(state: State<'_, AppState>, id: u32) -> Result<(), String> {
         eprintln!("could not open {}: {error}", path.display());
         "No program on this computer could be started to play it. Check that one is set to open this kind of video."
             .to_owned()
+    })
+}
+
+/// What came of "Save image as…".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "outcome")]
+pub enum SaveCopyResult {
+    /// The user closed the save dialog without choosing.
+    Cancelled,
+    /// The copy is saved, under this name in this folder.
+    Saved { name: String, folder: String },
+}
+
+/// Asks where to save a copy of a photo or video, with the system's save
+/// dialog, and saves an exact copy of the original there. The original is
+/// only read. Nothing is ever replaced, and a file that is online only is
+/// not downloaded: see `lightfolder_core::copy`.
+///
+/// The item is named by its number, and the place by the user in the
+/// system's dialog: the window names no file.
+#[tauri::command(async)]
+pub fn save_copy(
+    window: Window,
+    state: State<'_, AppState>,
+    id: u32,
+) -> Result<SaveCopyResult, String> {
+    let file = library(&state)?
+        .item_file(id)
+        .map_err(|error| error.to_string())?;
+    let Some((kind, original)) = file else {
+        return Err("That item is no longer in the library.".into());
+    };
+    let name = file_name(&original);
+    // Said before the dialog, not after the user has chosen a place. Only
+    // the file's attributes are read, which downloads nothing.
+    match RealDisk.is_cloud_only(&original) {
+        Ok(true) => return Err(SaveError::CloudOnly.in_words(&name, &name)),
+        Ok(false) => {}
+        Err(_) => return Err(format!("{} is no longer there.", original.display())),
+    }
+
+    let mut dialog = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title(match kind {
+            MediaKind::Video => "Save a copy of the video",
+            MediaKind::Photo => "Save a copy of the photo",
+        })
+        .set_file_name(&name);
+    let extension = original
+        .extension()
+        .map(|extension| extension.to_string_lossy().into_owned());
+    if let Some(extension) = &extension {
+        dialog = dialog.add_filter(kind_of_file(kind, extension), &[extension.as_str()]);
+    }
+    let Some(chosen) = dialog.blocking_save_file() else {
+        return Ok(SaveCopyResult::Cancelled);
+    };
+    let chosen = chosen.into_path().map_err(|error| error.to_string())?;
+    let destination = with_the_originals_ending(chosen, extension.as_deref());
+
+    let _ = window.emit(SAVING_COPY, &name);
+    copy::save_copy(&RealDisk, &original, &destination).map_err(|error| {
+        eprintln!(
+            "could not save a copy of {} as {}: {error:?}",
+            original.display(),
+            destination.display()
+        );
+        error.in_words(&name, &file_name(&destination))
+    })?;
+    Ok(SaveCopyResult::Saved {
+        name: file_name(&destination),
+        folder: destination
+            .parent()
+            .map(|folder| folder.display().to_string())
+            .unwrap_or_default(),
+    })
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What the save dialog calls the kind of file, as in "JPG image".
+fn kind_of_file(kind: MediaKind, extension: &str) -> String {
+    let what = match kind {
+        MediaKind::Photo => "image",
+        MediaKind::Video => "video",
+    };
+    format!("{} {what}", extension.to_uppercase())
+}
+
+/// The copy is the original's bytes, so it keeps the original's kind: a
+/// name typed without the ending, or with another, has the ending added.
+/// Otherwise the copy of a JPEG could be named as if it were something
+/// else and then not open.
+fn with_the_originals_ending(chosen: PathBuf, extension: Option<&str>) -> PathBuf {
+    let Some(extension) = extension else {
+        return chosen;
+    };
+    let same = chosen
+        .extension()
+        .is_some_and(|ending| ending.to_string_lossy().eq_ignore_ascii_case(extension));
+    if same {
+        return chosen;
+    }
+    let mut name = chosen.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(extension);
+    chosen.with_file_name(name)
+}
+
+/// Opens the folder a photo or video is in, in Explorer or Finder, with
+/// the file selected. The file itself is not opened or read. Named by its
+/// item number: the window never names a file.
+#[tauri::command(async)]
+pub fn show_in_folder(state: State<'_, AppState>, id: u32) -> Result<(), String> {
+    let file = library(&state)?
+        .item_file(id)
+        .map_err(|error| error.to_string())?;
+    let Some((_, path)) = file else {
+        return Err("That item is no longer in the library.".into());
+    };
+    // Asked of the name itself, which downloads nothing.
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Err(format!("{} is no longer there.", path.display()));
+    }
+    reveal::reveal(&path).map_err(|error| {
+        eprintln!("could not show {}: {error}", path.display());
+        format!("{} could not be started.", reveal::FILE_MANAGER)
     })
 }
 
@@ -379,6 +519,52 @@ mod tests {
             serde_json::to_value(Progress { done: 3, total: 9 }).unwrap(),
             serde_json::json!({ "done": 3, "total": 9 })
         );
+    }
+
+    #[test]
+    fn save_results_reach_the_ui_in_the_agreed_shape() {
+        let results = [
+            SaveCopyResult::Cancelled,
+            SaveCopyResult::Saved {
+                name: "IMG_2041.jpg".into(),
+                folder: "/home/andrew/Desktop".into(),
+            },
+        ];
+        assert_eq!(
+            serde_json::to_value(results).unwrap(),
+            serde_json::json!([
+                { "outcome": "cancelled" },
+                { "outcome": "saved", "name": "IMG_2041.jpg", "folder": "/home/andrew/Desktop" },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_copy_keeps_the_originals_ending() {
+        let ending = |chosen: &str, extension| {
+            with_the_originals_ending(PathBuf::from(chosen), extension)
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert_eq!(ending("out/holiday.jpg", Some("jpg")), "out/holiday.jpg");
+        // Capitals are not a different kind of file.
+        assert_eq!(ending("out/holiday.JPG", Some("jpg")), "out/holiday.JPG");
+        assert_eq!(ending("out/holiday", Some("jpg")), "out/holiday.jpg");
+        assert_eq!(
+            ending("out/holiday.png", Some("jpg")),
+            "out/holiday.png.jpg"
+        );
+        assert_eq!(
+            ending("out/2019.03 Lisbon", Some("MOV")),
+            "out/2019.03 Lisbon.MOV"
+        );
+        assert_eq!(ending("out/holiday", None), "out/holiday");
+    }
+
+    #[test]
+    fn the_save_dialog_names_the_kind_of_file() {
+        assert_eq!(kind_of_file(MediaKind::Photo, "jpg"), "JPG image");
+        assert_eq!(kind_of_file(MediaKind::Video, "mov"), "MOV video");
     }
 
     #[test]

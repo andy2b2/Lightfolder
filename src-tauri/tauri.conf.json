@@ -16,7 +16,8 @@
         "height": 660,
         "minWidth": 800,
         "minHeight": 500,
-        "center": true
+        "center": true,
+        "browserAcceleratorKeys": false
       }
     ],
     "security": {
