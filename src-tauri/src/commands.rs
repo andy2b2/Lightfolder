@@ -541,24 +541,30 @@ mod tests {
 
     #[test]
     fn a_copy_keeps_the_originals_ending() {
-        let ending = |chosen: &str, extension| {
-            with_the_originals_ending(PathBuf::from(chosen), extension)
-                .to_string_lossy()
-                .into_owned()
-        };
-        assert_eq!(ending("out/holiday.jpg", Some("jpg")), "out/holiday.jpg");
+        // Compared as paths, not as words: Windows writes the folder's
+        // separator the other way round.
+        let ending =
+            |chosen: &str, extension| with_the_originals_ending(PathBuf::from(chosen), extension);
+        let path = PathBuf::from;
+        assert_eq!(
+            ending("out/holiday.jpg", Some("jpg")),
+            path("out/holiday.jpg")
+        );
         // Capitals are not a different kind of file.
-        assert_eq!(ending("out/holiday.JPG", Some("jpg")), "out/holiday.JPG");
-        assert_eq!(ending("out/holiday", Some("jpg")), "out/holiday.jpg");
+        assert_eq!(
+            ending("out/holiday.JPG", Some("jpg")),
+            path("out/holiday.JPG")
+        );
+        assert_eq!(ending("out/holiday", Some("jpg")), path("out/holiday.jpg"));
         assert_eq!(
             ending("out/holiday.png", Some("jpg")),
-            "out/holiday.png.jpg"
+            path("out/holiday.png.jpg")
         );
         assert_eq!(
             ending("out/2019.03 Lisbon", Some("MOV")),
-            "out/2019.03 Lisbon.MOV"
+            path("out/2019.03 Lisbon.MOV")
         );
-        assert_eq!(ending("out/holiday", None), "out/holiday");
+        assert_eq!(ending("out/holiday", None), path("out/holiday"));
     }
 
     #[test]
