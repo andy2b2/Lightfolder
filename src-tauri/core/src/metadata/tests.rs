@@ -168,6 +168,18 @@ fn a_camera_raw_file_gives_the_size_the_camera_wrote_down() {
 }
 
 #[test]
+fn a_fujifilm_raw_file_gives_no_size_because_the_one_written_down_is_the_previews() {
+    // Any file with camera notes will do: the rule goes by the name.
+    let details = details_of("DSCF0001.RAF", CAMERA_JPG);
+
+    assert_eq!((details.width, details.height), (None, None));
+    assert_eq!(
+        details.camera_model.as_deref(),
+        Some("Canon EOS 5D Mark II")
+    );
+}
+
+#[test]
 fn a_video_gives_its_recording_date_length_and_size() {
     for (name, contents) in [("clip.mp4", CLIP_MP4), ("clip.mkv", CLIP_MKV)] {
         let details = details_of(name, contents);

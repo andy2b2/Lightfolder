@@ -6,6 +6,7 @@ mod commands;
 use std::sync::{Arc, OnceLock};
 
 use lightfolder_core::library::Library;
+use lightfolder_core::metadata::{MetadataOptions, MetadataReader};
 use lightfolder_core::thumbs::{ThumbEvent, Thumbnailer, ThumbnailerOptions};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, UriSchemeContext, UriSchemeResponder};
@@ -18,6 +19,9 @@ const LIBRARY_CHANGED: &str = "library-changed";
 const THUMBNAILS_CHANGED: &str = "thumbnails-changed";
 /// Sent with how many thumbnails have been made, while they are being made.
 const THUMBNAIL_PROGRESS: &str = "thumbnail-progress";
+/// Sent with how many files have had their details read, each time more
+/// have been. Items may sort differently by date afterwards.
+const DETAILS_PROGRESS: &str = "details-progress";
 /// The window loads each thumbnail from an address that starts with this
 /// name, and `serve_thumbnail` answers (v1 plan, section 8).
 const THUMBNAIL_SCHEME: &str = "thumb";
@@ -28,6 +32,9 @@ pub struct AppState {
     /// The thumbnail maker, or why there is none. Without it the app still
     /// works; tiles stay as placeholders.
     thumbnailer: Result<Arc<Thumbnailer>, String>,
+    /// The reader of what is inside each file, or why there is none.
+    /// Without it the app still works; items go by their modified times.
+    metadata: Result<Arc<MetadataReader>, String>,
 }
 
 pub fn run() {
@@ -58,6 +65,7 @@ pub fn run() {
             commands::get_view_items,
             commands::get_item_details,
             commands::request_thumbnails,
+            commands::get_item_properties,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Lightfolder");
@@ -65,10 +73,11 @@ pub fn run() {
     // Tauri creates the window when `run` starts, before any setup hook.
     // Opening the library here, earlier still, means the window can never
     // ask for a library that is not there yet, however slowly it starts.
-    let (library, thumbnailer) = open_library(app.handle());
+    let (library, thumbnailer, metadata) = open_library(app.handle());
     app.manage(AppState {
         library,
         thumbnailer,
+        metadata,
     });
 
     app.run(|_app, _event| {});
@@ -76,10 +85,11 @@ pub fn run() {
 
 type Opened<T> = Result<Arc<T>, String>;
 
-fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>) {
-    // The thumbnail maker needs the library, and the library must tell the
-    // thumbnail maker when it changes, so the second is filled in later.
+fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opened<MetadataReader>) {
+    // The thumbnail maker and the metadata reader need the library, and the
+    // library must tell both when it changes, so they are filled in later.
     let thumbnailer_slot: Arc<OnceLock<Arc<Thumbnailer>>> = Arc::new(OnceLock::new());
+    let metadata_slot: Arc<OnceLock<Arc<MetadataReader>>> = Arc::new(OnceLock::new());
 
     let library = (|| {
         let folder = app
@@ -91,11 +101,15 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>) {
 
         let app = app.clone();
         let thumbnailer = thumbnailer_slot.clone();
+        let metadata = metadata_slot.clone();
         Library::open(
             &folder.join("index.db"),
             Arc::new(move || {
                 if let Some(thumbnailer) = thumbnailer.get() {
                     thumbnailer.library_changed();
+                }
+                if let Some(metadata) = metadata.get() {
+                    metadata.library_changed();
                 }
                 let _ = app.emit(LIBRARY_CHANGED, ());
             }),
@@ -132,7 +146,23 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>) {
         // being set up.
         thumbnailer.library_changed();
     }
-    (library, thumbnailer)
+
+    let metadata = library.clone().and_then(|library| {
+        let app = app.clone();
+        MetadataReader::start(
+            library,
+            Arc::new(move |progress| {
+                let _ = app.emit(DETAILS_PROGRESS, progress);
+            }),
+            MetadataOptions::default(),
+        )
+        .map_err(|error| error.to_string())
+    });
+    if let Ok(metadata) = &metadata {
+        let _ = metadata_slot.set(metadata.clone());
+        metadata.library_changed();
+    }
+    (library, thumbnailer, metadata)
 }
 
 /// Answers the window's request for one thumbnail. The address ends in the

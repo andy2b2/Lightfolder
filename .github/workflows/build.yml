@@ -140,6 +140,8 @@ jobs:
             npm run --silent generate-library -- "$RUNNER_TEMP/library-200k" --files 200000
             npm run --silent scan-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 40
             npm run --silent view-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 0.8
+            npm run --silent metadata-benchmark -- "$RUNNER_TEMP/library-50k" --expect 50000 --max-seconds 120 --sort-target-seconds 0.2
+            npm run --silent metadata-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --max-seconds 480 --sort-target-seconds 0.8
             npm run --silent thumbnail-benchmark -- camera --megapixels 12 --min-per-second 30 --max-screenful-seconds 2
             npm run --silent thumbnail-benchmark -- camera --megapixels 24 --photos 300 --min-per-second 15 --max-screenful-seconds 3
             npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 3

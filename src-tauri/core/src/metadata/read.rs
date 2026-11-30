@@ -137,6 +137,13 @@ impl Reader {
         read_notes(&mut part, &mut self.parser, zone, &mut details);
         part.failure()?;
 
+        if has_extension(name, "raf") {
+            // In Fujifilm's RAW files the size the camera wrote down is
+            // that of the small preview, not of the photo. Better to show
+            // none than the wrong one.
+            details.width = None;
+            details.height = None;
+        }
         if is_common_photo(name) {
             part.allow(MOST_READ_FOR_SIZE);
             part.seek(SeekFrom::Start(0))?;
@@ -148,6 +155,11 @@ impl Reader {
         }
         Ok(details)
     }
+}
+
+fn has_extension(name: &str, wanted: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case(wanted))
 }
 
 /// A file that can only be read up to a limit, and that remembers whether

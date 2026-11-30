@@ -228,6 +228,72 @@ input[type="range"] {
   min-width: 0;
 }
 
+.properties {
+  width: 232px;
+  flex-shrink: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-left: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.properties h2 {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.properties-name {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.properties-hint,
+.properties-note {
+  margin: 0 0 8px;
+  color: var(--text-muted);
+}
+
+.properties-note {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.properties dl {
+  margin: 0;
+}
+
+.properties-row {
+  margin-bottom: 8px;
+}
+
+.properties dt {
+  color: var(--text-muted);
+}
+
+.properties dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-variant-numeric: tabular-nums;
+}
+
+.properties-aside {
+  display: block;
+  color: var(--text-muted);
+}
+
+button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--selected);
+}
+
 .notice {
   margin: 12px 12px 0;
   padding: 8px 12px;
