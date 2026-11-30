@@ -629,6 +629,11 @@ fn library(
             slowest.made_meanwhile,
         );
     }
+    let steps = thumbnailer.slowest_steps();
+    println!(
+        "  The longest any one thumbnail spent on each step, in the whole run: finding the item {} ms, opening the photo {} ms, reading and shrinking it {} ms, saving into the cache {} ms",
+        steps.finding_ms, steps.opening_ms, steps.making_ms, steps.saving_ms
+    );
     check(
         &mut passed,
         slowest_screenful.as_secs_f64() <= max_screenful_seconds,

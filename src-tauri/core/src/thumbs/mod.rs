@@ -14,6 +14,7 @@ mod quick_jpeg;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -140,12 +141,47 @@ impl Default for ThumbnailerOptions {
     }
 }
 
+/// The longest that each step of making one thumbnail has taken so far, in
+/// milliseconds. When thumbnails come slowly, this says where the time
+/// went: the disk the photos are on, the work on the picture, or the disk
+/// the cache is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlowestSteps {
+    /// Looking the item up in the index and in the cache.
+    pub finding_ms: u64,
+    /// Opening the photo's file, which includes checking that it is not
+    /// cloud-only.
+    pub opening_ms: u64,
+    /// Reading the photo and making the small picture from it.
+    pub making_ms: u64,
+    /// Writing the small picture into the cache.
+    pub saving_ms: u64,
+}
+
+/// Where `SlowestSteps` is kept, in microseconds.
+#[derive(Default)]
+struct StepTimes {
+    finding: AtomicU64,
+    opening: AtomicU64,
+    making: AtomicU64,
+    saving: AtomicU64,
+}
+
+/// Notes how long a step took since `*since`, and starts timing the next.
+fn note_step(slowest: &AtomicU64, since: &mut Instant) {
+    let now = Instant::now();
+    let micros = u64::try_from(now.duration_since(*since).as_micros()).unwrap_or(u64::MAX);
+    slowest.fetch_max(micros, Ordering::Relaxed);
+    *since = now;
+}
+
 pub struct Thumbnailer {
     library: Arc<Library>,
     cache: ThumbCache,
     listener: ThumbListener,
     options: ThumbnailerOptions,
     large: LargePictures,
+    step_times: StepTimes,
     state: Mutex<State>,
     /// Wakes the worker threads when there is something to do.
     work: Condvar,
@@ -245,6 +281,7 @@ impl Thumbnailer {
             cache,
             listener,
             large: LargePictures::default(),
+            step_times: StepTimes::default(),
             state: Mutex::new(State {
                 visible: VecDeque::new(),
                 nearby: VecDeque::new(),
@@ -426,6 +463,17 @@ impl Thumbnailer {
 
     pub fn progress(&self) -> Progress {
         progress(&self.lock())
+    }
+
+    /// For speed measurements.
+    pub fn slowest_steps(&self) -> SlowestSteps {
+        let ms = |micros: &AtomicU64| micros.load(Ordering::Relaxed) / 1000;
+        SlowestSteps {
+            finding_ms: ms(&self.step_times.finding),
+            opening_ms: ms(&self.step_times.opening),
+            making_ms: ms(&self.step_times.making),
+            saving_ms: ms(&self.step_times.saving),
+        }
     }
 
     /// Waits until every thumbnail that can be made has been made. For
@@ -636,6 +684,7 @@ impl Thumbnailer {
     /// Does the work for one item: makes its thumbnail if it can have one
     /// and has none, and otherwise only finds out what its tile should show.
     fn make(&self, id: u32) -> Outcome {
+        let mut since = Instant::now();
         let Ok(Some(item)) = self.item_file(id) else {
             return Outcome::Gone;
         };
@@ -657,13 +706,16 @@ impl Thumbnailer {
             };
         }
 
+        note_step(&self.step_times.finding, &mut since);
         let file = match self.options.disk.open(&item.path) {
             Ok(Opened::File(file)) => file,
             Ok(Opened::CloudOnly) => return Outcome::Cloud,
             Err(_) => return Outcome::Unreadable,
         };
+        note_step(&self.step_times.opening, &mut since);
         // A damaged file must not be able to take the app down with it.
         let made = panic::catch_unwind(AssertUnwindSafe(|| make_thumbnail(file, &self.large)));
+        note_step(&self.step_times.making, &mut since);
         let jpeg = match made {
             Ok(Ok(jpeg)) => Some(jpeg),
             Ok(Err(MakeError::Disk(error))) => {
@@ -676,7 +728,9 @@ impl Thumbnailer {
             Ok(Err(MakeError::Picture(_))) | Err(_) => None,
         };
         let ok = jpeg.is_some();
-        match self.cache.save(id, item.size, item.modified_ns, jpeg) {
+        let saved = self.cache.save(id, item.size, item.modified_ns, jpeg);
+        note_step(&self.step_times.saving, &mut since);
+        match saved {
             Ok(made_at_ms) if ok => Outcome::Ready(made_at_ms as u64),
             Ok(_) => Outcome::Failed,
             Err(_) => Outcome::Unreadable,
