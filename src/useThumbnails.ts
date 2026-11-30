@@ -84,7 +84,7 @@ class ThumbnailFetcher {
   /** Starts listening for finished thumbnails. Returns how to stop. */
   listen(): () => void {
     const stop = onThumbnailsChanged((tiles) => {
-      for (const tile of tiles) this.known.set(tile.id, tile);
+      for (const tile of tiles) this.learn(tile);
       this.announce();
       this.recheckCloudTilesLater();
     });
@@ -121,13 +121,7 @@ class ThumbnailFetcher {
     requestThumbnails(visibleIds, nearbyIds, wanted.folderId)
       .then((tiles) => {
         if (this.known.size + tiles.length > REMEMBERED) this.forgetOffScreen();
-        for (const tile of tiles) {
-          // An answer can overtake the news that a thumbnail is ready. One
-          // that is ready never goes back to waiting.
-          const before = this.known.get(tile.id);
-          if (tile.state === "pending" && before?.state === "ready") continue;
-          this.known.set(tile.id, tile);
-        }
+        for (const tile of tiles) this.learn(tile);
         this.asking = false;
         this.announce();
         this.recheckCloudTilesLater();
@@ -138,6 +132,18 @@ class ThumbnailFetcher {
         this.asking = false;
         this.asked = null;
       });
+  }
+
+  /**
+   * Remembers what the core said about a tile, unless something newer is
+   * already known. The news that a thumbnail has finished can arrive
+   * before the answer that still calls it waiting; without this the tile
+   * would then wait for ever, because the core has said its last word.
+   */
+  private learn(tile: ThumbInfo) {
+    const before = this.known.get(tile.id);
+    if (before !== undefined && before.seq > tile.seq) return;
+    this.known.set(tile.id, tile);
   }
 
   private announce() {

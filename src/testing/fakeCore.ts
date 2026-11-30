@@ -30,6 +30,18 @@ export interface FakeCore {
   propertiesOf: (
     item: FakeItem,
   ) => ItemProperties | null | Promise<ItemProperties | null>;
+  /**
+   * The number on the last thumbnail answer. News a test sends with
+   * `emit("thumbnails-changed", …)` should carry a higher `seq`, as the
+   * real core's does; `newsSeq()` gives one.
+   */
+  lastSeq: number;
+  newsSeq: () => number;
+  /**
+   * When set, answers about thumbnails are held back until this settles,
+   * as when the news of a finished thumbnail overtakes the answer.
+   */
+  delayThumbnailAnswer: Promise<void> | null;
   /** Every call the UI made, as [command, arguments]. */
   calls: [string, unknown][];
   /** The invented items, for tests that change one. */
@@ -112,6 +124,12 @@ export function fakeCore(library: Library): FakeCore {
       latitude: item.kind === "photo" ? 38.7223 : null,
       longitude: item.kind === "photo" ? -9.1393 : null,
     }),
+    lastSeq: 0,
+    newsSeq: () => {
+      core.lastSeq += 1;
+      return core.lastSeq;
+    },
+    delayThumbnailAnswer: null,
     calls: [],
     items: () => currentItems(),
   };
@@ -172,12 +190,17 @@ export function fakeCore(library: Library): FakeCore {
             nearby: number[];
           };
           const all = currentItems();
-          return [...visible, ...nearby].flatMap((id): ThumbInfo[] => {
+          core.lastSeq += 1;
+          const seq = core.lastSeq;
+          const answer = [...visible, ...nearby].flatMap((id): ThumbInfo[] => {
             const item = all[id - 1];
             if (!item) return [];
             const state = core.thumbStateOf(item);
-            return [{ id, state, version: state === "ready" ? 1 : 0 }];
+            return [{ id, state, version: state === "ready" ? 1 : 0, seq }];
           });
+          return core.delayThumbnailAnswer
+            ? core.delayThumbnailAnswer.then(() => answer)
+            : answer;
         }
         case "get_item_properties": {
           const { id } = args as { id: number };

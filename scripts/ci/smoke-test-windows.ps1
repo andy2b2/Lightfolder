@@ -122,11 +122,11 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
 
   $online = @()
   if ($env:GRID_LIBRARY) {
-    # Three of the first photos of every folder. The grid opens in date
-    # order, which shows one folder after another, so whichever folder is
-    # oldest has some of these on the first screen.
-    $marked = @(Get-ChildItem $env:GRID_LIBRARY -Recurse -File |
-      Where-Object { $_.Name -in 'IMG_0003.jpg', 'IMG_0008.jpg', 'IMG_0014.jpg' })
+    # Every second JPEG among the first 16 photos of every folder. The grid
+    # opens in date order, which shows one folder after another, so
+    # whichever folder is oldest has some of these on the first screen.
+    $marked = @(Get-ChildItem $env:GRID_LIBRARY -Recurse -File -Filter 'IMG_00*.jpg' |
+      Where-Object { $_.BaseName -match '^IMG_00(0[2468]|1[0246])$' })
     foreach ($file in $marked) {
       $file.Attributes = $file.Attributes -bor [System.IO.FileAttributes]::Offline
       $online += $file

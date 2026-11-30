@@ -3,6 +3,7 @@
 
 import { emit } from "@tauri-apps/api/event";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -478,14 +479,16 @@ test("a tile that scrolls out of the grid lets go of its picture", async () => {
 });
 
 test("a thumbnail still being made appears when the core says it is ready", async () => {
-  await openSkiing((core) => {
+  const core = await openSkiing((core) => {
     core.thumbStateOf = () => "pending";
   });
   const photo = screen.getByRole("option", { name: "IMG_0003.jpg" });
   await waitFor(() => expect(photo).toHaveAttribute("data-thumb", "pending"));
   expect(imageOf(photo)).toBeNull();
 
-  await emit("thumbnails-changed", [{ id: 3, state: "ready", version: 77 }]);
+  await emit("thumbnails-changed", [
+    { id: 3, state: "ready", version: 77, seq: core.newsSeq() },
+  ]);
 
   await waitFor(() =>
     expect(imageOf(photo)).toHaveAttribute("src", "thumb://localhost/3?v=77"),
@@ -494,6 +497,43 @@ test("a thumbnail still being made appears when the core says it is ready", asyn
   expect(
     imageOf(screen.getByRole("option", { name: "IMG_0004.jpg" })),
   ).toBeNull();
+});
+
+// The core's answer and its news travel separately. A damaged file fails
+// so quickly that the news often wins the race.
+test("news that overtakes the answer it follows is not undone by that answer", async () => {
+  const core = await openSkiing((core) => {
+    core.thumbStateOf = () => "pending";
+  });
+  const damaged = () => screen.getByRole("option", { name: /^IMG_0003\.jpg/ });
+  const fine = () => screen.getByRole("option", { name: "IMG_0004.jpg" });
+  await waitFor(() => expect(damaged()).toHaveAttribute("data-thumb", "pending"));
+
+  // A new order makes the grid ask again. This answer is held back.
+  let answer = () => {};
+  core.delayThumbnailAnswer = new Promise((resolve) => {
+    answer = resolve;
+  });
+  const asked = thumbnailRequests(core).length;
+  fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
+    target: { value: "name-z-a" },
+  });
+  await waitFor(() => expect(thumbnailRequests(core)).toHaveLength(asked + 1));
+
+  // The answer says both are still waiting, but is on its way when the
+  // news of both, which is newer, arrives.
+  await emit("thumbnails-changed", [
+    { id: 3, state: "failed", version: 0, seq: core.newsSeq() },
+    { id: 4, state: "ready", version: 77, seq: core.newsSeq() },
+  ]);
+  await waitFor(() => expect(damaged()).toHaveAttribute("data-thumb", "failed"));
+  await act(async () => answer());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(damaged()).toHaveAttribute("data-thumb", "failed");
+  expect(imageOf(fine())).toHaveAttribute("src", "thumb://localhost/4?v=77");
+  // The core was not asked again: it has said its last word.
+  expect(thumbnailRequests(core)).toHaveLength(asked + 1);
 });
 
 test("an online-only file shows a cloud, says why, and is asked about again later", async () => {

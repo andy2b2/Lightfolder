@@ -81,6 +81,13 @@ export interface ThumbInfo {
   state: ThumbState;
   /** Different for each thumbnail an item has had. 0 unless `ready`. */
   version: number;
+  /**
+   * Goes up with everything the core says about thumbnails. An answer to
+   * `requestThumbnails` and the news from `onThumbnailsChanged` can arrive
+   * in either order; of two things said about one item, the one with the
+   * higher number is the newer.
+   */
+  seq: number;
 }
 
 /** How far the background thumbnail work has got. */

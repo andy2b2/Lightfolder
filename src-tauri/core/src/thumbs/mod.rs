@@ -65,6 +65,12 @@ pub struct ThumbInfo {
     /// Different for each thumbnail an item has had, so the window can tell
     /// a remade thumbnail from the old one. 0 unless `state` is `Ready`.
     pub version: u64,
+    /// Goes up with every answer and every piece of news. An answer to
+    /// `request` and the news that a thumbnail has finished travel to the
+    /// window by different routes and can arrive in either order; of two
+    /// things said about one item, the one with the higher number is the
+    /// newer.
+    pub seq: u64,
 }
 
 /// How far the background work has got.
@@ -154,6 +160,8 @@ struct State {
     nearby: VecDeque<u32>,
     /// What the window was last told about each tile it is showing.
     shown: HashMap<u32, ThumbInfo>,
+    /// The `seq` of the last thing the window was told.
+    told: u64,
     current_folder: Option<i64>,
 
     /// The rest of the library, a folder at a time, newest folder first.
@@ -241,6 +249,7 @@ impl Thumbnailer {
                 visible: VecDeque::new(),
                 nearby: VecDeque::new(),
                 shown: HashMap::new(),
+                told: 0,
                 current_folder: None,
                 background: VecDeque::new(),
                 waiting: HashSet::new(),
@@ -336,6 +345,8 @@ impl Thumbnailer {
 
         let now = Instant::now();
         let recheck_after = self.options.recheck_after;
+        state.told += 1;
+        let seq = state.told;
         let mut answer = Vec::with_capacity(ids.len());
         for (position, &id) in ids.iter().enumerate() {
             let Some((name, size, modified_ns)) = &names[position] else {
@@ -380,6 +391,7 @@ impl Thumbnailer {
                 id,
                 state: thumb_state,
                 version,
+                seq,
             };
             state.shown.insert(id, info);
             answer.push(info);
@@ -588,16 +600,19 @@ impl Thumbnailer {
             }
         }
 
-        if let (Some((thumb_state, version)), Some(shown)) = (told, state.shown.get_mut(&id)) {
+        if let Some((thumb_state, version)) = told
+            && let Some(shown) = state.shown.get(&id)
+            && (shown.state, shown.version) != (thumb_state, version)
+        {
+            state.told += 1;
             let info = ThumbInfo {
                 id,
                 state: thumb_state,
                 version,
+                seq: state.told,
             };
-            if *shown != info {
-                *shown = info;
-                state.outbox.push(info);
-            }
+            state.shown.insert(id, info);
+            state.outbox.push(info);
         }
 
         let mut events = Vec::new();

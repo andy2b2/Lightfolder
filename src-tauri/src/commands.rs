@@ -233,18 +233,20 @@ mod tests {
                 id: 7,
                 state: ThumbState::Ready,
                 version: 1_700_000_000_123,
+                seq: 41,
             },
             ThumbInfo {
                 id: 8,
                 state: ThumbState::Cloud,
                 version: 0,
+                seq: 42,
             },
         ];
         assert_eq!(
             serde_json::to_value(tiles).unwrap(),
             serde_json::json!([
-                { "id": 7, "state": "ready", "version": 1_700_000_000_123u64 },
-                { "id": 8, "state": "cloud", "version": 0 },
+                { "id": 7, "state": "ready", "version": 1_700_000_000_123u64, "seq": 41 },
+                { "id": 8, "state": "cloud", "version": 0, "seq": 42 },
             ])
         );
         for (state, name) in [

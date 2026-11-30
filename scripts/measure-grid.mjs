@@ -205,7 +205,26 @@ function jumpAndTime(jumps, what, done) {
         times.push(performance.now() - started);
         requestAnimationFrame(next);
       } else if (performance.now() - started > 20000) {
-        done({ error: `tiles had no ${what} 20 seconds after jump ${jump}` });
+        // Say what the tiles were showing, to help find out why.
+        const showing = {};
+        const waiting = [];
+        for (const tile of onScreen) {
+          if (!tile.dataset.thumb || tile.dataset.thumb === "pending") {
+            waiting.push(`${tile.getAttribute("aria-label")} (item ${tile.id})`);
+          }
+          const state =
+            tile.getAttribute("aria-label") === "Loading"
+              ? "no name"
+              : tile.dataset.thumb === "ready" && !tile.querySelector(".tile-picture.has-image")
+                ? "ready, picture not loaded"
+                : (tile.dataset.thumb ?? "no answer from the core");
+          showing[state] = (showing[state] ?? 0) + 1;
+        }
+        const summary = Object.entries(showing)
+          .map(([state, count]) => `${count} ${state}`)
+          .join(", ");
+        const names = waiting.length > 0 ? `; waiting for ${waiting.slice(0, 5).join(", ")}` : "";
+        done({ error: `tiles had no ${what} 20 seconds after jump ${jump} (${summary}${names})` });
       } else {
         requestAnimationFrame(check);
       }
