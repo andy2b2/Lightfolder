@@ -124,7 +124,10 @@ jobs:
       # because GitHub's build machines have 3 or 4 slow processors, fewer
       # than a laptop. They are set at about half of what those machines
       # manage, to catch a change that makes thumbnails much slower. Each
-      # result says in words whether the plan's own target was met.
+      # result says in words whether the plan's own target was met. The
+      # Windows machines are slowest at opening files that are brand new,
+      # as the test library's are; most likely the virus scanner looking
+      # at each one the first time it is opened, though that is a guess.
       - name: Measure the core's speed
         shell: bash
         run: |
@@ -139,8 +142,8 @@ jobs:
             npm run --silent view-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --target-seconds 0.8
             npm run --silent thumbnail-benchmark -- camera --megapixels 12 --min-per-second 30 --max-screenful-seconds 2
             npm run --silent thumbnail-benchmark -- camera --megapixels 24 --photos 300 --min-per-second 15 --max-screenful-seconds 3
-            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k"
-            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k"
+            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 3
+            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k" --max-screenful-seconds 3
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 

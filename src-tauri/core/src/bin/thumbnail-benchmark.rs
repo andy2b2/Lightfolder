@@ -4,7 +4,8 @@
 //!                                [--min-per-second 100]
 //!                                [--max-screenful-seconds 1] [--workers N]
 //!     thumbnail-benchmark library <folder> [--expect-photos 39000]
-//!                                [--max-plan-seconds 2] [--workers N]
+//!                                [--max-plan-seconds 2]
+//!                                [--max-screenful-seconds 1] [--workers N]
 //!
 //! `camera` makes its own folder of camera-sized JPEGs, because what takes
 //! the time is reading a large photo, and the pretend libraries hold tiny
@@ -65,6 +66,7 @@ enum Mode {
         folder: PathBuf,
         expect_photos: Option<u64>,
         max_plan_seconds: f64,
+        max_screenful_seconds: f64,
     },
 }
 
@@ -87,7 +89,7 @@ fn main() -> ExitCode {
                 "usage: thumbnail-benchmark camera [--photos 600] [--megapixels 12] [--min-per-second 100] [--max-screenful-seconds 1] [--workers N]"
             );
             eprintln!(
-                "       thumbnail-benchmark library <folder> [--expect-photos N] [--max-plan-seconds 2] [--workers N]"
+                "       thumbnail-benchmark library <folder> [--expect-photos N] [--max-plan-seconds 2] [--max-screenful-seconds 1] [--workers N]"
             );
             return ExitCode::FAILURE;
         }
@@ -120,11 +122,13 @@ fn main() -> ExitCode {
                 folder,
                 expect_photos,
                 max_plan_seconds,
+                max_screenful_seconds,
             } => library(
                 &scratch,
                 folder,
                 *expect_photos,
                 *max_plan_seconds,
+                *max_screenful_seconds,
                 arguments.workers,
             ),
         });
@@ -187,6 +191,7 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
             folder,
             expect_photos,
             max_plan_seconds,
+            max_screenful_seconds,
         },
         ("library", None) => return Err("say which folder holds the library".into()),
         _ => return Err("say `camera` or `library`".into()),
@@ -489,6 +494,7 @@ fn library(
     folder: &Path,
     expect_photos: Option<u64>,
     max_plan_seconds: f64,
+    max_screenful_seconds: f64,
     workers: Option<usize>,
 ) -> Result<bool, String> {
     println!("Making thumbnails for {}", folder.display());
@@ -567,11 +573,16 @@ fn library(
     );
     check(
         &mut passed,
-        slowest_screenful.as_secs_f64() <= SCREENFUL_NEW_SECONDS,
+        slowest_screenful.as_secs_f64() <= max_screenful_seconds,
         format!(
-            "while busy, the slowest screenful of small pictures was ready in {:.0} ms against a target of {:.0} ms",
+            "while busy, the slowest screenful of small pictures was ready in {:.0} ms {}",
             slowest_screenful.as_secs_f64() * 1000.0,
-            SCREENFUL_NEW_SECONDS * 1000.0
+            against_the_plan(
+                max_screenful_seconds,
+                SCREENFUL_NEW_SECONDS,
+                slowest_screenful.as_secs_f64() <= SCREENFUL_NEW_SECONDS,
+                &format!("{SCREENFUL_NEW_SECONDS} s")
+            )
         ),
     );
     close(thumbnailer);
