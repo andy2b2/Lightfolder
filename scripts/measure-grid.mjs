@@ -15,7 +15,7 @@
 // (`cargo install tauri-driver --locked`), and open the app once to add a
 // folder. Close the app first; only one copy can run.
 
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -286,6 +286,23 @@ function timeUntilShown(action, done) {
   requestAnimationFrame(settle);
 }
 
+/**
+ * On Windows, lists the app's processes and its web engine's, with the
+ * options each was started with. Used to explain a window that never
+ * answered: was the app running, and was its web engine told to listen?
+ */
+function describeProcesses() {
+  if (process.platform !== "win32") return Promise.resolve("");
+  const command =
+    "Get-CimInstance Win32_Process -Filter \"Name='lightfolder.exe' OR Name='msedgewebview2.exe'\" | " +
+    "ForEach-Object { \"$($_.ProcessId) (started by $($_.ParentProcessId)): $($_.CommandLine)\" }";
+  return new Promise((resolve) => {
+    execFile("powershell", ["-NoProfile", "-Command", command], (error, output) => {
+      resolve(error ? `could not list processes: ${error.message}` : output.trim() || "none");
+    });
+  });
+}
+
 async function main() {
   const options = parseArguments(process.argv.slice(2));
   const lines = [];
@@ -300,7 +317,13 @@ async function main() {
   };
 
   const driverArguments = options.nativeDriver ? ["--native-driver", options.nativeDriver] : [];
-  const driver = spawn("tauri-driver", driverArguments, { stdio: "ignore" });
+  const driver = spawn("tauri-driver", driverArguments, { stdio: ["ignore", "pipe", "pipe"] });
+  let driverOutput = "";
+  for (const stream of [driver.stdout, driver.stderr]) {
+    stream.on("data", (text) => {
+      driverOutput = (driverOutput + text).slice(-20_000);
+    });
+  }
   let driverProblem = null;
   driver.on("error", (error) => {
     driverProblem = error;
@@ -319,11 +342,27 @@ async function main() {
       }
     }
 
-    const created = await webdriver("POST", "/session", {
-      capabilities: {
-        alwaysMatch: { browserName: "wry", "tauri:options": { application: options.program } },
-      },
-    });
+    // If the window has not answered after 20 seconds, note what is running
+    // while it still is; the driver closes the app when it gives up.
+    let running = null;
+    const slow = setTimeout(() => {
+      running = describeProcesses();
+    }, 20_000);
+    let created;
+    try {
+      created = await webdriver("POST", "/session", {
+        capabilities: {
+          alwaysMatch: { browserName: "wry", "tauri:options": { application: options.program } },
+        },
+      });
+    } catch (error) {
+      const processes = await running;
+      if (processes) console.error(`Running 20 seconds after the app was started:\n${processes}`);
+      if (driverOutput) console.error(`What the driver said:\n${driverOutput}`);
+      throw new Error(`the app's window could not be reached. ${error.message.slice(0, 300)}`);
+    } finally {
+      clearTimeout(slow);
+    }
     session = created.sessionId;
     await webdriver("POST", `/session/${session}/timeouts`, { script: 120_000 });
 
@@ -416,6 +455,8 @@ async function main() {
       say(`Saved a picture of the window to ${options.screenshot}`);
     }
     if (!failed) say("PASS: the grid works; the timings above are measurements, not pass marks.");
+  } catch (error) {
+    fail(error.message);
   } finally {
     if (session) await webdriver("DELETE", `/session/${session}`).catch(() => {});
     driver.kill();
@@ -425,6 +466,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(`error: ${error.message}`);
+  console.error(`FAIL: ${error.message}`);
   process.exitCode = 1;
 });

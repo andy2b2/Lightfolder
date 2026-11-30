@@ -144,25 +144,10 @@ jobs:
       # library made above. The tool for this exists for Windows, not Mac.
       - name: Measure the grid in the installed app
         if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          cargo install tauri-driver --locked
-          data="$(cygpath -u "$LOCALAPPDATA")/com.lightfolder.desktop"
-          rm -f "$data"/index.db*
-          cp "$RUNNER_TEMP/index-50k.db" "$data/index.db"
-          # GitHub's Windows machines come with the driver for Microsoft's
-          # web engine, in the folder this variable names.
-          driver="$(cygpath -w "${EdgeWebDriver:-$EDGEWEBDRIVER}")\\msedgedriver.exe"
-          program="$(cygpath -w "$LOCALAPPDATA")\\Lightfolder\\lightfolder.exe"
-          { echo "### The grid in the installed app: Windows"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          result=0
-          node scripts/measure-grid.mjs "$program" \
-            --expect 50000 \
-            --native-driver "$driver" \
-            --screenshot "$RUNNER_TEMP/${{ matrix.grid-screenshot }}" \
-            --summary "$GITHUB_STEP_SUMMARY" || result=$?
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          exit $result
+        run: pwsh scripts/ci/measure-grid-windows.ps1
+        env:
+          GRID_INDEX: ${{ runner.temp }}/index-50k.db
+          GRID_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
 
       - name: Upload the installer
         uses: actions/upload-artifact@v7
