@@ -290,24 +290,55 @@ export type SaveCopyResult =
 /**
  * Asks where to save a copy of a photo or video, with the system's save
  * dialog, and saves an exact copy of the original there. The original is
- * only read, no file is ever replaced, and a file that is online only is
- * not downloaded. Fails with a sentence to show.
+ * only read. If the dialog asks whether to replace a file and is told yes,
+ * that file is replaced. A file that is online only is not downloaded.
+ * Fails with a sentence to show.
  */
 export function saveCopy(id: number): Promise<SaveCopyResult> {
   return invoke<SaveCopyResult>("save_copy", { id });
 }
 
+/** What came of saving every selected file into one folder. */
+export type SaveSelectedResult =
+  | { outcome: "cancelled" }
+  | {
+      outcome: "done";
+      folder: string;
+      saved: number;
+      skipped: number;
+      stopped: boolean;
+    };
+
 /**
- * Calls `onStart` with the file's name when a copy starts being written,
- * after its place was chosen. A large video takes a while.
+ * Asks for a folder and saves a copy of each selected file into it, under
+ * its own name. A name already there is skipped, not replaced.
  */
-export function onSavingCopy(onStart: (name: string) => void): () => void {
-  const listening = listen<string>("saving-copy", (event) =>
-    onStart(event.payload),
+export function saveSelected(ids: number[]): Promise<SaveSelectedResult> {
+  return invoke<SaveSelectedResult>("save_selected", { ids });
+}
+
+/** How far the copy being written has got. */
+export interface SaveProgress {
+  name: string;
+  index: number;
+  count: number;
+  done: number;
+  total: number;
+}
+
+/** Calls `onProgress` as a copy is written, so a bar can show it. */
+export function onSaveProgress(onProgress: (progress: SaveProgress) => void): () => void {
+  const listening = listen<SaveProgress>("save-progress", (event) =>
+    onProgress(event.payload),
   );
   return () => {
     listening.then((stop) => stop()).catch(() => {});
   };
+}
+
+/** Stops the copy that is being written. Copies already finished stay. */
+export function cancelSave(): Promise<void> {
+  return invoke<void>("cancel_save");
 }
 
 /**

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lightfolder_core::copy::{self, SaveError};
+use lightfolder_core::copy::{self, CopyJob, SaveError};
 use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
@@ -19,9 +19,19 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::{AppState, reveal};
 
-/// Sent to the window when a copy starts being written, with the name of
-/// the file being copied. A large video takes a while.
-const SAVING_COPY: &str = "saving-copy";
+/// Sent to the window as a copy is written, so a bar can show how far it
+/// has got.
+const SAVE_PROGRESS: &str = "save-progress";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveProgress {
+    name: String,
+    index: u32,
+    count: u32,
+    done: u64,
+    total: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AppInfo {
@@ -305,8 +315,10 @@ pub enum SaveCopyResult {
 
 /// Asks where to save a copy of a photo or video, with the system's save
 /// dialog, and saves an exact copy of the original there. The original is
-/// only read. Nothing is ever replaced, and a file that is online only is
-/// not downloaded: see `lightfolder_core::copy`.
+/// only read. A file that is online only is not downloaded. If the dialog
+/// asks whether to replace a file and is told yes, that ordinary file is
+/// replaced; a folder, a link, and the original itself are not. See
+/// `lightfolder_core::copy`.
 ///
 /// The item is named by its number, and the place by the user in the
 /// system's dialog: the window names no file.
@@ -352,22 +364,160 @@ pub fn save_copy(
     let chosen = chosen.into_path().map_err(|error| error.to_string())?;
     let destination = with_the_originals_ending(chosen, extension.as_deref());
 
-    let _ = window.emit(SAVING_COPY, &name);
-    copy::save_copy(&RealDisk, &original, &destination).map_err(|error| {
+    let cancel = state.begin_save();
+    let progress_name = file_name(&destination);
+    let report = |done, total| {
+        let _ = window.emit(
+            SAVE_PROGRESS,
+            SaveProgress {
+                name: progress_name.clone(),
+                index: 1,
+                count: 1,
+                done,
+                total,
+            },
+        );
+    };
+    let job = CopyJob {
+        replace: true,
+        cancelled: Some(&cancel),
+        on_bytes: Some(&report),
+    };
+    copy::save_with(&RealDisk, &original, &destination, &job).map_err(|error| {
+        if matches!(error, SaveError::Cancelled) {
+            return error.in_words(&name, &progress_name);
+        }
         eprintln!(
             "could not save a copy of {} as {}: {error:?}",
             original.display(),
             destination.display()
         );
-        error.in_words(&name, &file_name(&destination))
+        error.in_words(&name, &progress_name)
     })?;
     Ok(SaveCopyResult::Saved {
-        name: file_name(&destination),
+        name: progress_name,
         folder: destination
             .parent()
             .map(|folder| folder.display().to_string())
             .unwrap_or_default(),
     })
+}
+
+/// What came of saving every selected file into one folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "outcome")]
+pub enum SaveSelectedResult {
+    /// The user closed the folder picker without choosing.
+    Cancelled,
+    /// The copies that could be saved. `skipped` were already there or
+    /// online only, and were left alone. `stopped` means Cancel was pressed.
+    Done {
+        folder: String,
+        saved: u32,
+        skipped: u32,
+        stopped: bool,
+    },
+}
+
+/// Asks for a folder and saves a copy of each selected photo or video into
+/// it, under its own name. A name already in that folder is skipped, not
+/// replaced. An online-only file is not downloaded.
+#[tauri::command(async)]
+pub fn save_selected(
+    window: Window,
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+) -> Result<SaveSelectedResult, String> {
+    let Some(chosen) = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Save the selected files into a folder")
+        .blocking_pick_folder()
+    else {
+        return Ok(SaveSelectedResult::Cancelled);
+    };
+    let folder = chosen.into_path().map_err(|error| error.to_string())?;
+    if !folder.is_dir() {
+        return Err("That folder is no longer there.".into());
+    }
+
+    let cancel = state.begin_save();
+    let mut saved = 0u32;
+    let mut skipped = 0u32;
+    let count = ids.len() as u32;
+    for (place, id) in ids.into_iter().enumerate() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(SaveSelectedResult::Done {
+                folder: folder.display().to_string(),
+                saved,
+                skipped,
+                stopped: true,
+            });
+        }
+        let file = library(&state)?
+            .item_file(id)
+            .map_err(|error| error.to_string())?;
+        let Some((_, original)) = file else {
+            skipped += 1;
+            continue;
+        };
+        let name = file_name(&original);
+        let destination = folder.join(&name);
+        let index = place as u32 + 1;
+        let report = |done, total| {
+            let _ = window.emit(
+                SAVE_PROGRESS,
+                SaveProgress {
+                    name: name.clone(),
+                    index,
+                    count,
+                    done,
+                    total,
+                },
+            );
+        };
+        let job = CopyJob {
+            replace: false,
+            cancelled: Some(&cancel),
+            on_bytes: Some(&report),
+        };
+        match copy::save_with(&RealDisk, &original, &destination, &job) {
+            Ok(()) => saved += 1,
+            Err(SaveError::Cancelled) => {
+                return Ok(SaveSelectedResult::Done {
+                    folder: folder.display().to_string(),
+                    saved,
+                    skipped,
+                    stopped: true,
+                });
+            }
+            Err(SaveError::AlreadyThere | SaveError::CloudOnly) => skipped += 1,
+            Err(error) => {
+                eprintln!(
+                    "could not save a copy of {} as {}: {error:?}",
+                    original.display(),
+                    destination.display()
+                );
+                return Err(format!(
+                    "{}\n{saved} had already been saved.",
+                    error.in_words(&name, &name)
+                ));
+            }
+        }
+    }
+    Ok(SaveSelectedResult::Done {
+        folder: folder.display().to_string(),
+        saved,
+        skipped,
+        stopped: false,
+    })
+}
+
+/// Stops the copy that is being written. Copies that already finished stay.
+#[tauri::command]
+pub fn cancel_save(state: State<'_, AppState>) {
+    state.cancel_save();
 }
 
 fn file_name(path: &Path) -> String {

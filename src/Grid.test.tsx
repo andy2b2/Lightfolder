@@ -1249,14 +1249,22 @@ test("a copy that could not be saved says why, in the core's words", async () =>
   expect(await screen.findByText(why)).toBeInTheDocument();
 });
 
-test("the window says when a copy starts being written", async () => {
+test("the window says how far a copy has got", async () => {
   await openSkiing();
 
-  await act(() => emit("saving-copy", "MOV_0010.mp4"));
+  await act(() =>
+    emit("save-progress", {
+      name: "MOV_0010.mp4",
+      index: 1,
+      count: 1,
+      done: 10,
+      total: 100,
+    }),
+  );
 
-  expect(
-    await screen.findByText("Saving a copy of MOV_0010.mp4…"),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Saving 1 of 1: MOV_0010.mp4")).toBeInTheDocument();
+  expect(screen.getByRole("progressbar")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
 });
 
 test("showing an item in its folder asks the core for that item", async () => {
@@ -1293,14 +1301,18 @@ test("with several items selected the menu keeps the selection and its items are
   rightClick(photoTile());
 
   expect(selectedNames()).toHaveLength(2);
-  expect(menuItem("Save image as…")).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem("Save the selected as…")).toHaveAttribute("aria-disabled", "false");
+  expect(menuItem("Show in folder")).toHaveAttribute("aria-disabled", "true");
   expect(screen.getByRole("menu")).toHaveTextContent(
-    "Several items are selected. These work on one item at a time",
+    "Show in folder works on one item at a time",
   );
-  fireEvent.click(menuItem("Save image as…"));
   fireEvent.click(menuItem("Show in folder"));
-  expect(callsTo(core, "save_copy")).toHaveLength(0);
+  fireEvent.click(menuItem("Save the selected as…"));
+  await waitFor(() => expect(callsTo(core, "save_selected")).toHaveLength(1));
+  const saved = callsTo(core, "save_selected")[0][1] as { ids: number[] };
+  expect(saved.ids).toEqual([9, 10]);
   expect(callsTo(core, "show_in_folder")).toHaveLength(0);
+  expect(await screen.findByText(/Saved 2 in/)).toBeInTheDocument();
 });
 
 test("right-clicking a tile outside the selection selects that tile alone", async () => {
