@@ -1,5 +1,7 @@
 //! Turning one picture file into a thumbnail: a small JPEG, upright, at most
-//! 320 pixels on its long side (v1 plan, section 8).
+//! 320 pixels on its long side (v1 plan, section 8). The same is done at
+//! the size of the window, for the full-window view of the kinds of
+//! picture the window cannot show by itself (section 10).
 //!
 //! What kind of picture a file holds is told from its contents, and each
 //! kind goes its own way:
@@ -35,6 +37,12 @@ use crate::{media, memory};
 /// The long side of a stored thumbnail, in pixels.
 pub const THUMBNAIL_SIDE: u32 = 320;
 const JPEG_QUALITY: u8 = 82;
+/// The quality of a picture made for the full-window view, which is
+/// looked at far more closely than a thumbnail.
+const WINDOW_QUALITY: u8 = 90;
+/// The largest picture made for the full-window view, on its long side:
+/// as many pixels as the widest screens in common use have.
+pub const MOST_WINDOW_SIDE: u32 = 3840;
 
 /// A picture that would need more memory than this to open whole is a
 /// giant: about 80 megapixels for a PNG or TIFF. JPEGs from cameras are
@@ -236,10 +244,36 @@ impl Opened {
 ///
 /// `helper` is the program that opens the kinds the core does not.
 pub fn make_thumbnail(
+    file: File,
+    name: &str,
+    helper: Option<&VideoHelper>,
+    large: &LargePictures,
+) -> Result<Vec<u8>, MakeError> {
+    make_small(file, name, helper, large, THUMBNAIL_SIDE, JPEG_QUALITY)
+}
+
+/// Reads the picture in `file` and returns it as JPEG bytes, upright and
+/// at most `side` pixels on its long side: a picture to fill the window
+/// with. A picture smaller than that is not enlarged. Everything else is
+/// as for `make_thumbnail`, the limits on memory included.
+pub fn make_for_the_window(
+    file: File,
+    name: &str,
+    helper: Option<&VideoHelper>,
+    large: &LargePictures,
+    side: u32,
+) -> Result<Vec<u8>, MakeError> {
+    let side = side.clamp(THUMBNAIL_SIDE, MOST_WINDOW_SIDE);
+    make_small(file, name, helper, large, side, WINDOW_QUALITY)
+}
+
+fn make_small(
     mut file: File,
     name: &str,
     helper: Option<&VideoHelper>,
     large: &LargePictures,
+    side: u32,
+    quality: u8,
 ) -> Result<Vec<u8>, MakeError> {
     let mut start = [0u8; stills::START_BYTES];
     let mut read = 0;
@@ -254,14 +288,14 @@ pub fn make_thumbnail(
     file.rewind().map_err(MakeError::Disk)?;
 
     let opened = match stills::kind_of(&start[..read], name) {
-        Kind::Jpeg => open_jpeg(file, large)?,
-        Kind::Library(ImageFormat::Ico) => open_icon(buffered(file), large)?,
-        Kind::Library(format) => open_any(Some(format), buffered(file), large)?,
-        Kind::Raw => open_raw(file, large)?,
-        Kind::Photoshop => open_photoshop(file, &start[..read])?,
-        Kind::JpegXl => open_jpeg_xl(file, large)?,
+        Kind::Jpeg => open_jpeg(file, large, side)?,
+        Kind::Library(ImageFormat::Ico) => open_icon(buffered(file), large, side)?,
+        Kind::Library(format) => open_any(Some(format), buffered(file), large, side)?,
+        Kind::Raw => open_raw(file, large, side)?,
+        Kind::Photoshop => open_photoshop(file, &start[..read], side)?,
+        Kind::JpegXl => open_jpeg_xl(file, large, side)?,
         // The helper hands back its picture small and upright already.
-        Kind::Heif => return encode(open_heif(file, helper, large)?),
+        Kind::Heif => return encode(open_heif(file, helper, large, side)?, quality),
         Kind::Other => {
             // Without the helper, a file named as one of its kinds may
             // be a good picture; any other is not a picture at all.
@@ -274,13 +308,15 @@ pub fn make_thumbnail(
             })?;
             let most_pixels = large.most_memory / HELPER_BYTES_A_PIXEL_AT_MOST;
             let frame = large
-                .with_helper_room(None, || helper.still(&file, Still::Fitted, most_pixels))
+                .with_helper_room(None, || {
+                    helper.still(&file, Still::Fitted, most_pixels, side)
+                })
                 .map_err(|error| from_helper(error, large))?;
-            return encode(frame);
+            return encode(frame, quality);
         }
     };
 
-    encode(upright_and_small(opened))
+    encode(upright_and_small(opened, side), quality)
 }
 
 fn buffered(file: File) -> BufReader<File> {
@@ -297,14 +333,14 @@ fn from_helper(error: VideoError, large: &LargePictures) -> MakeError {
 }
 
 /// Opens a JPEG file, the quickest way its size allows.
-fn open_jpeg(mut file: File, large: &LargePictures) -> Result<Opened, MakeError> {
+fn open_jpeg(mut file: File, large: &LargePictures, side: u32) -> Result<Opened, MakeError> {
     let size = file.metadata().map_err(MakeError::Disk)?.len();
     if size <= WHOLE_FILE {
-        return open_jpeg_part(&mut file, size, false, large);
+        return open_jpeg_part(&mut file, size, false, large, side);
     }
     let mut file = buffered(file);
-    match open_jpeg_small(&mut file, large) {
-        Err(MakeError::Picture(_)) => open_any(Some(ImageFormat::Jpeg), file, large),
+    match open_jpeg_small(&mut file, large, side) {
+        Err(MakeError::Picture(_)) => open_any(Some(ImageFormat::Jpeg), file, large, side),
         other => other,
     }
 }
@@ -317,6 +353,7 @@ fn open_jpeg_part(
     length: u64,
     wrong_start: bool,
     large: &LargePictures,
+    side: u32,
 ) -> Result<Opened, MakeError> {
     // Taken out while in use, so that a failure part-way leaves nothing
     // half-used behind.
@@ -331,7 +368,7 @@ fn open_jpeg_part(
             if wrong_start && let Some(first) = room.file.first_mut() {
                 *first = 0xFF;
             }
-            open_jpeg_in_memory(&room.file, &mut room.data, large)
+            open_jpeg_in_memory(&room.file, &mut room.data, large, side)
         });
     if room.file.capacity().max(room.data.capacity()) <= MOST_ROOM_KEPT {
         ROOM.with(|kept| kept.replace(room));
@@ -345,16 +382,16 @@ fn open_jpeg_part(
 /// is slow, different for every camera, and would not look as the
 /// camera's does. The exception is phones that store no picture and write
 /// the sensor's record plainly; for those a picture is made of it.
-fn open_raw(mut file: File, large: &LargePictures) -> Result<Opened, MakeError> {
+fn open_raw(mut file: File, large: &LargePictures, side: u32) -> Result<Opened, MakeError> {
     let size = file.metadata().map_err(MakeError::Disk)?.len();
-    let found = raw::find(&mut file, size, THUMBNAIL_SIDE).map_err(MakeError::from_io)?;
+    let found = raw::find(&mut file, size, side).map_err(MakeError::from_io)?;
     let nothing = || MakeError::Picture("the RAW file has no picture stored inside".into());
     // The camera's note of which way up it was held, which the file's
     // own tables give more dependably than the stored picture does.
     let held = found.orientation.and_then(Orientation::from_exif);
-    let Some(stored) = found.best(THUMBNAIL_SIDE).copied() else {
+    let Some(stored) = found.best(side).copied() else {
         let record = found.sensor.as_ref().ok_or_else(nothing)?;
-        let picture = raw::develop(&mut file, record, &found.colour, THUMBNAIL_SIDE)
+        let picture = raw::develop(&mut file, record, &found.colour, side)
             .map_err(MakeError::from_io)?;
         return Ok(Opened::at_its_own_size(
             DynamicImage::ImageRgb8(picture),
@@ -368,11 +405,11 @@ fn open_raw(mut file: File, large: &LargePictures) -> Result<Opened, MakeError> 
         raw::Form::Jpeg | raw::Form::JpegWithWrongStart => {
             let wrong_start = stored.form == raw::Form::JpegWithWrongStart;
             let mut opened = if stored.length <= WHOLE_FILE {
-                open_jpeg_part(&mut file, stored.length, wrong_start, large)?
+                open_jpeg_part(&mut file, stored.length, wrong_start, large, side)?
             } else if wrong_start {
                 return Err(nothing());
             } else {
-                open_jpeg_small(&mut (&mut file).take(stored.length), large)?
+                open_jpeg_small(&mut (&mut file).take(stored.length), large, side)?
             };
             if let Some(held) = held {
                 opened.orientation = held;
@@ -415,10 +452,10 @@ fn open_raw(mut file: File, large: &LargePictures) -> Result<Opened, MakeError> 
 /// Opens the finished picture every Photoshop file ends with. It is
 /// shrunk as it is read, so a very large one needs no more memory than a
 /// small one.
-fn open_photoshop(file: File, start: &[u8]) -> Result<Opened, MakeError> {
+fn open_photoshop(file: File, start: &[u8], side: u32) -> Result<Opened, MakeError> {
     let not_read = || MakeError::Picture("a kind of Photoshop file that is not read".into());
     let header = psd::header(start).ok_or_else(not_read)?;
-    let small = psd::open_small(&mut buffered(file), THUMBNAIL_SIDE * 2)
+    let small = psd::open_small(&mut buffered(file), side * 2)
         .map_err(MakeError::from_io)?
         .ok_or_else(not_read)?;
     Ok(Opened {
@@ -430,7 +467,7 @@ fn open_photoshop(file: File, start: &[u8]) -> Result<Opened, MakeError> {
 
 /// Opens a JPEG XL picture. Its reader has to hold the whole picture in
 /// memory, so the rules for large pictures apply in full.
-fn open_jpeg_xl(file: File, large: &LargePictures) -> Result<Opened, MakeError> {
+fn open_jpeg_xl(file: File, large: &LargePictures, side: u32) -> Result<Opened, MakeError> {
     let unreadable = |error: ImageError| match error {
         ImageError::IoError(error) if !is_damage(&error) => MakeError::Disk(error),
         other => MakeError::Picture(other.to_string()),
@@ -444,7 +481,7 @@ fn open_jpeg_xl(file: File, large: &LargePictures) -> Result<Opened, MakeError> 
         return Err(MakeError::TooLarge(needed));
     }
     let picture = large.one_at_a_time(needed, || {
-        DynamicImage::from_decoder(decoder).map(|picture| roughly_small(picture, full_size))
+        DynamicImage::from_decoder(decoder).map(|picture| roughly_small(picture, full_size, side))
     });
     Ok(Opened {
         picture: picture.map_err(unreadable)?,
@@ -463,6 +500,7 @@ fn open_heif(
     mut file: File,
     helper: Option<&VideoHelper>,
     large: &LargePictures,
+    side: u32,
 ) -> Result<RgbImage, MakeError> {
     let helper = helper.ok_or(MakeError::NoHelper)?;
     let size = file.metadata().map_err(MakeError::Disk)?.len();
@@ -470,16 +508,18 @@ fn open_heif(
         // Tables this reader cannot follow. The helper may manage.
         let most_pixels = large.most_memory / HELPER_BYTES_A_PIXEL_AT_MOST;
         return large
-            .with_helper_room(None, || helper.still(&file, Still::Fitted, most_pixels))
+            .with_helper_room(None, || {
+                helper.still(&file, Still::Fitted, most_pixels, side)
+            })
             .map_err(|error| from_helper(error, large));
     };
 
     let long_side = described.width.max(described.height);
-    let fitted = |side: u32| {
-        if long_side > THUMBNAIL_SIDE {
-            scaled(side, long_side, THUMBNAIL_SIDE)
+    let fitted = |length: u32| {
+        if long_side > side {
+            scaled(length, long_side, side)
         } else {
-            side
+            length
         }
     };
     // The thumbnail's size before the picture is turned.
@@ -494,7 +534,7 @@ fn open_heif(
         _ => frame,
     };
 
-    if let Some(copy) = described.small_copy(THUMBNAIL_SIDE.min(long_side)) {
+    if let Some(copy) = described.small_copy(side.min(long_side)) {
         let which = Still::Item {
             item: copy.item,
             stored: (copy.width, copy.height),
@@ -505,7 +545,7 @@ fn open_heif(
         let most_pixels = pixels(copy.width, copy.height).saturating_mul(2);
         let needed = most_pixels.saturating_mul(HELPER_BYTES_A_PIXEL);
         let copied =
-            large.with_helper_room(Some(needed), || helper.still(&file, which, most_pixels));
+            large.with_helper_room(Some(needed), || helper.still(&file, which, most_pixels, side));
         match copied {
             Ok(frame) => return Ok(turned(frame)),
             // A small copy that cannot be opened is no reason to give up
@@ -523,7 +563,7 @@ fn open_heif(
     let most_pixels = pixels(described.width, described.height).saturating_mul(2);
     let look = |which: Still| {
         large
-            .with_helper_room(Some(needed), || helper.still(&file, which, most_pixels))
+            .with_helper_room(Some(needed), || helper.still(&file, which, most_pixels, side))
             .map_err(|error| from_helper(error, large))
     };
     match described.single {
@@ -553,10 +593,11 @@ fn open_jpeg_in_memory(
     jpeg: &[u8],
     scratch: &mut Vec<u8>,
     large: &LargePictures,
+    side: u32,
 ) -> Result<Opened, MakeError> {
     // For a large picture, such as a camera photo: straight to an eighth
     // of its size (see `quick_jpeg`).
-    if let Some(small) = quick_jpeg::open_at_an_eighth(jpeg, THUMBNAIL_SIDE, scratch) {
+    if let Some(small) = quick_jpeg::open_at_an_eighth(jpeg, side, scratch) {
         let orientation = small
             .exif
             .and_then(Orientation::from_exif_chunk)
@@ -571,11 +612,11 @@ fn open_jpeg_in_memory(
             return Ok(Opened::at_its_own_size(picture, orientation));
         }
     }
-    match open_jpeg_small(&mut Cursor::new(jpeg), large) {
+    match open_jpeg_small(&mut Cursor::new(jpeg), large, side) {
         Err(MakeError::Picture(_)) => {
             // The fast JPEG reader does not know every variety of JPEG.
             // The general one is slower but knows more.
-            open_any(Some(ImageFormat::Jpeg), Cursor::new(jpeg), large)
+            open_any(Some(ImageFormat::Jpeg), Cursor::new(jpeg), large, side)
         }
         other => other,
     }
@@ -584,7 +625,11 @@ fn open_jpeg_in_memory(
 /// Opens a JPEG at an eighth, a quarter, or half of its size, whichever is
 /// the smallest that is still big enough. This is a feature of the format
 /// and many times faster than opening the full picture.
-fn open_jpeg_small(file: &mut impl Read, large: &LargePictures) -> Result<Opened, MakeError> {
+fn open_jpeg_small(
+    file: &mut impl Read,
+    large: &LargePictures,
+    side: u32,
+) -> Result<Opened, MakeError> {
     let mut decoder = jpeg_decoder::Decoder::new(file);
     decoder.set_max_decoding_buffer_size(usize::try_from(large.most_memory).unwrap_or(usize::MAX));
     decoder.read_info()?;
@@ -596,7 +641,7 @@ fn open_jpeg_small(file: &mut impl Read, large: &LargePictures) -> Result<Opened
     if !matches!(info.pixel_format, PixelFormat::RGB24 | PixelFormat::L8) {
         return Err(MakeError::Picture("an unusual kind of JPEG".into()));
     }
-    let side = THUMBNAIL_SIDE as u16;
+    let side = u16::try_from(side).unwrap_or(u16::MAX);
     let (width, height) = decoder.scale(side, side)?;
 
     // A "progressive" JPEG has to be held whole in memory, whatever size it
@@ -632,13 +677,17 @@ fn open_jpeg_small(file: &mut impl Read, large: &LargePictures) -> Result<Opened
 }
 
 /// Opens an icon: the largest of the pictures in it.
-fn open_icon(mut file: impl BufRead + Seek, large: &LargePictures) -> Result<Opened, MakeError> {
-    match open_any(Some(ImageFormat::Ico), &mut file, large) {
+fn open_icon(
+    mut file: impl BufRead + Seek,
+    large: &LargePictures,
+    side: u32,
+) -> Result<Opened, MakeError> {
+    match open_any(Some(ImageFormat::Ico), &mut file, large, side) {
         Err(MakeError::Picture(reason)) => {
             // An icon the library turns away may be one it can open
             // once the picture is taken out of its wrapping.
             match stills::png_in_icon(&mut file) {
-                Some(png) => open_any(Some(ImageFormat::Png), Cursor::new(png), large),
+                Some(png) => open_any(Some(ImageFormat::Png), Cursor::new(png), large, side),
                 None => Err(MakeError::Picture(reason)),
             }
         }
@@ -656,6 +705,7 @@ fn open_any(
     format: Option<ImageFormat>,
     mut file: impl BufRead + Seek,
     large: &LargePictures,
+    side: u32,
 ) -> Result<Opened, MakeError> {
     file.rewind().map_err(MakeError::Disk)?;
     let mut reader = match format {
@@ -683,7 +733,7 @@ fn open_any(
     {
         drop(decoder);
         file.rewind().map_err(MakeError::Disk)?;
-        if let Some(small) = giant::open_small(format, &mut file, THUMBNAIL_SIDE * 2)? {
+        if let Some(small) = giant::open_small(format, &mut file, side * 2)? {
             return Ok(Opened {
                 picture: DynamicImage::ImageRgb8(small),
                 full_size,
@@ -708,7 +758,7 @@ fn open_any(
     let picture = large.one_at_a_time(needed, || {
         // Shrunk while it is still this picture's turn: the large picture
         // is gone from memory before the next large one is opened.
-        DynamicImage::from_decoder(decoder).map(|picture| roughly_small(picture, full_size))
+        DynamicImage::from_decoder(decoder).map(|picture| roughly_small(picture, full_size, side))
     });
     Ok(Opened {
         picture: picture.map_err(|error| too_large_or(error, large))?,
@@ -735,8 +785,8 @@ pub(super) fn scaled(side: u32, long_side: u32, to: u32) -> u32 {
 /// The first of two steps for big pictures: a quick, rough shrink to
 /// twice the final size. The careful step follows in `upright_and_small`.
 /// One careful step would be slow.
-fn roughly_small(picture: DynamicImage, full_size: (u32, u32)) -> DynamicImage {
-    let rough_side = THUMBNAIL_SIDE * 2;
+fn roughly_small(picture: DynamicImage, full_size: (u32, u32), side: u32) -> DynamicImage {
+    let rough_side = side * 2;
     let (width, height) = full_size;
     let long_side = width.max(height);
     if picture.width().max(picture.height()) > rough_side * 2 {
@@ -749,20 +799,20 @@ fn roughly_small(picture: DynamicImage, full_size: (u32, u32)) -> DynamicImage {
     }
 }
 
-/// Shrinks the picture to thumbnail size, puts see-through parts on white,
-/// and turns it the way the camera says is up.
-fn upright_and_small(opened: Opened) -> RgbImage {
+/// Shrinks the picture to at most `side` pixels on its long side, puts
+/// see-through parts on white, and turns it the way the camera says is up.
+fn upright_and_small(opened: Opened, side: u32) -> RgbImage {
     let Opened {
         picture,
         full_size: (width, height),
         orientation,
     } = opened;
     let long_side = width.max(height);
-    let small = if long_side > THUMBNAIL_SIDE {
-        let picture = roughly_small(picture, (width, height));
+    let small = if long_side > side {
+        let picture = roughly_small(picture, (width, height), side);
         picture.resize_exact(
-            scaled(width, long_side, THUMBNAIL_SIDE),
-            scaled(height, long_side, THUMBNAIL_SIDE),
+            scaled(width, long_side, side),
+            scaled(height, long_side, side),
             FilterType::Triangle,
         )
     } else {
@@ -794,11 +844,17 @@ fn upright_and_small(opened: Opened) -> RgbImage {
     }
 }
 
-/// Packs a picture of thumbnail size as the JPEG that is stored.
-pub(super) fn encode(picture: RgbImage) -> Result<Vec<u8>, MakeError> {
-    let mut jpeg = Vec::with_capacity(24 * 1024);
-    JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY).encode_image(&picture)?;
+/// Packs a picture as a JPEG.
+fn encode(picture: RgbImage, quality: u8) -> Result<Vec<u8>, MakeError> {
+    let pixels = picture.width() as usize * picture.height() as usize;
+    let mut jpeg = Vec::with_capacity((pixels / 4).max(24 * 1024));
+    JpegEncoder::new_with_quality(&mut jpeg, quality).encode_image(&picture)?;
     Ok(jpeg)
+}
+
+/// Packs a picture of thumbnail size as the JPEG that is stored.
+pub(super) fn encode_thumbnail(picture: RgbImage) -> Result<Vec<u8>, MakeError> {
+    encode(picture, JPEG_QUALITY)
 }
 
 /// A file that ends too soon is a damaged picture, not a failing disk: it

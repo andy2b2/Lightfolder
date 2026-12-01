@@ -451,7 +451,7 @@ pub fn make_film(contents: &[u8]) -> Option<Film> {
     let rows = (delays_ms.len() as u32).div_ceil(columns);
     let film = imageops::crop_imm(&film, 0, 0, columns * across, rows * down).to_image();
     Some(Film {
-        jpeg: picture::encode(film).ok()?,
+        jpeg: picture::encode_thumbnail(film).ok()?,
         columns,
         rows,
         width: fit.width,

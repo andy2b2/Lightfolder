@@ -29,22 +29,29 @@ use crate::disk;
 
 /// The longest one video may take, however many times the helper is run.
 const LIMIT: Duration = Duration::from_secs(15);
-/// The frame arrives as plain pixels behind a short heading.
-const MOST_PICTURE_BYTES: u64 = 64 + (THUMBNAIL_SIDE as u64 * THUMBNAIL_SIDE as u64 * 3);
+/// The frame arrives as plain pixels behind a short heading: at most this
+/// many bytes for a frame of `side` pixels on its long side.
+fn most_picture_bytes(side: u32) -> u64 {
+    64 + u64::from(side) * u64::from(side) * 3
+}
 /// What the helper says about the video. Only the length is looked for.
 const MOST_MESSAGE_BYTES: u64 = 256 * 1024;
 
-/// Shrinks the frame so that its long side is at most 320 pixels, never
+/// Shrinks the frame so that its long side is at most `side` pixels, never
 /// enlarging it. Some cameras store pixels that are not square ("sar" is
 /// how much wider than tall each one is), so the width is corrected first.
 /// Then asks for one byte for each of red, green and blue: left to
 /// itself, the helper hands back two for a video or picture that holds
 /// finer shades (the "HDR" videos of newer phones among them), which is
 /// not what is read here.
-const SHRINK: &str = "scale=\
-    w='max(1,round(iw*sar*min(1,320/max(iw*sar,ih))))':\
-    h='max(1,round(ih*min(1,320/max(iw*sar,ih))))',\
-    format=rgb24";
+fn shrink(side: u32) -> String {
+    format!(
+        "scale=\
+         w='max(1,round(iw*sar*min(1,{side}/max(iw*sar,ih))))':\
+         h='max(1,round(ih*min(1,{side}/max(iw*sar,ih))))',\
+         format=rgb24"
+    )
+}
 
 #[derive(Debug)]
 pub enum VideoError {
@@ -146,7 +153,7 @@ impl VideoHelper {
     ) -> Result<VideoThumbnail, VideoError> {
         match self.frame_of(&file, length_ms.filter(|length| *length > 0)) {
             Ok((frame, length_ms)) => {
-                let jpeg = picture::encode(frame)
+                let jpeg = picture::encode_thumbnail(frame)
                     .map_err(|error| VideoError::Video(format!("{error:?}")))?;
                 Ok(VideoThumbnail { jpeg, length_ms })
             }
@@ -167,13 +174,15 @@ impl VideoHelper {
         }
     }
 
-    /// Fetches a still picture from `file`, at thumbnail size and
-    /// upright. `most_pixels` is the largest picture the helper may open.
+    /// Fetches a still picture from `file`, upright and at most `side`
+    /// pixels on its long side. `most_pixels` is the largest picture the
+    /// helper may open.
     pub(crate) fn still(
         &self,
         file: &File,
         which: Still,
         most_pixels: u64,
+        side: u32,
     ) -> Result<RgbImage, VideoError> {
         let mut before = vec![
             "-max_pixels".to_owned(),
@@ -188,7 +197,7 @@ impl VideoHelper {
             ]
         };
         let after: Vec<String> = match which {
-            Still::Fitted => vec!["-vf".to_owned(), SHRINK.to_owned()],
+            Still::Fitted => vec!["-vf".to_owned(), shrink(side)],
             Still::Main { width, height } => size(width, height).into(),
             Still::Item {
                 item,
@@ -208,7 +217,7 @@ impl VideoHelper {
                 ]
             }
         };
-        let looked = self.run(file, &before, &after, Instant::now() + self.limit);
+        let looked = self.run(file, &before, &after, Instant::now() + self.limit, side);
         match looked {
             Ok(Look {
                 frame: Some(frame), ..
@@ -275,18 +284,20 @@ impl VideoHelper {
                 "-noaccurate_seek".to_owned(),
             ]);
         }
-        let after = ["-vf".to_owned(), SHRINK.to_owned()];
-        self.run(file, &before, &after, deadline)
+        let after = ["-vf".to_owned(), shrink(THUMBNAIL_SIDE)];
+        self.run(file, &before, &after, deadline, THUMBNAIL_SIDE)
     }
 
     /// Runs the helper once on `file`. `before` is what it is told about
-    /// reading the file, and `after` about the picture to hand back.
+    /// reading the file, and `after` about the picture to hand back,
+    /// which is at most `side` pixels on its long side.
     fn run(
         &self,
         file: &File,
         before: &[String],
         after: &[String],
         deadline: Instant,
+        side: u32,
     ) -> Result<Look, VideoError> {
         // The helper reads from the file's start. Its copy of the open file
         // shares one place in the file with this one, so winding this one
@@ -332,7 +343,7 @@ impl VideoHelper {
         let mut child = command.spawn().map_err(VideoError::Helper)?;
         let picture = child.stdout.take();
         let messages = child.stderr.take();
-        let picture = thread::spawn(move || read_at_most(picture, MOST_PICTURE_BYTES));
+        let picture = thread::spawn(move || read_at_most(picture, most_picture_bytes(side)));
         let messages = thread::spawn(move || read_at_most(messages, MOST_MESSAGE_BYTES));
 
         let mut pause = Duration::from_millis(1);
@@ -358,7 +369,7 @@ impl VideoHelper {
         let messages = String::from_utf8_lossy(&messages);
         Ok(Look {
             too_large: messages.contains("exceeds specified max pixel count"),
-            frame: frame_in(&picture),
+            frame: frame_in(&picture, side),
             length_ms: length_in(&messages),
         })
     }
@@ -401,7 +412,7 @@ fn first_byte(file: &File) -> io::Result<()> {
 /// The frame the helper wrote, if it wrote a whole one. It comes as "PPM":
 /// the words `P6`, width, height and `255`, then three bytes for each
 /// pixel.
-fn frame_in(bytes: &[u8]) -> Option<RgbImage> {
+fn frame_in(bytes: &[u8], side: u32) -> Option<RgbImage> {
     let mut at = 0;
     let mut word = || {
         let start = at;
@@ -421,7 +432,7 @@ fn frame_in(bytes: &[u8]) -> Option<RgbImage> {
     if word()? != "255" {
         return None;
     }
-    if width == 0 || height == 0 || width > THUMBNAIL_SIDE || height > THUMBNAIL_SIDE {
+    if width == 0 || height == 0 || width > side || height > side {
         return None;
     }
     let length = width as usize * height as usize * 3;
@@ -727,15 +738,15 @@ mod tests {
     fn the_frame_and_the_length_are_read_from_what_the_helper_writes() {
         let mut ppm = b"P6\n2 1\n255\n".to_vec();
         ppm.extend_from_slice(&[255, 0, 0, 0, 0, 255]);
-        let frame = frame_in(&ppm).unwrap();
+        let frame = frame_in(&ppm, THUMBNAIL_SIDE).unwrap();
         assert_eq!(frame.dimensions(), (2, 1));
         assert_eq!(frame.get_pixel(1, 0), &Rgb([0, 0, 255]));
 
         // Cut short, not a frame at all, and far larger than was asked for.
-        assert!(frame_in(&ppm[..ppm.len() - 1]).is_none());
-        assert!(frame_in(b"").is_none());
-        assert!(frame_in(b"P5\n2 1\n255\n\0\0").is_none());
-        assert!(frame_in(b"P6\n5000 5000\n255\n").is_none());
+        assert!(frame_in(&ppm[..ppm.len() - 1], THUMBNAIL_SIDE).is_none());
+        assert!(frame_in(b"", THUMBNAIL_SIDE).is_none());
+        assert!(frame_in(b"P5\n2 1\n255\n\0\0", THUMBNAIL_SIDE).is_none());
+        assert!(frame_in(b"P6\n5000 5000\n255\n", THUMBNAIL_SIDE).is_none());
 
         let said = "Input #0, avi, from 'fd:':\n  Metadata:\n    title           : Duration: 99:00:00.00\n  Duration: 01:02:03.45, start: 0.000000, bitrate: 2000 kb/s\n";
         assert_eq!(length_in(said), Some(3_723_450));
