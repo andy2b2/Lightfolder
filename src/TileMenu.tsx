@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export interface TileMenuItem {
   label: string;
+  /** Shown, but choosing it does nothing. */
+  disabled?: boolean;
   onChoose: () => void;
 }
 
@@ -15,6 +17,8 @@ interface TileMenuProps {
    * shown greyed out and the reason is shown under them.
    */
   unavailable: string | null;
+  /** Shown under the items. Does not by itself grey them out. */
+  note?: string | null;
   onClose: () => void;
 }
 
@@ -26,7 +30,7 @@ const MARGIN = 4;
  * moved as needed to fit in the window, and closes when something is
  * chosen, on Escape, and on a click or a scroll anywhere else.
  */
-export default function TileMenu({ x, y, items, unavailable, onClose }: TileMenuProps) {
+export default function TileMenu({ x, y, items, unavailable, note = null, onClose }: TileMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState({ left: x, top: y });
   /** The item the keyboard is on, or -1 before any key. */
@@ -62,7 +66,7 @@ export default function TileMenu({ x, y, items, unavailable, onClose }: TileMenu
   }, [onClose]);
 
   function choose(item: TileMenuItem) {
-    if (unavailable !== null) return;
+    if (unavailable !== null || item.disabled) return;
     onClose();
     item.onChoose();
   }
@@ -107,7 +111,7 @@ export default function TileMenu({ x, y, items, unavailable, onClose }: TileMenu
           key={item.label}
           className={index === active ? "menu-item active" : "menu-item"}
           role="menuitem"
-          aria-disabled={unavailable !== null}
+          aria-disabled={unavailable !== null || item.disabled === true}
           onMouseEnter={() => setActive(index)}
           onMouseLeave={() => setActive(-1)}
           onClick={() => choose(item)}
@@ -116,6 +120,7 @@ export default function TileMenu({ x, y, items, unavailable, onClose }: TileMenu
         </div>
       ))}
       {unavailable !== null && <div className="menu-note">{unavailable}</div>}
+      {note !== null && <div className="menu-note">{note}</div>}
     </div>
   );
 }

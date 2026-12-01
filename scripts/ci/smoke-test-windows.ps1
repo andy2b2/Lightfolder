@@ -391,8 +391,8 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       Write-Note "Save image as: the copy of $($original.Name) ($($copy.Length) bytes) is identical to the original, carries its date, and got the ending $($copy.Extension) that was not typed"
 
       # Saving again under a name that is taken: Windows asks whether to
-      # replace the file, the answer given is yes, and Lightfolder must
-      # still leave the file that is there alone.
+      # replace the file. Answering yes replaces that ordinary file with
+      # the copy (Andrew, 1 December 2026).
       $taken = Join-Path $saveInto ('taken' + $original.Extension)
       Set-Content -LiteralPath $taken -Value 'This file was here first.' -NoNewline
       Click-At $px $py
@@ -402,15 +402,20 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       Type-Path (Join-Path $saveInto 'taken')
       Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '5-windows-asks-whether-to-replace.png')
       Press 'y' 3000
-      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '6-lightfolder-does-not-replace.png')
+      $wanted = (Get-FileHash -LiteralPath $original.FullName).Hash
+      foreach ($wait in 1..60) {
+        if ((Test-Path -LiteralPath $taken) -and (Get-FileHash -LiteralPath $taken).Hash -eq $wanted) { break }
+        Start-Sleep -Milliseconds 500
+      }
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '6-replaced-the-file.png')
       if ((Find-SaveDialog) -ne [IntPtr]::Zero) { throw 'The save dialog is still open after answering its question.' }
-      if ((Get-Content -LiteralPath $taken -Raw) -ne 'This file was here first.') { throw "$taken was replaced." }
-      $left = @(Get-ChildItem $saveInto)
+      if ((Get-FileHash -LiteralPath $taken).Hash -ne $wanted) { throw "$taken was not replaced with the original." }
+      $left = @(Get-ChildItem $saveInto | Where-Object { $_.Name -notlike '*.lightfolder-*' })
       if ($left.Count -ne 2) {
         $left | Out-Host
-        throw "Expected two files in $saveInto after the refused save, found $($left.Count)."
+        throw "Expected the first copy and the replaced file in $saveInto, found $($left.Count)."
       }
-      Write-Note 'Save image as, under a name that is taken, answering "Yes" to Windows''s question: the file that was there is untouched and nothing else was written'
+      Write-Note 'Save image as, under a name that is taken, answering "Yes" to Windows''s question: that file is replaced by an identical copy of the original'
 
       # Double-clicking the tile must open the original file in the program
       # Windows uses for that kind of file, as double-clicking it in

@@ -4,6 +4,7 @@
 mod commands;
 mod reveal;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use lightfolder_core::library::Library;
@@ -40,6 +41,21 @@ pub struct AppState {
     /// The reader of what is inside each file, or why there is none.
     /// Without it the app still works; items go by their modified times.
     metadata: Result<Arc<MetadataReader>, String>,
+    /// Set when Cancel is pressed during Save as. Cleared at the start of
+    /// each save.
+    save_cancel: Arc<AtomicBool>,
+}
+
+impl AppState {
+    /// Ready for one save. Returns the flag Cancel sets.
+    pub fn begin_save(&self) -> Arc<AtomicBool> {
+        self.save_cancel.store(false, Ordering::Relaxed);
+        Arc::clone(&self.save_cancel)
+    }
+
+    pub fn cancel_save(&self) {
+        self.save_cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 pub fn run() {
@@ -76,6 +92,8 @@ pub fn run() {
             commands::open_original,
             commands::open_web_page,
             commands::save_copy,
+            commands::save_selected,
+            commands::cancel_save,
             commands::show_in_folder,
             commands::get_settings,
             commands::remember_setting,
@@ -91,6 +109,7 @@ pub fn run() {
         library,
         thumbnailer,
         metadata,
+        save_cancel: Arc::new(AtomicBool::new(false)),
     });
 
     app.run(|_app, _event| {});

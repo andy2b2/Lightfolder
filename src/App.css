@@ -392,6 +392,11 @@ button[aria-pressed="true"] {
   background: var(--surface);
 }
 
+.notice progress {
+  width: 140px;
+  align-self: center;
+}
+
 .notice span {
   flex: 1;
   min-width: 0;

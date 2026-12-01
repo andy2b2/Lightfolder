@@ -287,6 +287,18 @@ export function fakeCore(library: Library): FakeCore {
           if (typeof outcome === "string") throw outcome;
           return outcome;
         }
+        case "save_selected": {
+          const { ids } = args as { ids: number[] };
+          return {
+            outcome: "done",
+            folder: "C:\\Saved",
+            saved: ids.length,
+            skipped: 0,
+            stopped: false,
+          };
+        }
+        case "cancel_save":
+          return null;
         case "get_settings":
           if (core.settingsProblem !== null) throw core.settingsProblem;
           return { ...core.settings };

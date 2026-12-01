@@ -3,7 +3,9 @@ import AboutDialog from "./AboutDialog";
 import {
   addFolder,
   getAppInfo,
-  onSavingCopy,
+  cancelSave,
+  onSaveProgress,
+  type SaveProgress,
   removeLibraryFolder,
   type AppInfo,
   type LibraryFolder,
@@ -91,6 +93,7 @@ function Window({ saved }: { saved: Settings }) {
   const { library, error, changes } = useLibrary(details.version);
   const thumbnailProgress = useThumbnailProgress();
   const [notice, setNotice] = useState<string | null>(null);
+  const [saving, setSaving] = useState<SaveProgress | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
@@ -169,11 +172,12 @@ function Window({ saved }: { saved: Settings }) {
     }
   }
 
-  // Saving a copy of a large video takes a while: say that it has begun.
-  useEffect(
-    () => onSavingCopy((name) => setNotice(`Saving a copy of ${name}…`)),
-    [],
-  );
+  // A copy of a large video takes a while: show how far it has got.
+  useEffect(() => onSaveProgress(setSaving), []);
+  const tell = useCallback((message: string) => {
+    setSaving(null);
+    setNotice(message);
+  }, []);
 
   const onCancelRemove = useCallback(() => setRemoving(null), []);
   const onCloseAbout = useCallback(() => setAboutShown(false), []);
@@ -255,6 +259,17 @@ function Window({ saved }: { saved: Settings }) {
         </aside>
 
         <main className="content">
+          {saving && (
+            <p className="notice" role="status">
+              <progress value={saving.done} max={Math.max(saving.total, 1)} />
+              <span>
+                Saving {saving.index} of {saving.count}: {saving.name}
+              </span>
+              <button type="button" onClick={() => void cancelSave()}>
+                Cancel
+              </button>
+            </p>
+          )}
           {notice && (
             <p className="notice" role="status">
               <span>{notice}</span>
@@ -299,7 +314,7 @@ function Window({ saved }: { saved: Settings }) {
               tileSize={tileSize}
               selection={selection}
               onSelectionChange={setSelection}
-              onNotice={setNotice}
+              onNotice={tell}
             />
           )}
         </main>

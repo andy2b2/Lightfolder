@@ -1293,14 +1293,18 @@ test("with several items selected the menu keeps the selection and its items are
   rightClick(photoTile());
 
   expect(selectedNames()).toHaveLength(2);
-  expect(menuItem("Save image as…")).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem("Save the selected as…")).toHaveAttribute("aria-disabled", "false");
+  expect(menuItem("Show in folder")).toHaveAttribute("aria-disabled", "true");
   expect(screen.getByRole("menu")).toHaveTextContent(
-    "Several items are selected. These work on one item at a time",
+    "Show in folder works on one item at a time",
   );
-  fireEvent.click(menuItem("Save image as…"));
   fireEvent.click(menuItem("Show in folder"));
-  expect(callsTo(core, "save_copy")).toHaveLength(0);
+  fireEvent.click(menuItem("Save the selected as…"));
+  await waitFor(() => expect(callsTo(core, "save_selected")).toHaveLength(1));
+  const saved = callsTo(core, "save_selected")[0][1] as { ids: number[] };
+  expect(saved.ids).toEqual([9, 10]);
   expect(callsTo(core, "show_in_folder")).toHaveLength(0);
+  expect(await screen.findByText(/Saved 2 in/)).toBeInTheDocument();
 });
 
 test("right-clicking a tile outside the selection selects that tile alone", async () => {

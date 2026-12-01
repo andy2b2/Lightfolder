@@ -15,6 +15,7 @@ import Film from "./Film";
 import {
   openOriginal,
   saveCopy,
+  saveSelected,
   showInFolder,
   thumbnailUrl,
   type ThumbState,
@@ -94,8 +95,7 @@ interface OpenMenu {
   several: boolean;
 }
 
-const ONE_AT_A_TIME =
-  "Several items are selected. These work on one item at a time: click one, then right-click it.";
+const SHOW_ONE_AT_A_TIME = "Show in folder works on one item at a time.";
 
 /**
  * The thumbnail grid. Only the tiles in and near the window are ever built,
@@ -233,27 +233,43 @@ export default function Grid({
     scroller.current?.focus();
   }, []);
 
-  function menuItems(id: number): TileMenuItem[] {
+  function menuItems(id: number, several: boolean): TileMenuItem[] {
     const video = detailsOf(id)?.kind === "video";
+    const chosen = several
+      ? Array.from(ids).filter((item) => selection.ids.has(item))
+      : [id];
     return [
       {
-        label: video ? "Save video as…" : "Save image as…",
+        label: several ? "Save the selected as…" : video ? "Save video as…" : "Save image as…",
         onChoose: () => {
-          saveCopy(id)
+          const finished = several ? saveSelected(chosen) : saveCopy(id);
+          finished
             .then((result) => {
-              if (result.outcome !== "saved") return;
-              const original = detailsOf(id)?.name;
-              const what =
-                original === undefined || original === result.name
-                  ? result.name
-                  : `${original} as ${result.name}`;
-              onNotice(`Saved a copy of ${what} in ${result.folder}`);
+              if (result.outcome === "cancelled") return;
+              if (result.outcome === "saved") {
+                const original = detailsOf(id)?.name;
+                const what =
+                  original === undefined || original === result.name
+                    ? result.name
+                    : `${original} as ${result.name}`;
+                onNotice(`Saved a copy of ${what} in ${result.folder}`);
+                return;
+              }
+              const skipped =
+                result.skipped > 0
+                  ? ` ${result.skipped} were left as they were (already there, or online only).`
+                  : "";
+              const lead = result.stopped ? "Stopped. " : "";
+              onNotice(
+                `${lead}Saved ${result.saved} in ${result.folder}.${skipped}`,
+              );
             })
             .catch((error) => onNotice(String(error)));
         },
       },
       {
         label: `Show in ${fileManagerName()}`,
+        disabled: several,
         onChoose: () => {
           showInFolder(id).catch((error) => onNotice(String(error)));
         },
@@ -371,8 +387,9 @@ export default function Grid({
         <TileMenu
           x={menu.x}
           y={menu.y}
-          items={menuItems(menu.id)}
-          unavailable={menu.several ? ONE_AT_A_TIME : null}
+          items={menuItems(menu.id, menu.several)}
+          unavailable={null}
+          note={menu.several ? SHOW_ONE_AT_A_TIME : null}
           onClose={closeMenu}
         />
       )}
