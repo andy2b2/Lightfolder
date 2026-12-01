@@ -415,14 +415,20 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       # Double-clicking the tile must open the original file in the program
       # Windows uses for that kind of file, as double-clicking it in
       # Explorer does. Told by the programs that start: one of them must be
-      # handed the file. The same file is then opened the way Explorer
-      # opens it, to see that the same program answers.
+      # handed the file, or Windows must ask which program to use (its
+      # Open With dialog) because none is set. The same file is then opened
+      # the way Explorer opens it, to see that the same program answers.
       function Find-ProgramsShowing($file, $runningBefore) {
         $found = @{}
         foreach ($wait in 1..60) {
           $now = @(Get-CimInstance Win32_Process | Where-Object {
-            $runningBefore -notcontains $_.ProcessId -and $_.CommandLine -and
-              $_.CommandLine.IndexOf($file.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            $runningBefore -notcontains $_.ProcessId -and (
+              ($_.CommandLine -and $_.CommandLine.IndexOf($file.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+              # No program is set for this kind of file, so Windows asks
+              # which one to use. That dialog is not handed the file's name
+              # on its command line; the shell passes the file another way.
+              $_.Name -eq 'OpenWith.exe'
+            )
           })
           foreach ($one in $now) { $found[$one.ProcessId] = $one }
           # One program may start another to do the showing: a little
