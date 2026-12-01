@@ -3,8 +3,7 @@
 # Needs a full FFmpeg (the one a Linux distribution installs will do):
 #   bash make-clips.sh .
 # Each lasts ten seconds: black for the first half second, then red on the
-# left and blue on the right. "newest-web.mp4" is a kind of video (AV1)
-# that Lightfolder's helper does not open.
+# left and blue on the right.
 set -euo pipefail
 out="$1"
 F="ffmpeg -y -loglevel error"
@@ -26,7 +25,12 @@ $F $(src 176 144 5) -c:v h263 -q:v 12 -g 2 "$out/old-phone.3gp"
 $F -display_rotation -90 -i "$out/phone.mp4" -c copy "$out/phone-upright.mp4"
 $F $(src 160 120 5) -c:v libx264 -preset veryslow -crf 30 -g 2 -pix_fmt yuv420p "$out/small.mp4"
 $F $(src 720 480 25) -c:v mpeg2video -q:v 20 -g 12 -aspect 16:9 -f mpeg "$out/widescreen.mpg"
-$F -f lavfi -i color=c=0xDC1414:s=160x120:r=5:d=1 -c:v libaom-av1 -crf 50 -cpu-used 8 "$out/newest-web.mp4"
+$F $(src 320 240 5) -c:v libsvtav1 -preset 10 -crf 50 -g 2 -pix_fmt yuv420p "$out/newest-web.mp4"
+$F $(src 320 240 5) -c:v flv -q:v 12 -g 2 "$out/flash.flv"
+$F $(src 320 240 5) -c:v libtheora -q:v 3 -g 2 "$out/old-web.ogv"
+$F $(src 320 240 5) -c:v rv10 -q:v 12 -g 2 "$out/real.rm"
+$F $(src 320 240 25) -c:v mpeg2video -q:v 14 -g 12 -f vob "$out/dvd.vob"
+$F $(src 320 240 5) -c:v msmpeg4v3 -q:v 12 -g 2 -f avi "$out/old-download.divx"
 # One second of Full HD as a phone records it, for measuring speed: what
 # takes the time is reading one whole picture of that size. The picture is
 # fine detail all over, which is the hardest kind to read.

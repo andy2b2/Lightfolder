@@ -10,16 +10,20 @@
 //! Videos are worked through in the same order but in a line of their own,
 //! two at a time, so that slow ones never hold up the photos (see `video`).
 
+pub mod animation;
+pub use animation::Film;
 pub mod cache;
+mod giant;
 pub mod picture;
 mod quick_jpeg;
 pub mod video;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufReader, Read, Seek};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -31,7 +35,7 @@ use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
 use crate::media::{MediaKind, is_common_photo};
 use crate::metadata::{Reader, Zone};
-use cache::{CacheLag, ThumbCache};
+use cache::{CacheLag, Made, ThumbCache};
 use picture::{LargePictures, MakeError, make_thumbnail};
 use video::{VideoError, VideoHelper};
 
@@ -57,11 +61,19 @@ const VIDEOS_AT_ONCE: usize = 2;
 pub enum ThumbState {
     /// The thumbnail is in the cache.
     Ready,
+    /// The thumbnail is in the cache, and the file's contents have since
+    /// become online only. The tile keeps its thumbnail and gains a small
+    /// cloud, so the two can be told apart. Found out from the file's
+    /// marks alone; the file is never opened.
+    ReadyCloud,
     /// The thumbnail is being made.
     Pending,
     /// The file could not be read as a picture, or no frame could be had
     /// from the video.
     Failed,
+    /// The picture is too large to open with the memory this computer
+    /// has.
+    TooLarge,
     /// The file's contents are online only (OneDrive, iCloud). It is never
     /// opened, because that would download it.
     Cloud,
@@ -79,6 +91,10 @@ pub struct ThumbInfo {
     /// Different for each thumbnail an item has had, so the window can tell
     /// a remade thumbnail from the old one. 0 unless `state` is `Ready`.
     pub version: u64,
+    /// Whether the file is a moving picture (an animated GIF, WebP or
+    /// PNG) small enough for the grid to play in its tile, from
+    /// `Thumbnailer::film`. Only ever true when `state` is `Ready`.
+    pub animated: bool,
     /// Goes up with every answer and every piece of news. An answer to
     /// `request` and the news that a thumbnail has finished travel to the
     /// window by different routes and can arrive in either order; of two
@@ -124,6 +140,10 @@ pub struct ThumbnailerOptions {
     /// A file found to be cloud-only, or of a kind without thumbnails, is
     /// not looked at again for this long.
     pub(crate) recheck_after: Duration,
+    /// For tests: from what size a picture counts as a giant, and the
+    /// most memory one picture may take, both in bytes. Otherwise decided
+    /// from this computer's memory.
+    pub(crate) picture_limits: Option<(u64, u64)>,
 }
 
 impl ThumbnailerOptions {
@@ -159,6 +179,7 @@ impl Default for ThumbnailerOptions {
             disk: Arc::new(RealDisk),
             replan_after: Duration::from_secs(1),
             recheck_after: Duration::from_secs(3),
+            picture_limits: None,
         }
     }
 }
@@ -205,6 +226,7 @@ pub struct Thumbnailer {
     listener: ThumbListener,
     options: ThumbnailerOptions,
     large: LargePictures,
+    films: Films,
     step_times: StepTimes,
     state: Mutex<State>,
     /// Wakes the worker threads when there is something to do.
@@ -213,6 +235,134 @@ pub struct Thumbnailer {
     idle: Condvar,
     workers: Mutex<Vec<JoinHandle<()>>>,
 }
+
+/// What a kept film is named by: its item, and the file's size and
+/// modified time, so that a changed file gets a new film.
+type FilmKey = (u32, i64, i64);
+
+/// The films of the moving pictures played last (see `animation`).
+#[derive(Default)]
+struct Films {
+    /// Newest last.
+    kept: Mutex<VecDeque<(FilmKey, Arc<Film>)>>,
+    /// Held while a film is being made.
+    turn: Mutex<()>,
+    /// The way to the one thread that makes films, started when the first
+    /// is asked for. One thread of its own, so that the memory used on
+    /// the way is used again for the next film, instead of being left
+    /// with whichever of the app's many threads happened to ask.
+    maker: Mutex<Option<mpsc::Sender<FilmJob>>>,
+    /// The tiles last said to be playing or about to; see
+    /// `Thumbnailer::film_for_tile`.
+    wanted: Mutex<Vec<u32>>,
+}
+
+impl Films {
+    /// About two screenfuls of playing tiles. A film is a JPEG of a few
+    /// hundred kilobytes.
+    const MOST_KEPT: usize = 24;
+
+    /// More tiles than this are never said to be playing at once; the
+    /// grid plays far fewer.
+    const MOST_WANTED: usize = 64;
+
+    /// Has the film thread make a film, and waits for it.
+    fn make(&self, disk: &Arc<dyn Disk>, path: PathBuf) -> Option<Film> {
+        let (reply, made) = mpsc::channel();
+        {
+            let mut maker = self
+                .maker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let job = (path, reply);
+            let job = match maker.as_ref() {
+                Some(maker) => match maker.send(job) {
+                    Ok(()) => None,
+                    // The thread has gone: start another.
+                    Err(mpsc::SendError(job)) => Some(job),
+                },
+                None => Some(job),
+            };
+            if let Some(job) = job {
+                let (jobs, waiting) = mpsc::channel::<FilmJob>();
+                let disk = Arc::clone(disk);
+                thread::Builder::new()
+                    .name("films".to_owned())
+                    .spawn(move || {
+                        // Ends when the thumbnail maker is dropped.
+                        for (path, reply) in waiting {
+                            let _ = reply.send(make_film(disk.as_ref(), &path));
+                        }
+                    })
+                    .ok()?;
+                jobs.send(job).ok()?;
+                *maker = Some(jobs);
+            }
+        }
+        made.recv().ok().flatten()
+    }
+
+    fn want(&self, playing: &[u32]) {
+        let mut wanted = self
+            .wanted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        wanted.clear();
+        wanted.extend(playing.iter().take(Self::MOST_WANTED));
+    }
+
+    fn wants(&self, id: u32) -> bool {
+        self.wanted
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&id)
+    }
+
+    fn kept(&self, key: FilmKey) -> Option<Arc<Film>> {
+        let mut kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let at = kept.iter().position(|(of, _)| *of == key)?;
+        let found = kept.remove(at)?;
+        let film = Arc::clone(&found.1);
+        kept.push_back(found);
+        Some(film)
+    }
+
+    fn keep(&self, key: FilmKey, film: Arc<Film>) {
+        let mut kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // An older film of the same item is of a file that has changed.
+        kept.retain(|(of, _)| of.0 != key.0);
+        kept.push_back((key, film));
+        while kept.len() > Self::MOST_KEPT {
+            kept.pop_front();
+        }
+    }
+}
+
+/// Reads a moving picture's file and makes its film.
+fn make_film(disk: &dyn Disk, path: &Path) -> Option<Film> {
+    // On a Mac, reading an online-only file on this thread now fails
+    // instead of downloading it: a second lock behind the check in `open`.
+    disk::forbid_downloads_on_this_thread();
+    let Ok(Opened::File(file)) = disk.open(path) else {
+        return None;
+    };
+    // Never more than a playable picture is long, whatever has become of
+    // the file since it was looked at.
+    let mut contents = Vec::new();
+    file.take(animation::MOST_BYTES + 1)
+        .read_to_end(&mut contents)
+        .ok()?;
+    animation::make_film(&contents)
+}
+
+/// A film to be made, and where to send it.
+type FilmJob = (PathBuf, mpsc::Sender<Option<Film>>);
 
 /// One line of work. There are two: one for videos, and one for photos and
 /// everything else.
@@ -291,8 +441,16 @@ enum Next {
 enum Outcome {
     /// The item has left the index.
     Gone,
-    Ready(u64),
+    Ready {
+        version: u64,
+        /// A moving picture small enough to play in its tile.
+        animated: bool,
+    },
+    /// The thumbnail is there, and the file is now online only.
+    ReadyCloud(u64),
     Failed,
+    /// Too large to open with the memory this computer has.
+    TooLarge,
     Cloud,
     Unsupported,
     /// The file could not be read. Nothing is recorded, so it is tried
@@ -317,6 +475,28 @@ struct ItemFile {
     path: PathBuf,
 }
 
+/// Thumbnails made by versions before this one do not say whether their
+/// file is a moving picture. Those of the kinds of file that can be one
+/// are dropped, once, and made again in the background.
+fn remake_possible_animations_once(library: &Library, cache: &ThumbCache) -> Result<()> {
+    const NOTE: &str = "animations_looked_for";
+    if cache.has_noted(NOTE)? {
+        return Ok(());
+    }
+    let ids: Vec<u32> = library.index.read(|connection| {
+        connection
+            .prepare(
+                "SELECT id FROM items
+                 WHERE kind = 0 AND (name LIKE '%.gif' OR name LIKE '%.webp'
+                     OR name LIKE '%.png' OR name LIKE '%.apng')",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+    })?;
+    cache.forget(ids)?;
+    cache.note(NOTE)
+}
+
 impl Thumbnailer {
     /// Opens the thumbnail cache at `cache_path` and starts the worker
     /// threads.
@@ -327,12 +507,17 @@ impl Thumbnailer {
         options: ThumbnailerOptions,
     ) -> Result<Arc<Thumbnailer>> {
         let cache = ThumbCache::open(cache_path, &library.index_id()?)?;
+        remake_possible_animations_once(&library, &cache)?;
         let now = Instant::now();
         let thumbnailer = Arc::new(Thumbnailer {
             library,
             cache,
             listener,
-            large: LargePictures::default(),
+            large: match options.picture_limits {
+                Some((giant, most_memory)) => LargePictures::with_limits(giant, most_memory),
+                None => LargePictures::default(),
+            },
+            films: Films::default(),
             step_times: StepTimes::default(),
             state: Mutex::new(State {
                 photos: Queue::default(),
@@ -466,6 +651,8 @@ impl Thumbnailer {
             let up_to_date = made[position]
                 .filter(|made| made.size == *size && made.modified_ns == *modified_ns);
 
+            let animated = up_to_date.is_some_and(|made| made.ok && made.animated)
+                && !state.cloud.contains(&id);
             let (thumb_state, version, needs_work) = if !self.can_have_thumbnail(name, *kind) {
                 // Nothing to make, but the file may be cloud-only, which
                 // the tile shows.
@@ -477,9 +664,28 @@ impl Thumbnailer {
                 (thumb_state, 0, !looked_at_lately)
             } else if let Some(made) = up_to_date {
                 if made.ok {
-                    (ThumbState::Ready, made.made_at_ms as u64, false)
-                } else {
+                    // The thumbnail is shown at once. For a tile on screen,
+                    // the file's marks are looked at now and then, to say
+                    // whether its contents have gone online only.
+                    let thumb_state = if state.cloud.contains(&id) {
+                        ThumbState::ReadyCloud
+                    } else {
+                        ThumbState::Ready
+                    };
+                    let on_screen = position < visible.len();
+                    (
+                        thumb_state,
+                        made.made_at_ms as u64,
+                        on_screen && !looked_at_lately,
+                    )
+                } else if made.too_large_bytes == 0 {
                     (ThumbState::Failed, 0, false)
+                } else if self.is_still_too_large(&made) {
+                    (ThumbState::TooLarge, 0, false)
+                } else {
+                    // Too large for the computer that tried it, and not
+                    // for this one.
+                    (ThumbState::Pending, 0, true)
                 }
             } else if state.cloud.contains(&id) {
                 // Looked at again now and then: the thumbnail is made once
@@ -495,6 +701,7 @@ impl Thumbnailer {
                 id,
                 state: thumb_state,
                 version,
+                animated: animated && thumb_state == ThumbState::Ready,
                 seq,
             };
             state.shown.insert(id, info);
@@ -520,6 +727,69 @@ impl Thumbnailer {
     /// An item's thumbnail as JPEG bytes, if it has one.
     pub fn picture(&self, id: u32) -> Result<Option<Vec<u8>>> {
         self.cache.picture(id)
+    }
+
+    /// The film of a moving picture, for the grid to play in its tile
+    /// (see `animation`). `None` unless the item's thumbnail is up to date
+    /// and its file was found to be a moving picture small enough to
+    /// play, and the file is on this computer: an online-only file is
+    /// never opened. The films of the pictures played last are kept, so
+    /// that scrolling back to one costs nothing.
+    pub fn film(&self, id: u32) -> Result<Option<Arc<Film>>> {
+        self.film_if(id, || true)
+    }
+
+    /// The same, asked for by a tile that is about to play. `playing`
+    /// names the tiles playing or about to, this one among them. Films are
+    /// made one at a time; if by its turn this tile is no longer among the
+    /// ones last named, it has scrolled away, and no film is made for it.
+    /// Without this, paging through a folder of moving pictures would
+    /// leave a long line of films to make for tiles long gone.
+    pub fn film_for_tile(&self, id: u32, playing: &[u32]) -> Result<Option<Arc<Film>>> {
+        self.films.want(playing);
+        self.film_if(id, || self.films.wants(id))
+    }
+
+    fn film_if(&self, id: u32, still_wanted: impl Fn() -> bool) -> Result<Option<Arc<Film>>> {
+        let Some(item) = self.item_file(id)? else {
+            return Ok(None);
+        };
+        let plays = self.cache.lookup(&[id])?[0].is_some_and(|made| {
+            made.ok
+                && made.animated
+                && made.size == item.size
+                && made.modified_ns == item.modified_ns
+        });
+        if !plays || item.kind != MediaKind::Photo {
+            return Ok(None);
+        }
+        // The file's marks only: has it gone online only since?
+        if self.options.disk.is_cloud_only(&item.path).unwrap_or(true) {
+            return Ok(None);
+        }
+        let key = (id, item.size, item.modified_ns);
+        if let Some(film) = self.films.kept(key) {
+            return Ok(Some(film));
+        }
+        // One film is made at a time, so that a screenful of moving
+        // pictures keeps one processor busy, not all of them.
+        let _turn = self
+            .films
+            .turn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(film) = self.films.kept(key) {
+            return Ok(Some(film));
+        }
+        if !still_wanted() {
+            return Ok(None);
+        }
+        let made = self.films.make(&self.options.disk, item.path);
+        let Some(film) = made.map(Arc::new) else {
+            return Ok(None);
+        };
+        self.films.keep(key, Arc::clone(&film));
+        Ok(Some(film))
     }
 
     /// Must be called whenever the library changes: folders added or
@@ -750,14 +1020,20 @@ impl Thumbnailer {
 
         let told = match outcome {
             Outcome::Gone => None,
-            Outcome::Ready(version) => Some((ThumbState::Ready, version)),
+            Outcome::Ready { version, .. } => Some((ThumbState::Ready, version)),
+            Outcome::ReadyCloud(version) => Some((ThumbState::ReadyCloud, version)),
             Outcome::Failed | Outcome::Unreadable => Some((ThumbState::Failed, 0)),
+            Outcome::TooLarge => Some((ThumbState::TooLarge, 0)),
             Outcome::Cloud => Some((ThumbState::Cloud, 0)),
             Outcome::Unsupported => Some((ThumbState::Unsupported, 0)),
         };
         match outcome {
-            Outcome::Cloud => {
+            Outcome::Cloud | Outcome::ReadyCloud(_) => {
                 state.cloud.insert(id);
+                state.checked.insert(id, now);
+            }
+            Outcome::Ready { .. } => {
+                state.cloud.remove(&id);
                 state.checked.insert(id, now);
             }
             Outcome::Unsupported => {
@@ -768,7 +1044,7 @@ impl Thumbnailer {
                 state.cloud.remove(&id);
                 state.unreadable.insert(id);
             }
-            Outcome::Gone | Outcome::Ready(_) | Outcome::Failed => {
+            Outcome::Gone | Outcome::Failed | Outcome::TooLarge => {
                 state.cloud.remove(&id);
             }
         }
@@ -782,6 +1058,7 @@ impl Thumbnailer {
                 id,
                 state: thumb_state,
                 version,
+                animated: matches!(outcome, Outcome::Ready { animated: true, .. }),
                 seq: state.told,
             };
             state.shown.insert(id, info);
@@ -804,6 +1081,13 @@ impl Thumbnailer {
             state.last_progress = now;
         }
         events
+    }
+
+    /// Whether a picture remembered as too large to open is too large for
+    /// this computer as well. The cache may have come from another, or
+    /// this one may have been given more memory since.
+    fn is_still_too_large(&self, made: &Made) -> bool {
+        u64::try_from(made.too_large_bytes).unwrap_or(u64::MAX) > self.large.most_memory()
     }
 
     /// Does the work for one item: makes its thumbnail if it can have one
@@ -830,11 +1114,20 @@ impl Thumbnailer {
             && let Some(made) = found[0]
             && made.size == item.size
             && made.modified_ns == item.modified_ns
+            && (made.ok || made.too_large_bytes == 0 || self.is_still_too_large(&made))
         {
-            return if made.ok {
-                Outcome::Ready(made.made_at_ms as u64)
-            } else {
+            return if made.too_large_bytes > 0 {
+                Outcome::TooLarge
+            } else if !made.ok {
                 Outcome::Failed
+            } else if let Ok(true) = self.options.disk.is_cloud_only(&item.path) {
+                // Only the file's marks are read for this, never the file.
+                Outcome::ReadyCloud(made.made_at_ms as u64)
+            } else {
+                Outcome::Ready {
+                    version: made.made_at_ms as u64,
+                    animated: made.animated,
+                }
             };
         }
 
@@ -845,6 +1138,18 @@ impl Thumbnailer {
             Err(_) => return Outcome::Unreadable,
         };
         note_step(&self.step_times.opening, &mut since);
+        // Whether the grid can play it: found from the start of the file,
+        // while it is open anyway.
+        let mut animated = false;
+        if item.kind == MediaKind::Photo && animation::may_be_animated(&item.name) {
+            animated = u64::try_from(item.size).is_ok_and(|size| {
+                animation::plays_cheaply(&mut BufReader::new(&file), size).unwrap_or(false)
+            });
+            // Back to the start, for the thumbnail to be made from.
+            if (&file).rewind().is_err() {
+                return Outcome::Unreadable;
+            }
+        }
         let mut helper_missing = false;
         // A damaged file must not be able to take the app down with it.
         let made = panic::catch_unwind(AssertUnwindSafe(|| match video {
@@ -886,12 +1191,30 @@ impl Thumbnailer {
             // video, so nothing is remembered against it.
             Ok(Err(MakeError::Picture(_))) if helper_missing => return nothing_to_make(),
             Ok(Err(MakeError::Picture(_))) | Err(_) => None,
+            Ok(Err(MakeError::TooLarge(bytes))) => {
+                let saved = self
+                    .cache
+                    .save_too_large(id, item.size, item.modified_ns, bytes);
+                return match saved {
+                    Ok(_) => Outcome::TooLarge,
+                    Err(_) => Outcome::Unreadable,
+                };
+            }
         };
         let ok = jpeg.is_some();
-        let saved = self.cache.save(id, item.size, item.modified_ns, jpeg);
+        let saved = match jpeg {
+            Some(jpeg) if animated => {
+                self.cache
+                    .save_animated(id, item.size, item.modified_ns, jpeg)
+            }
+            jpeg => self.cache.save(id, item.size, item.modified_ns, jpeg),
+        };
         note_step(&self.step_times.saving, &mut since);
         match saved {
-            Ok(made_at_ms) if ok => Outcome::Ready(made_at_ms as u64),
+            Ok(made_at_ms) if ok => Outcome::Ready {
+                version: made_at_ms as u64,
+                animated,
+            },
             Ok(_) => Outcome::Failed,
             Err(_) => Outcome::Unreadable,
         }

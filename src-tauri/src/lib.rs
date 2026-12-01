@@ -26,6 +26,10 @@ const DETAILS_PROGRESS: &str = "details-progress";
 /// The window loads each thumbnail from an address that starts with this
 /// name, and `serve_thumbnail` answers (v1 plan, section 8).
 const THUMBNAIL_SCHEME: &str = "thumb";
+/// The film of a moving picture (an animated GIF, WebP or PNG), which
+/// plays in its tile, is loaded from an address that starts with this
+/// name, and `serve_animation` answers.
+const ANIMATION_SCHEME: &str = "anim";
 
 pub struct AppState {
     /// The library, or why it could not be opened.
@@ -58,6 +62,7 @@ pub fn run() {
         )
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(THUMBNAIL_SCHEME, serve_thumbnail)
+        .register_asynchronous_uri_scheme_protocol(ANIMATION_SCHEME, serve_animation)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::get_library,
@@ -66,11 +71,14 @@ pub fn run() {
             commands::get_view_items,
             commands::get_item_details,
             commands::request_thumbnails,
+            commands::get_animation,
             commands::get_item_properties,
             commands::open_video,
             commands::open_web_page,
             commands::save_copy,
             commands::show_in_folder,
+            commands::get_settings,
+            commands::remember_setting,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Lightfolder");
@@ -217,6 +225,42 @@ fn serve_thumbnail(
                 // engine is told not to keep a second one.
                 .header(header::CACHE_CONTROL, "no-store")
                 .body(jpeg),
+            None => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Vec::new()),
+        };
+        if let Ok(response) = response {
+            responder.respond(response);
+        }
+    });
+}
+
+/// Answers the window's request for the film of a moving picture: its
+/// pictures, made small, side by side in one JPEG (see `get_animation`).
+/// The address ends in the item's number, as in `anim://localhost/1234`.
+fn serve_animation(
+    context: UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let id = thumbnail_id(request.uri().path());
+    let thumbnailer = context
+        .app_handle()
+        .try_state::<AppState>()
+        .and_then(|state| state.thumbnailer.clone().ok());
+    tauri::async_runtime::spawn_blocking(move || {
+        let film = match (id, thumbnailer) {
+            (Some(id), Some(thumbnailer)) => thumbnailer.film(id).ok().flatten(),
+            _ => None,
+        };
+        let response = match film {
+            Some(film) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                // The web engine is told not to keep a copy.
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(film.jpeg.clone()),
             None => Response::builder()
                 .status(StatusCode::NOT_FOUND)
                 .header(header::CACHE_CONTROL, "no-store")

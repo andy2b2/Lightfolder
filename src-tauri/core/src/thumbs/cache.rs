@@ -63,6 +63,19 @@ const LAYOUT: &[&str] = &[
         jpeg BLOB NOT NULL
     );
     ",
+    // Version 2. A picture too large to open on this computer is told
+    // apart from one that cannot be read at all. What could not be read
+    // before is forgotten once, so that it is tried again: later versions
+    // can open more than earlier ones could.
+    "
+    -- More than 0 when the picture was too large to open: the memory it
+    -- would have needed, in bytes.
+    ALTER TABLE thumbs ADD COLUMN too_large_bytes INTEGER NOT NULL DEFAULT 0;
+    -- 1 when the file is a moving picture (an animated GIF, WebP or PNG)
+    -- small enough for the grid to play in its tile.
+    ALTER TABLE thumbs ADD COLUMN animated INTEGER NOT NULL DEFAULT 0;
+    DELETE FROM thumbs WHERE ok = 0;
+    ",
 ];
 
 /// What the cache knows about one item's thumbnail.
@@ -73,6 +86,12 @@ pub struct Made {
     pub made_at_ms: i64,
     /// False when the file could not be read as a picture.
     pub ok: bool,
+    /// More than 0 when the picture was too large to open on the computer
+    /// that tried: the memory it would have needed, in bytes.
+    pub too_large_bytes: i64,
+    /// Whether the file is a moving picture small enough to play in its
+    /// tile.
+    pub animated: bool,
 }
 
 pub struct ThumbCache {
@@ -196,11 +215,15 @@ impl Unsaved {
             // they will be made again when they are next wanted.
             let _ = store.write(move |transaction| {
                 let mut facts = transaction.prepare_cached(
-                    "INSERT INTO thumbs (item_id, size, modified_ns, made_at_ms, ok)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+                    "INSERT INTO thumbs
+                         (item_id, size, modified_ns, made_at_ms, ok, too_large_bytes,
+                          animated)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT (item_id) DO UPDATE SET size = excluded.size,
                          modified_ns = excluded.modified_ns,
-                         made_at_ms = excluded.made_at_ms, ok = excluded.ok",
+                         made_at_ms = excluded.made_at_ms, ok = excluded.ok,
+                         too_large_bytes = excluded.too_large_bytes,
+                         animated = excluded.animated",
                 )?;
                 let mut picture = transaction.prepare_cached(
                     "INSERT INTO pictures (item_id, jpeg) VALUES (?1, ?2)
@@ -215,7 +238,9 @@ impl Unsaved {
                         made.size,
                         made.modified_ns,
                         made.made_at_ms,
-                        made.ok
+                        made.ok,
+                        made.too_large_bytes,
+                        made.animated
                     ])?;
                     match &thumb.jpeg {
                         Some(jpeg) => picture.execute(params![id, jpeg.as_slice()])?,
@@ -330,7 +355,8 @@ impl ThumbCache {
         }
         self.store.read(|connection| {
             let mut find = connection.prepare_cached(
-                "SELECT size, modified_ns, made_at_ms, ok FROM thumbs WHERE item_id = ?1",
+                "SELECT size, modified_ns, made_at_ms, ok, too_large_bytes, animated
+                 FROM thumbs WHERE item_id = ?1",
             )?;
             for (id, found) in ids.iter().zip(&mut found) {
                 if found.is_none() {
@@ -341,6 +367,8 @@ impl ThumbCache {
                                 modified_ns: row.get(1)?,
                                 made_at_ms: row.get(2)?,
                                 ok: row.get(3)?,
+                                too_large_bytes: row.get(4)?,
+                                animated: row.get(5)?,
                             })
                         })
                         .optional()?;
@@ -380,6 +408,37 @@ impl ThumbCache {
     /// afterwards. This only waits when the writing has fallen so far
     /// behind that there is no room left (see `FULL_BYTES`).
     pub fn save(&self, id: u32, size: i64, modified_ns: i64, jpeg: Option<Vec<u8>>) -> Result<i64> {
+        self.save_as(id, size, modified_ns, jpeg, 0, false)
+    }
+
+    /// Records the thumbnail of a moving picture that is small enough to
+    /// play in its tile.
+    pub fn save_animated(
+        &self,
+        id: u32,
+        size: i64,
+        modified_ns: i64,
+        jpeg: Vec<u8>,
+    ) -> Result<i64> {
+        self.save_as(id, size, modified_ns, Some(jpeg), 0, true)
+    }
+
+    /// Remembers that an item's picture was too large to open on this
+    /// computer, and how much memory it would have needed.
+    pub fn save_too_large(&self, id: u32, size: i64, modified_ns: i64, bytes: u64) -> Result<i64> {
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX).max(1);
+        self.save_as(id, size, modified_ns, None, bytes, false)
+    }
+
+    fn save_as(
+        &self,
+        id: u32,
+        size: i64,
+        modified_ns: i64,
+        jpeg: Option<Vec<u8>>,
+        too_large_bytes: i64,
+        animated: bool,
+    ) -> Result<i64> {
         let made_at_ms = now_ms();
         let state = self.unsaved.lock();
         let mut state = self
@@ -395,6 +454,8 @@ impl ThumbCache {
                 modified_ns,
                 made_at_ms,
                 ok: jpeg.is_some(),
+                too_large_bytes,
+                animated,
             },
             jpeg: jpeg.map(Arc::new),
         };
@@ -406,6 +467,32 @@ impl ThumbCache {
         drop(state);
         self.unsaved.arrived.notify_one();
         Ok(made_at_ms)
+    }
+
+    /// Whether something has been noted in the cache under this name (see
+    /// `note`).
+    pub fn has_noted(&self, name: &str) -> Result<bool> {
+        let name = name.to_owned();
+        self.store.read(move |connection| {
+            connection
+                .query_row("SELECT 1 FROM about WHERE key = ?1", [name], |_| Ok(()))
+                .optional()
+                .map(|found| found.is_some())
+        })
+    }
+
+    /// Notes in the cache that something has been done to it once, so
+    /// that it is not done again.
+    pub fn note(&self, name: &str) -> Result<()> {
+        let name = name.to_owned();
+        self.store.write(move |transaction| {
+            transaction.execute(
+                "INSERT INTO about (key, value) VALUES (?1, 'done')
+                 ON CONFLICT (key) DO NOTHING",
+                [name],
+            )?;
+            Ok(())
+        })
     }
 
     /// An item's thumbnail as JPEG bytes, if it has one.
@@ -525,6 +612,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cache_from_before_keeps_its_thumbnails_and_forgets_what_could_not_be_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("thumbs.db");
+        // The cache as the versions before this one laid it out.
+        let before = Index::open_with(&path, &LAYOUT[..1], "test-writer").unwrap();
+        before
+            .write(|transaction| {
+                transaction.execute_batch(
+                    "INSERT INTO about (key, value) VALUES ('index_id', 'this-index');
+                     INSERT INTO thumbs (item_id, size, modified_ns, made_at_ms, ok)
+                         VALUES (7, 1000, 2000, 3000, 1), (8, 10, 20, 30, 0);
+                     INSERT INTO pictures (item_id, jpeg) VALUES (7, x'010203');",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        drop(before);
+
+        let cache = ThumbCache::open(&path, "this-index").unwrap();
+
+        let found = cache.lookup(&[7, 8]).unwrap();
+        assert_eq!(
+            found[0],
+            Some(Made {
+                size: 1_000,
+                modified_ns: 2_000,
+                made_at_ms: 3_000,
+                ok: true,
+                too_large_bytes: 0,
+                animated: false
+            })
+        );
+        assert_eq!(cache.picture(7).unwrap(), Some(vec![1, 2, 3]));
+        // Tried again: this version can open more than earlier ones could.
+        assert_eq!(found[1], None);
+    }
+
+    #[test]
+    fn a_picture_too_large_to_open_is_remembered_with_the_memory_it_needs() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("thumbs.db");
+        let cache = ThumbCache::open(&path, "this-index").unwrap();
+        cache.save_too_large(7, 1_000, 2_000, 5 << 30).unwrap();
+        drop(cache);
+
+        let cache = ThumbCache::open(&path, "this-index").unwrap();
+        let found = cache.lookup(&[7]).unwrap()[0].unwrap();
+        assert!(!found.ok);
+        assert_eq!(found.too_large_bytes, 5 << 30);
+        assert_eq!(cache.picture(7).unwrap(), None);
+    }
+
+    #[test]
     fn a_saved_thumbnail_is_still_there_after_reopening() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("thumbs.db");
@@ -544,7 +684,9 @@ mod tests {
                 size: 1_000,
                 modified_ns: 2_000,
                 made_at_ms,
-                ok: true
+                ok: true,
+                too_large_bytes: 0,
+                animated: false
             })
         );
         assert!(found[0].is_some_and(|made| !made.ok));
@@ -575,7 +717,9 @@ mod tests {
                 size: 1_000,
                 modified_ns: 2_000,
                 made_at_ms,
-                ok: true
+                ok: true,
+                too_large_bytes: 0,
+                animated: false
             })
         );
         assert!(found[0].is_some_and(|made| !made.ok));

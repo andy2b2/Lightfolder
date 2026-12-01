@@ -84,10 +84,9 @@ pub struct FolderSnapshot {
     pub rel_path: String,
     pub item_count: u64,
     /// The date the folder is listed under in the "By date" list, as
-    /// wall-clock milliseconds: the date of its middle item when they are
-    /// put in date order. Half the folder is from then or earlier and half
-    /// from then or later, so one stray file with a wrong date does not
-    /// move the folder to another year.
+    /// wall-clock milliseconds: the date of its newest photo or video.
+    /// Dates in the future, from a camera whose clock was set wrong, are
+    /// passed over (see `FolderDate`).
     pub date_ms: Option<i64>,
 }
 
@@ -233,8 +232,9 @@ impl Library {
     /// Everything the window shows about the library right now.
     pub fn snapshot(&self) -> Result<LibrarySnapshot> {
         type FolderRow = (i64, i64, String, i64);
-        type Rows = (Vec<(i64, String)>, Vec<FolderRow>, HashMap<i64, Vec<i64>>);
-        let (library_rows, folder_rows, mut dates): Rows = self.index.read(|connection| {
+        type Rows = (Vec<(i64, String)>, Vec<FolderRow>, HashMap<i64, FolderDate>);
+        let latest_believed = latest_believable_date();
+        let (library_rows, folder_rows, dates): Rows = self.index.read(|connection| {
             let library_rows = connection
                 .prepare("SELECT id, path FROM library_folders ORDER BY path COLLATE NOCASE")?
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -250,14 +250,17 @@ impl Library {
                 .collect::<rusqlite::Result<_>>()?;
             // Every item's date, folder by folder. Two numbers per
             // item, so this stays quick for a large library.
-            let mut dates: HashMap<i64, Vec<i64>> = HashMap::new();
+            let mut dates: HashMap<i64, FolderDate> = HashMap::new();
             let mut find = connection.prepare(&format!(
                 "SELECT folder_id, {} FROM items",
                 crate::views::item_date_sql()
             ))?;
             let mut rows = find.query([])?;
             while let Some(row) = rows.next()? {
-                dates.entry(row.get(0)?).or_default().push(row.get(1)?);
+                dates
+                    .entry(row.get(0)?)
+                    .or_default()
+                    .add(row.get(1)?, latest_believed);
             }
             Ok((library_rows, folder_rows, dates))
         })?;
@@ -271,7 +274,7 @@ impl Library {
                     id,
                     rel_path,
                     item_count: item_count.max(0) as u64,
-                    date_ms: dates.get_mut(&id).and_then(|dates| middle_of(dates)),
+                    date_ms: dates.get(&id).and_then(FolderDate::date),
                 });
         }
 
@@ -490,14 +493,43 @@ fn now_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-/// The value in the middle when `dates` are put in order, or the later of
-/// the middle two.
-fn middle_of(dates: &mut [i64]) -> Option<i64> {
-    if dates.is_empty() {
-        return None;
+/// How far past this computer's clock a photo's date may be and still be
+/// believed. A photo's date is the time on the camera's own clock, which
+/// on a trip can be most of a day ahead of the clock here.
+const CLOCKS_DIFFER_BY_AT_MOST_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// The latest date a photo or video can honestly carry, as wall-clock
+/// milliseconds on this computer's clock.
+fn latest_believable_date() -> i64 {
+    let offset_ms = i64::from(chrono::Local::now().offset().local_minus_utc()) * 1000;
+    now_ms() + offset_ms + CLOCKS_DIFFER_BY_AT_MOST_MS
+}
+
+/// Works out the date a folder is listed under: that of its newest photo
+/// or video. A date in the future is a camera clock set wrong, so the
+/// newest date that is not in the future is used. A folder holding only
+/// future dates goes by the earliest of them, the least wrong.
+#[derive(Debug, Default, Clone, Copy)]
+struct FolderDate {
+    newest_believed: Option<i64>,
+    earliest_in_the_future: Option<i64>,
+}
+
+impl FolderDate {
+    fn add(&mut self, date_ms: i64, latest_believed: i64) {
+        if date_ms <= latest_believed {
+            self.newest_believed = Some(self.newest_believed.map_or(date_ms, |d| d.max(date_ms)));
+        } else {
+            self.earliest_in_the_future = Some(
+                self.earliest_in_the_future
+                    .map_or(date_ms, |d| d.min(date_ms)),
+            );
+        }
     }
-    let middle = dates.len() / 2;
-    Some(*dates.select_nth_unstable(middle).1)
+
+    fn date(&self) -> Option<i64> {
+        self.newest_believed.or(self.earliest_in_the_future)
+    }
 }
 
 fn display_name(path: &str) -> String {
@@ -869,17 +901,33 @@ mod tests {
     }
 
     #[test]
-    fn the_middle_date_is_not_moved_by_one_stray_date() {
-        assert_eq!(middle_of(&mut []), None);
-        assert_eq!(middle_of(&mut [7]), Some(7));
-        assert_eq!(middle_of(&mut [9, 7]), Some(9));
-        assert_eq!(middle_of(&mut [30, 10, 20]), Some(20));
-        // A camera whose clock was never set, and a file saved again much
-        // later, among photos from one week.
-        assert_eq!(
-            middle_of(&mut [104, 0, 101, 103, 9_999, 102, 100]),
-            Some(102)
-        );
+    fn a_folder_goes_by_its_newest_date_that_is_not_in_the_future() {
+        let dated = |dates: &[i64]| {
+            let mut folder = FolderDate::default();
+            for date in dates {
+                folder.add(*date, 1_000);
+            }
+            folder.date()
+        };
+        assert_eq!(dated(&[]), None);
+        assert_eq!(dated(&[7]), Some(7));
+        assert_eq!(dated(&[30, 10, 20]), Some(30));
+        // Today itself is not the future.
+        assert_eq!(dated(&[900, 1_000]), Some(1_000));
+        // A camera whose clock was set years ahead.
+        assert_eq!(dated(&[104, 9_999, 101, 5_000, 103]), Some(104));
+        // Nothing but future dates: the least wrong of them.
+        assert_eq!(dated(&[9_999, 5_000]), Some(5_000));
+    }
+
+    #[test]
+    fn a_date_a_few_hours_ahead_of_this_computers_clock_is_believed() {
+        let offset_ms = i64::from(chrono::Local::now().offset().local_minus_utc()) * 1000;
+        let now = now_ms() + offset_ms;
+        let limit = latest_believable_date();
+        // A camera on a trip, set to a clock most of a day ahead.
+        assert!(now + 14 * 60 * 60 * 1000 <= limit);
+        assert!(now + 3 * 24 * 60 * 60 * 1000 > limit);
     }
 
     #[test]

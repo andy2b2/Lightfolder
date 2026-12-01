@@ -23,9 +23,9 @@ export interface Folder {
   itemCount: number;
   /**
    * The date the folder is listed under in the "By date" list: the date of
-   * its middle item when they are put in date order, as wall-clock
-   * milliseconds (see `ItemProperties.dateMs`). One stray file with a
-   * wrong date does not move the folder to another year.
+   * its newest photo or video, as wall-clock milliseconds (see
+   * `ItemProperties.dateMs`). Dates in the future, from a camera whose
+   * clock was set wrong, are passed over.
    */
   dateMs: number | null;
 }
@@ -81,6 +81,10 @@ export interface ItemDetails {
  * - `pending`: it is being made; "thumbnails-changed" will say when.
  * - `failed`: the file could not be read as a picture, or no frame could
  *   be had from the video.
+ * - `tooLarge`: the picture is too large to open with the memory this
+ *   computer has.
+ * - `readyCloud`: as `ready`, and the file's contents have since become
+ *   online only. The tile keeps its thumbnail and gains a small cloud.
  * - `cloud`: the file's contents are online only (OneDrive, iCloud).
  *   Lightfolder never downloads it; the thumbnail is made once the file is
  *   on this computer.
@@ -88,13 +92,28 @@ export interface ItemDetails {
  *   photos and camera RAW files).
  */
 export type ThumbState =
-  "ready" | "pending" | "failed" | "cloud" | "unsupported";
+  | "ready"
+  | "readyCloud"
+  | "pending"
+  | "failed"
+  | "tooLarge"
+  | "cloud"
+  | "unsupported";
 
 export interface ThumbInfo {
   id: number;
   state: ThumbState;
-  /** Different for each thumbnail an item has had. 0 unless `ready`. */
+  /**
+   * Different for each thumbnail an item has had. 0 unless `ready` or
+   * `readyCloud`.
+   */
   version: number;
+  /**
+   * The file is a moving picture (an animated GIF, WebP or PNG) small
+   * enough to play in its tile; see `getAnimation`. Only ever true when
+   * `ready`.
+   */
+  animated: boolean;
   /**
    * Goes up with everything the core says about thumbnails. An answer to
    * `requestThumbnails` and the news from `onThumbnailsChanged` can arrive
@@ -169,6 +188,19 @@ export function getAppInfo(): Promise<AppInfo> {
 
 export function getLibrary(): Promise<Library> {
   return invoke<Library>("get_library");
+}
+
+/**
+ * What was remembered about how the window was left, by name. Each value
+ * is text that `settings.ts` reads.
+ */
+export function getSettings(): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>("get_settings");
+}
+
+/** Remembers one thing about how the window was left, for next time. */
+export function rememberSetting(name: string, value: string): Promise<void> {
+  return invoke<void>("remember_setting", { name, value });
 }
 
 /** Shows the system's folder picker and adds the chosen folder. */
@@ -314,6 +346,56 @@ export function onDetailsProgress(
  */
 export function thumbnailUrl(id: number, version: number): string {
   return `${convertFileSrc(String(id), "thumb")}?v=${version}`;
+}
+
+/**
+ * How a moving picture (an animated GIF, WebP or PNG) is played in its
+ * tile. The core makes a "film" of it: its pictures, made small, side by
+ * side in rows in one JPEG, loaded from `animationUrl`.
+ */
+export interface AnimationInfo {
+  /** How many pictures lie side by side in a row of the film. */
+  columns: number;
+  rows: number;
+  /** The size of one picture in the film, in pixels. */
+  width: number;
+  height: number;
+  /**
+   * Around each picture in the film its own edge is repeated, this many
+   * pixels wide, so that a picture shown larger or smaller than it is
+   * takes no colour from its neighbour.
+   */
+  margin: number;
+  /**
+   * How long each picture is shown, in thousandths of a second, row by
+   * row. After the last comes the first again.
+   */
+  delaysMs: number[];
+}
+
+/**
+ * What is needed to play an item's moving picture, or `null` if it has
+ * none that can be played (it has changed, or gone online only). Only for
+ * an item whose thumbnail says `animated`.
+ *
+ * `playing` names the items whose tiles are playing or about to, this one
+ * among them. The core makes films one at a time, and makes none for an
+ * item that is no longer named when its turn comes: its tile has scrolled
+ * away.
+ */
+export function getAnimation(
+  id: number,
+  playing: number[],
+): Promise<AnimationInfo | null> {
+  return invoke<AnimationInfo | null>("get_animation", { id, playing });
+}
+
+/**
+ * The address the film of a moving picture is loaded from; see
+ * `getAnimation`.
+ */
+export function animationUrl(id: number, version: number): string {
+  return `${convertFileSrc(String(id), "anim")}?v=${version}`;
 }
 
 /** Calls `onChange` with the tiles on screen that have something new to show. */

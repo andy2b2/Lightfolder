@@ -461,6 +461,14 @@ mod tests {
             ("web.mkv", (320, 240)),
             // Old phones filmed at 176 by 144, which is not enlarged.
             ("old-phone.3gp", (176, 144)),
+            // Kinds added later: the newest web video (AV1), and older
+            // ones from the web, from DVDs and from downloads.
+            ("newest-web.mp4", (320, 240)),
+            ("flash.flv", (320, 240)),
+            ("old-web.ogv", (320, 240)),
+            ("real.rm", (320, 240)),
+            ("dvd.vob", (320, 240)),
+            ("old-download.divx", (320, 240)),
         ] {
             let Some((frame, length_ms)) = thumbnail_of(name, None) else {
                 return;
@@ -535,15 +543,6 @@ mod tests {
             );
         }
         assert!(helper.works());
-    }
-
-    #[test]
-    fn a_kind_of_video_the_helper_does_not_know_is_refused_for_good() {
-        let Some(helper) = helper() else {
-            return;
-        };
-        let outcome = helper.thumbnail(File::open(clip("newest-web.mp4")).unwrap(), None);
-        assert!(matches!(outcome, Err(VideoError::Video(_))), "{outcome:?}");
     }
 
     #[test]

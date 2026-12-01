@@ -2155,10 +2155,12 @@ dependencies = [
  "jpeg-decoder",
  "memchr",
  "nom-exif",
+ "png",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
+ "tiff",
  "windows-sys 0.61.2",
 ]
 

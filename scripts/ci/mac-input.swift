@@ -7,7 +7,7 @@
 // Steps, done in order:
 //     click <across> <down>       left click; both are fractions of the window, 0 to 1
 //     rightclick <across> <down>  right click at that point
-//     key <name>                  one of: down, up, return, escape, f5, a letter or digit
+//     key <name>                  one of: down, up, home, end, return, escape, f5, a letter or digit
 //                                 or "=", each optionally after "cmd+" and "shift+"
 //     type <text>                 types the text
 //     wait <milliseconds>
@@ -74,7 +74,7 @@ func press(_ button: CGMouseButton, at point: CGPoint) {
 
 // The numbers the Mac's keyboard gives its keys.
 let keyCodes: [String: CGKeyCode] = [
-    "down": 125, "up": 126, "return": 36, "escape": 53, "f5": 96,
+    "down": 125, "up": 126, "home": 115, "end": 119, "return": 36, "escape": 53, "f5": 96,
     "a": 0, "c": 8, "f": 3, "g": 5, "p": 35, "r": 15, "u": 32, "v": 9, "y": 16,
     "=": 24, "-": 27, "0": 29, "[": 33, "]": 30,
 ]

@@ -174,8 +174,12 @@ try_the_menu() {
     down=$(awk -v step="$step" 'BEGIN { print 0.34 + 0.035 * step }')
     "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700
     picture 1-right-click-on-a-tile.png
-    # "Show in Finder" is the second item.
-    "$work/input" key down key down key return
+    # "Show in Finder" is the last item. The End key goes to it wherever
+    # the menu's highlight was, which the pointer resting on the menu can
+    # have moved.
+    "$work/input" key end wait 300
+    picture 1-show-in-finder-chosen.png
+    "$work/input" key return
     for _ in $(seq 1 20); do
       if [ "$(count_windows finder)" -gt "$finder_before" ]; then
         shown=yes
@@ -184,6 +188,16 @@ try_the_menu() {
       sleep 0.5
     done
     [ -n "$shown" ] && break
+    # Kept, to see afterwards what happened at each place that did not
+    # lead to a Finder window.
+    cp "$MENU_SCREENSHOTS/1-right-click-on-a-tile.png" "$MENU_SCREENSHOTS/place-$step-menu.png" 2>/dev/null || true
+    cp "$MENU_SCREENSHOTS/1-show-in-finder-chosen.png" "$MENU_SCREENSHOTS/place-$step-chosen.png" 2>/dev/null || true
+    picture "place-$step-afterwards.png"
+    if [ "$(count_windows lightfolder)" -gt 1 ]; then
+      # A dialog opened instead. It is closed without saving anything.
+      echo "At place $step a dialog opened where a Finder window was expected; closing it." >&2
+      "$work/input" key escape wait 800
+    fi
   done
   if [ -z "$shown" ]; then
     picture 2-no-finder-window.png
@@ -204,7 +218,7 @@ try_the_menu() {
   sleep 2
 
   # "Save image as…" is the first item. It opens the system's save dialog.
-  "$work/input" click "$across" "$down" rightclick "$across" "$down" key down key return wait 2500
+  "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700 key home wait 300 key return wait 2500
   picture 3-save-dialog.png
   if [ "$(count_windows lightfolder)" -gt 1 ]; then
     # "Go to folder", then the place and a name without its ending. They
@@ -310,17 +324,75 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
   report_memory "with every thumbnail made and the first screen showing"
 
   swiftc -O scripts/ci/page-mac-grid.swift -o "$work/page-grid"
-  # Each Page Down brings about six new tiles into this small window. In
-  # rounds, to show whether memory keeps growing or levels off.
-  if "$work/page-grid" 500; then
+
+  # Seconds of processor time used so far by the programs whose command
+  # line matches.
+  processor_seconds() {
+    ps -A -o time=,args= | awk -v which="$1" '
+      function seconds(text,   parts, count, total, i) {
+        count = split(text, parts, ":")
+        total = 0
+        for (i = 1; i <= count; i++) total = total * 60 + parts[i]
+        return total
+      }
+      $0 ~ which { used += seconds($1) }
+      END { printf "%.1f", used }'
+  }
+
+  # One round of 500 Page Downs, then the memory in use. Each Page Down
+  # brings about six new tiles into this small window. Also written down,
+  # so that a run in which the app fell behind the keys can be told from
+  # one in which it kept up: how long the keys took, how much work the app
+  # and the web engine did meanwhile, a picture of where the app had got
+  # to, and what each thread of the app and of the web engine's helper
+  # programs was doing just afterwards.
+  round_of_paging() {
+    local pages=$(( $1 * 500 )) began took app_before web_before app_used web_used sampling=""
+    app_before=$(processor_seconds 'MacOS/lightfolder$')
+    web_before=$(processor_seconds 'com[.]apple[.]WebKit')
+    began=$(date +%s)
+    "$work/page-grid" 500 || return
+    took=$(( $(date +%s) - began ))
+    if [ -n "${MENU_SCREENSHOTS:-}" ]; then
+      mkdir -p "$MENU_SCREENSHOTS"
+      (
+        ps -A -o pid=,etime=,time=,pcpu=,args= | grep -E 'MacOS/lightfolder$|com[.]apple[.]WebKit' | cut -c1-200 \
+          > "$MENU_SCREENSHOTS/programs-after-$pages-pages.txt" || true
+        sudo -n sample lightfolder 2 -file "$MENU_SCREENSHOTS/threads-after-$pages-pages.txt" >/dev/null 2>&1 &
+        for helper in $(pgrep -f 'com[.]apple[.]WebKit' || true); do
+          sudo -n sample "$helper" 2 -file "$MENU_SCREENSHOTS/threads-after-$pages-pages-web-engine-$helper.txt" >/dev/null 2>&1 &
+        done
+        wait
+      ) &
+      sampling=$!
+    fi
     sleep 3
-    report_memory "after paging down 500 times"
+    [ -z "$sampling" ] || wait "$sampling" || true
+    app_used=$(echo "$(processor_seconds 'MacOS/lightfolder$') $app_before" | awk '{ printf "%.0f", $1 - $2 }')
+    web_used=$(echo "$(processor_seconds 'com[.]apple[.]WebKit') $web_before" | awk '{ printf "%.0f", $1 - $2 }')
+    report_memory "after paging down $pages times"
+    note "Those 500 Page Downs took $took seconds; meanwhile Lightfolder worked for $app_used seconds and the web engine for $web_used"
+    if [ -n "${MENU_SCREENSHOTS:-}" ]; then
+      screencapture -x "$MENU_SCREENSHOTS/after-$pages-pages.png" || true
+    fi
+    # A round that keeps up costs the web engine 13 to 15 seconds of work
+    # on these machines. When the grid once stopped answering (it was
+    # waiting for a helper program of the web engine that kept closing),
+    # a round cost it under a second, and only a few of the keys arrived.
+    [ "$web_used" -ge 3 ] || fail "Lightfolder did not keep up with the Page Down key: the web engine did only $web_used seconds of work in a round of 500. See the pictures and the lists of threads uploaded by this job."
+  }
+
+  # In rounds, to show whether memory keeps growing or levels off.
+  if round_of_paging 1; then
     for round in 2 3 4; do
-      "$work/page-grid" 500
-      sleep 3
-      report_memory "after paging down $(( round * 500 )) times"
+      round_of_paging "$round" || fail "Could not press Page Down in round $round."
     done
     pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself while paging through the grid."
+    if pgrep -f 'com[.]apple[.]WebKit[.]GPU' >/dev/null; then
+      note "The web engine's helper program for canvases and video is running; Lightfolder is not meant to need it"
+    else
+      note "The web engine's helper program for canvases and video was never needed"
+    fi
     if [ -n "${GRID_PAGED_SCREENSHOT_PATH:-}" ]; then
       screencapture -x "$GRID_PAGED_SCREENSHOT_PATH" || echo "warning: could not take a picture after paging" >&2
     fi

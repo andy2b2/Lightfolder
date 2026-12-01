@@ -12,11 +12,15 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 jpeg-decoder = { version = "0.3.2", default-features = false }
 memchr = "2.8.3"
 nom-exif = { version = "3.8.0", default-features = false }
+# The readers `image` uses for PNG and TIFF, used directly to read a giant
+# picture a strip at a time.
+png = "0.18.1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+tiff = "0.11.3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 serde_json = "1"

@@ -65,13 +65,13 @@ A window titled "Lightfolder" with an **Add folder** button at the top left and 
 1. Click **Add folder** and pick a folder that holds photos or videos. Its subfolders are included.
 2. The list on the left fills with every folder that holds photos or videos, each with a count. The bottom-left corner shows the total. A folder of 50,000 files takes well under a second on a normal disk. The two buttons above the list choose how it is laid out (see "The folder list" below).
 3. The main area fills with a grid of tiles, one for each photo and video, with the file's name under each. Each thumbnail appears within a moment, the ones on screen first. Videos take a little longer than photos. **All photos** at the top of the list shows everything; click a folder to see only what is in it.
-4. While thumbnails for the rest of the library are being made, the bottom of the window says how far it has got, for example "Making thumbnails 8,120 of 51,204". You can scroll anywhere meanwhile; whatever is on screen jumps the queue. The next time you open Lightfolder the thumbnails are there at once.
-5. At the same time Lightfolder reads the details stored inside each file: the date it was taken, the camera, and so on. The bottom of the window says "Reading details 8,120 of 51,204" while it does. Only the start of each file is read, so this is far quicker than making thumbnails. The grid is in date order, and until a file has been read it is placed by the date it was last changed, so some tiles may move to their proper place while the reading goes on.
+4. While thumbnails for the rest of the library are being made, the bottom of the window says how far it has got and about how long is left, for example "Making thumbnails 8,120 of 51,204, about 10 minutes left". You can scroll anywhere meanwhile; whatever is on screen jumps the queue. The next time you open Lightfolder the thumbnails are there at once.
+5. At the same time Lightfolder reads the details stored inside each file: the date it was taken, the camera, and so on. The bottom of the window says "Reading details 8,120 of 51,204" while it does, with the time left if it goes on long enough to matter. Only the start of each file is read, so this is far quicker than making thumbnails. The grid is in date order, and until a file has been read it is placed by the date it was last changed, so some tiles may move to their proper place while the reading goes on.
 6. Click a photo. The **Properties** panel on the right shows what is known about it (see below).
 7. Double-click a video. It opens in whichever program your computer uses to play videos. Lightfolder does not play video itself.
 8. To take a folder out of Lightfolder, click the **×** next to its name, on the line in bold that shows the folder you added, and confirm. This only makes Lightfolder forget the folder. Nothing on your disk is deleted or changed, and you can add the folder again at any time.
 
-**The folder list.** Two buttons above it choose between two layouts. Lightfolder opens with **By date** each time.
+**The folder list.** Two buttons above it choose between two layouts. Lightfolder starts with **By date** and after that opens with the one you left it on.
 
 | Button | What the list shows |
 |---|---|
@@ -80,7 +80,7 @@ A window titled "Lightfolder" with an **Add folder** button at the top left and 
 
 In both, the number beside a folder counts the photos and videos directly inside it, not those in folders inside it.
 
-A folder's date is the date of its middle photo or video when they are put in date order. One stray file, such as a scan saved years later or a photo from a camera whose clock was never set, therefore does not move a folder to the wrong year. Until Lightfolder has read the dates inside the files (step 5 above), a folder goes by when its files were last changed, so right after adding a folder some rows may move to another year while "Reading details" is showing.
+A folder's date is the date of its newest photo or video, and the same date puts the folders in order inside a year. A date in the future is passed over (a camera whose clock was set wrong): the folder then goes by its newest date that is not after today, with a day's allowance for time zones. Until Lightfolder has read the dates inside the files (step 5 above), a folder goes by when its files were last changed, so right after adding a folder some rows may move to another year while "Reading details" is showing.
 
 What a tile can show:
 
@@ -88,9 +88,11 @@ What a tile can show:
 |---|---|
 | A picture | The photo's thumbnail. The whole photo is shown, fitted inside the square, and turned the right way up if the camera was held on its side. |
 | A picture with a small dark label in the corner, such as `▶ 0:42` | A video, and how long it lasts (minutes and seconds; hours too for a long one). The picture is taken a tenth of the way into the video, because many videos open on a black frame. The label shows only the triangle until the length is known. |
+| A picture that moves | An animated GIF, WebP or PNG, playing while it is on screen (see [Moving pictures](#moving-pictures)). |
 | A grey square | The thumbnail is on its way, or the file is of a kind that has no thumbnails yet (HEIC and camera RAW). |
 | A cloud | The file's contents are online only (OneDrive, iCloud). Lightfolder does not download it. |
-| A crossed-out frame | The file could not be read as a picture: it is damaged, or it is not really a picture. |
+| A picture with a small cloud in its corner | The file went online only after Lightfolder had made its thumbnail. The thumbnail is kept, and the cloud says the photo itself is no longer on this computer. Lightfolder finds this out from the mark the system keeps on the file, without opening it. |
+| A crossed-out frame | The file could not be read as a picture: it is damaged, or it is not really a picture. Rest the pointer on it to see which; a picture too large for this computer's memory says so (see below). |
 | A strip of film | No picture could be had from the video: it is damaged, or of a kind Lightfolder's video helper does not open (see [Video thumbnails and FFmpeg](#video-thumbnails-and-ffmpeg)). It may still play; double-click it to try. |
 
 Things to try in the grid:
@@ -140,15 +142,34 @@ Details are read from JPEG, HEIC, TIFF, PNG and WebP photos, from camera RAW fil
 
 Other things this version does:
 
-- It remembers the list between runs, and it remembers the window's size and position.
+- It remembers the list between runs, and the window's size and position.
+- It remembers how you left the window: the thumbnail size, the sort order, the folder list's layout, which folders of the tree were closed, and whether the Properties panel was showing.
 - Only one copy runs at a time. Opening Lightfolder while it is already open brings the open window to the front.
 - If you close it in the middle of a scan, it finishes the scan the next time it opens.
 
-What counts as a photo or video is decided by the end of the file's name (`.jpg`, `.heic`, `.png`, `.mp4`, `.mov`, camera raw files, and so on). Hidden folders and files, and shortcuts that point at other folders, are skipped.
+What counts as a photo or video is decided by the end of the file's name (`.jpg`, `.heic`, `.png`, `.gif`, `.mp4`, `.mov`, camera raw files, and so on; for videos also the older and rarer kinds listed under [Video thumbnails and FFmpeg](#video-thumbnails-and-ffmpeg)). Hidden folders and files, and shortcuts that point at other folders, are skipped.
 
-A thumbnail is at most 320 pixels on its longer side. If a photo or video is changed or replaced, its thumbnail is made again. A very large picture that is not a JPEG (roughly 80 megapixels and up, such as a huge scan saved as TIFF) gets no thumbnail in this version, because opening it would take too much memory.
+A thumbnail is at most 320 pixels on its longer side. If a photo or video is changed or replaced, its thumbnail is made again. 
+
+**Very large pictures.** A picture of roughly 80 megapixels and up that is not a JPEG, such as a huge scan or a stitched panorama saved as TIFF or PNG, would need a great deal of memory to open whole. Lightfolder makes its thumbnail all the same, carefully:
+
+- A PNG or TIFF is read a little at a time, each part shrunk and forgotten before the next, so even a picture of several hundred megapixels needs little memory. Nearly all giant pictures are of these two kinds.
+- One that cannot be read that way (a TIFF stored as a single block, a BMP, a WebP) is opened whole if that takes no more than a quarter of the memory installed in the computer: 4 GB on a computer with 16 GB, which is a picture of about a billion pixels. Memory use rises while it is open and falls back afterwards.
+- Large pictures are opened one at a time, never two together.
+- One that would take more than that gets the crossed-out frame, and resting the pointer on it says that it is too large for this computer's memory and that the file itself is fine. It is remembered, so it is not tried every time, and tried again on a computer with more memory.
 
 On a Mac running macOS 12 or 13, iCloud photos that are online only do not appear in the list at all, because those versions of macOS keep them as hidden stand-in files. They appear once downloaded. On macOS 14 and later they should be listed with a cloud; that has not yet been tried on a real iCloud folder.
+
+### Moving pictures
+
+An animated GIF plays in its tile, and so do animated WebP and PNG pictures. Within these limits, which keep a folder full of them from slowing the grid or filling memory:
+
+- Only tiles on screen play, at most 12 at a time, and a tile starts once it has been on screen for a third of a second, so nothing starts while you scroll past.
+- A picture plays if its file is no larger than 4 MB, it has no more pixels than a picture of 800 by 800, and it holds no more than 600 pictures. Anything larger shows its first picture, still, like any other photo.
+- It plays at thumbnail size, in a loop, at the speed the file sets. A long one is played a little less sharp, and a very long one with some of its pictures left out, so that every one takes about the same small amount of memory.
+- A file that is online only is not played: playing needs the file's contents, and Lightfolder does not download them.
+
+How it works: Lightfolder does not hand the file to the window, which would open every picture in it at full size. The core reads the file once and lays its pictures out small, side by side, in one ordinary picture, a "film", of at most 2 megapixels. The window shows one part of the film after another, sliding it along behind an opening the size of the thumbnail; the film is an ordinary picture on the page, like the thumbnails. The films of the last 24 pictures played are kept in memory, so scrolling back is immediate; nothing is added to the thumbnail cache.
 
 ### Right-clicking a tile
 
@@ -175,23 +196,28 @@ The installed app has none of a web browser's own menus and shortcuts. Lightfold
 
 Videos are opened by [FFmpeg](https://ffmpeg.org), the free program that most video software is built on. A small copy of it is installed with Lightfolder as a separate helper program, `lightfolder-ffmpeg`, next to Lightfolder's own program. Lightfolder starts it once for each video, takes one picture from it, and it closes again. Two videos are worked on at a time, each for at most 15 seconds, so a damaged or enormous video cannot hold up the rest, and photos never wait for videos.
 
-The helper understands the videos that cameras and phones have made over the years: MP4 and MOV (H.264 and HEVC, which is what phones record), AVI, WMV, MPG, MTS and M2TS from camcorders, MKV, WebM and 3GP. Two things it does not do yet:
+The helper is built to understand as many kinds of video as it can, rather than only the common ones: every kind of video FFmpeg can open by itself, in every kind of file it can read. That covers what cameras and phones have made over the years (MP4 and MOV with H.264 or HEVC, AVI, WMV, MPG, MTS and M2TS from camcorders, MKV, WebM, 3GP) and the older and rarer kinds as well: Flash video (FLV, F4V), RealVideo (RM, RMVB), DivX, Ogg video (OGV, OGM), DVD files (VOB), television recordings (TS, WTV), DV tapes, camcorder MOD and TOD files, and professional MXF. **AV1**, the newest kind of web video, is opened by a second free project built into the helper, [dav1d](https://code.videolan.org/videolan/dav1d) from VideoLAN.
 
-- **AV1 video**, the newest kind, used by some web downloads and screen recorders. These show the strip of film.
-- **HDR video** (some recent phones) should get a thumbnail, but its colours will probably look washed out. This has not been tried on a real HDR video.
+What it still does not do, and why:
+
+- **Kinds of video that only work with one maker's hardware** (the readers FFmpeg has for particular phone and computer chips). The helper has to give the same answer on every computer.
+- **A few rare kinds that FFmpeg cannot open by itself**, each of which would need another project's code built into the helper as dav1d is: AVS2 and AVS3 (Chinese television standards), and JPEG XS and JPEG XL used as video. None is something a camera, phone or download program saves. AVS2's reader is under the GPL, so it could not be included in any case; the others can be added if they ever turn up.
+- **Anything FFmpeg offers only under the GPL or as "nonfree".** Apart from AVS2 above, those are parts for writing video, for reading a DVD disc as a disc (the VOB files copied from one are read), and for a few sound formats, none of which Lightfolder uses. The build stops if one were to be included.
+- **Files that are a list of other files or of web addresses** rather than a video (playlists such as M3U8). The helper cannot open anything by name, on purpose.
+- **HDR video** (some recent phones) gets a thumbnail, but its colours will probably look washed out. This has not been tried on a real HDR video.
 
 A video that fails is remembered, so it is not tried again every time Lightfolder opens. It is tried again if the file changes.
 
-The copy of FFmpeg is built from FFmpeg's own, unchanged source code, version 9.1, by the script `scripts/ffmpeg/build.sh`, leaving out everything Lightfolder does not need. That keeps it small (about 11 MB installed on Windows) and brings two safeguards:
+The copy of FFmpeg is built from FFmpeg's own, unchanged source code, version 9.1, by the script `scripts/ffmpeg/build.sh`, and dav1d likewise from its version 1.5.5. Sound, writing video and the network are left out. With every kind of video in, the helper is 18.1 MB installed on Windows (it was 11.0 MB with only the common kinds) and 27.8 MB on a Mac, where it holds both kinds of Mac (it was 16.9 MB). Two safeguards are kept:
 
-- It is the **LGPL** build. FFmpeg can be built under two licences; this one, the GNU Lesser General Public License version 2.1 or later, allows it to ship inside another app as long as the app says so and says where FFmpeg's source can be found. Click **About** at the bottom right of Lightfolder's window to see that notice and the licence in full. The script stops if FFmpeg reports any other licence.
+- It is the **LGPL** build. FFmpeg can be built under two licences; this one, the GNU Lesser General Public License version 2.1 or later, allows it to ship inside another app as long as the app says so and says where FFmpeg's source can be found. dav1d's licence (BSD, two clauses) allows it to be combined with that. Click **About** at the bottom right of Lightfolder's window to see both notices and both licences in full. The script stops if FFmpeg reports any other licence.
 - It **cannot open a file by name and has no network code**. Lightfolder opens the video itself, through the same check that keeps online-only files from being downloaded, and hands the helper the already-open file. The helper could not cause a download even by mistake.
 
 ### Where Lightfolder keeps its notes
 
 Lightfolder writes two files of its own, and never writes anything inside your photo folders:
 
-- **The index** (`index.db`) is its list of your folders and files, with the details read from each file.
+- **The index** (`index.db`) is its list of your folders and files, with the details read from each file, and how you left the window (thumbnail size, sort order, and so on).
 - **The thumbnail cache** (`thumbs.db`) holds the thumbnails, of photos and videos alike. It grows by roughly 10 MB for every 1,000 camera photos, so about 2 GB for a library of 200,000.
 
 | System | The index | The thumbnail cache |
@@ -210,13 +236,13 @@ Lightfolder is built with [Tauri](https://tauri.app), a toolkit for making norma
 
 A third, separate program ships beside them: the video helper, a small copy of FFmpeg that the core starts to get a picture out of a video (see [Video thumbnails and FFmpeg](#video-thumbnails-and-ffmpeg)).
 
-The UI never touches your disk. It can only ask the core to do the things on one short list, which is kept in `src/core.ts` (the UI's side) and `src-tauri/src/commands.rs` (the core's side). Today the list has twelve entries: "what is your name and version?", "what is in the library?", "let the user pick a folder and add it", "forget this folder", "which items are in this view, in this order?", "what are the names of these items?", "these tiles are on screen; what should each show?", "what is known about this item?", "open this video in the video player", "open this page in the web browser", "let the user pick where to save a copy of this item, and save it", and "show this item in the file manager". The last four are kept narrow: a photo or video is named by its number in the index, never by a file path, the place a copy goes is chosen by you in the system's save dialog and never by the window, and the only pages are the two links in the About box. The core also tells the UI whenever the library changes, when a thumbnail for a tile on screen is ready, how far the thumbnail work and the reading of details have got, and when a copy starts being written.
+The UI never touches your disk. It can only ask the core to do the things on one short list, which is kept in `src/core.ts` (the UI's side) and `src-tauri/src/commands.rs` (the core's side). Today the list has fifteen entries: "what is your name and version?", "what is in the library?", "let the user pick a folder and add it", "forget this folder", "which items are in this view, in this order?", "what are the names of these items?", "these tiles are on screen; what should each show?", "how is this moving picture laid out as a film?", "what is known about this item?", "how was the window left last time?", "remember this about the window", "open this video in the video player", "open this page in the web browser", "let the user pick where to save a copy of this item, and save it", and "show this item in the file manager". The last four are kept narrow: a photo or video is named by its number in the index, never by a file path, the place a copy goes is chosen by you in the system's save dialog and never by the window, and the only pages are the two links in the About box. The core also tells the UI whenever the library changes, when a thumbnail for a tile on screen is ready, how far the thumbnail work and the reading of details have got, and when a copy starts being written.
 
 The index is a [SQLite](https://www.sqlite.org) database, a widely used format that stores tables in a single file.
 
 The grid stays fast with any number of items because it never builds more than the tiles you can see, plus a few rows above and below. For a view of 50,000 items the core hands over 50,000 plain numbers in order, and the UI asks for names only for the few dozen tiles on screen.
 
-Thumbnails work the same way. The UI tells the core which tiles are on screen and which are just off it. The core makes those first, then the rest of the open folder, then every other folder, newest first, using all of the computer's processors but one. Each finished thumbnail can be shown at once: the window loads it from an internal address (`thumb://`) that only the core answers. It is written into the cache file just afterwards, many at a time, so a disk that pauses for a few seconds (a busy or slow one does) holds up the writing but not the tiles on screen. If the writing falls well behind, the background work waits for it, and thumbnails not yet written when Lightfolder closes are simply made again next time. A camera JPEG is never opened at full size: the format lets it be read at an eighth of its size, which is many times quicker.
+Thumbnails work the same way. The UI tells the core which tiles are on screen and which are just off it. The core makes those first, then the rest of the open folder, then every other folder, newest first, using all of the computer's processors but one. Each finished thumbnail can be shown at once: the window loads it from an internal address (`thumb://`) that only the core answers. The film of a moving picture is loaded the same way, from `anim://`. It is written into the cache file just afterwards, many at a time, so a disk that pauses for a few seconds (a busy or slow one does) holds up the writing but not the tiles on screen. If the writing falls well behind, the background work waits for it, and thumbnails not yet written when Lightfolder closes are simply made again next time. A camera JPEG is never opened at full size: the format lets it be read at an eighth of its size, which is many times quicker.
 
 Details (date taken, camera, and so on) are read by the same kind of queue: the tiles on screen first, then the open folder, then everything else. Only the first part of each file is read, at most 4 MB and usually far less, with [nom-exif](https://crates.io/crates/nom-exif), an existing library that needs nothing extra installed. What is read is saved in the index, so a file is read once and again only if it changes.
 
@@ -226,14 +252,14 @@ Every time the core opens a photo or video, for a thumbnail or for its details, 
 
 | Path | What it is |
 |---|---|
-| `src/` | The UI. `App.tsx` is the window's contents, `FolderList.tsx` is the list on the left, `folderViews.ts` works out its two layouts (by date and as a tree) and which of its rows are in view, since only those are drawn, and `Grid.tsx` is the grid. `gridLayout.ts` works out where each tile goes, `selection.ts` keeps track of what is selected, `useThumbnails.ts` asks the core for the thumbnails of the tiles on screen, `TileMenu.tsx` is the menu a right-click on a tile opens, `browserLeftovers.ts` switches off the web engine's own menus and shortcuts in the installed app, `PropertiesPanel.tsx` is the panel on the right, `AboutDialog.tsx` is the About box, with the FFmpeg licence it shows in `licences/`, and `format.ts` writes sizes, dates and exposure settings the way people read them. Files ending in `.test.ts` or `.test.tsx` are the tests. |
+| `src/` | The UI. `App.tsx` is the window's contents, `FolderList.tsx` is the list on the left, `folderViews.ts` works out its two layouts (by date and as a tree) and which of its rows are in view, since only those are drawn, and `Grid.tsx` is the grid. `gridLayout.ts` works out where each tile goes, `selection.ts` keeps track of what is selected, `useThumbnails.ts` asks the core for the thumbnails of the tiles on screen, `Film.tsx` plays a moving picture in its tile and `animations.ts` decides which tiles may play, `timeLeft.ts` works out the "about 10 minutes left", `settings.ts` remembers how the window was left, `TileMenu.tsx` is the menu a right-click on a tile opens, `browserLeftovers.ts` switches off the web engine's own menus and shortcuts in the installed app, `PropertiesPanel.tsx` is the panel on the right, `AboutDialog.tsx` is the About box, with the FFmpeg and dav1d licences it shows in `licences/`, and `format.ts` writes sizes, dates and exposure settings the way people read them. Files ending in `.test.ts` or `.test.tsx` are the tests. |
 | `src-tauri/src/` | The part of the core that talks to the window. `commands.rs` holds what the UI may ask for, with its tests, and `reveal.rs` shows a file in Explorer or Finder. |
-| `src-tauri/core/` | The part of the core that does the work, kept separate so it can be tested and timed without opening a window. `listing.rs` reads one folder, `scanner.rs` walks a whole folder tree, `index.rs` is the index file, `library.rs` ties them together, and `views.rs` answers "which items, in what order?". `disk.rs` is the only place a photo is opened, and where online-only files are turned away. `copy.rs` saves an exact copy of a file without ever replacing another. |
-| `src-tauri/core/src/thumbs/` | Thumbnails. `picture.rs` turns one photo into a thumbnail, `quick_jpeg.rs` is the fast way of reading camera JPEGs, `video.rs` gets a picture out of a video by running the video helper, `cache.rs` is the cache file, and `mod.rs` is the queue that decides what to make next. |
-| `scripts/ffmpeg/build.sh` | Builds the video helper from FFmpeg's source, and lists which kinds of video it understands. |
+| `src-tauri/core/` | The part of the core that does the work, kept separate so it can be tested and timed without opening a window. `listing.rs` reads one folder, `scanner.rs` walks a whole folder tree, `index.rs` is the index file, `library.rs` ties them together, and `views.rs` answers "which items, in what order?". `disk.rs` is the only place a photo is opened, and where online-only files are turned away. `copy.rs` saves an exact copy of a file without ever replacing another. `settings.rs` keeps how the window was left, and `memory.rs` asks the system how much memory the computer has. |
+| `src-tauri/core/src/thumbs/` | Thumbnails. `picture.rs` turns one photo into a thumbnail, `quick_jpeg.rs` is the fast way of reading camera JPEGs, `giant.rs` reads a very large PNG or TIFF a little at a time, `animation.rs` tells a moving picture from a still one and makes its film, `video.rs` gets a picture out of a video by running the video helper, `cache.rs` is the cache file, and `mod.rs` is the queue that decides what to make next. |
+| `scripts/ffmpeg/build.sh` | Builds the video helper from FFmpeg's and dav1d's source, and says which kinds of video are left out. |
 | `src-tauri/binaries/` | Where that script puts the helper. Not kept in the code's history; the automatic build makes it. |
 | `src-tauri/core/src/metadata/` | Details. `read.rs` reads one file's date, camera and so on, and `mod.rs` is the queue that decides what to read next and saves the results in the index. |
-| `src-tauri/core/assets/` | Small pictures and videos used by the tests and the test-library maker. Those in `details/` carry camera details written by other programs (ExifTool, FFmpeg), so the tests check Lightfolder against files it did not make itself. Those in `videos/` are ten-second videos of each kind the helper must open, made with a full FFmpeg by the script beside them. |
+| `src-tauri/core/assets/` | Small pictures and videos used by the tests and the test-library maker. Those in `details/` carry camera details written by other programs (ExifTool, FFmpeg), so the tests check Lightfolder against files it did not make itself. Those in `videos/` are short videos of each kind the helper must open, made with a full FFmpeg by the script beside them, and those in `pictures/` are a small moving GIF, WebP and PNG. |
 | `src-tauri/core/src/bin/` | Five small helper programs: one makes a large test library, one times a scan, one times the core's answers for the grid, one times reading details, and one times thumbnails. See [Measuring speed](#measuring-speed). |
 | `src-tauri/tauri.conf.json` | App settings: name, window size, and how the installers are built. |
 | `src-tauri/icons/` | A placeholder app icon. `source.svg` is the drawing the other files were made from. |
@@ -251,7 +277,7 @@ GitHub Actions is GitHub's build service: computers that run a list of instructi
 
 | Job | Runs on | What it does |
 |---|---|---|
-| Video helper | Linux | Builds the video helper for Windows and for Linux from FFmpeg's source, and checks that it runs and is the LGPL build. The result is kept, so this takes seconds unless `scripts/ffmpeg/build.sh` has changed. The other jobs wait for it. |
+| Video helper | Linux | Builds the video helper for Windows and for Linux from FFmpeg's and dav1d's source, and checks that it runs and is the LGPL build. The result is kept, so this takes seconds unless `scripts/ffmpeg/build.sh` has changed. The other jobs wait for it. |
 | Checks (code style and tests) | Linux | Checks the code's style and runs the tests for the UI and the core. |
 | Windows installer | Windows | Runs the core's tests, measures the core's speed (scanning, the grid's answers, reading details, and thumbnails, at 50,000 and 200,000 files), builds the `.exe` installer, installs it, and opens the app. Fails unless a Lightfolder window appears, a second copy refuses to open, and the video helper was installed beside the app and runs. Then it marks some photos of a 50,000-item library as online only, opens the installed app on it, takes a screenshot of the grid, checks that every one of the library's real videos (about 4,500) got a thumbnail, pages down 2,000 times, and reports how much memory the app is using along the way. Last, it right-clicks a tile and uses both items of the menu: Explorer must open with that file selected, and the saved copy must be identical to the original; saving again under a name that is taken, and answering "yes" to Windows's question, must leave the file that was there untouched. It then presses the keys a web browser would act on, and keeps a picture of every step. |
 | Mac installer | Mac | The same, building the `.dmg` for both Apple Silicon and Intel Macs, with the video helper built on the Mac for both as well. (A Mac offers no way to mark a file as online only for a test, so that part is Windows only. On a Mac the right-click steps fail the build only if no Finder window opens; a Mac's save dialog does not reliably take typing from a script, so the saved copy is compared when the dialog could be driven and reported as not tried when it could not.) |
@@ -274,7 +300,7 @@ You only need this section to change the app or build it on your own computer.
 
    Tauri's [prerequisites page](https://tauri.app/start/prerequisites/) has the details.
 4. In the project folder, run `npm install` to download the UI's libraries.
-5. Build the video helper, once: `scripts/ffmpeg/build.sh mac` on a Mac (needs `brew install nasm`), or `scripts/ffmpeg/build.sh linux` on Linux. It downloads FFmpeg's source, checks it is the expected file, and takes a few minutes. The app will not build without the helper in `src-tauri/binaries/`. The Windows helper is built on Linux (`scripts/ffmpeg/build.sh windows`, which is what the automatic build does); on a Windows computer, the simplest way to get it is to download `video-helper` from the **Artifacts** of any recent run on the [Build page](https://github.com/andy2b2/Lightfolder/actions/workflows/build.yml) and unzip it into `src-tauri/binaries/`.
+5. Build the video helper, once: `scripts/ffmpeg/build.sh mac` on a Mac (needs `brew install nasm meson ninja pkgconf`), or `scripts/ffmpeg/build.sh linux` on Linux (needs `nasm`, `meson`, `ninja-build` and `pkg-config`). It downloads FFmpeg's and dav1d's source, checks each is the expected file, and takes several minutes. The app will not build without the helper in `src-tauri/binaries/`. The Windows helper is built on Linux (`scripts/ffmpeg/build.sh windows`, which is what the automatic build does); on a Windows computer, the simplest way to get it is to download `video-helper` from the **Artifacts** of any recent run on the [Build page](https://github.com/andy2b2/Lightfolder/actions/workflows/build.yml) and unzip it into `src-tauri/binaries/`.
 
 ### Everyday commands
 

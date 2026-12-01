@@ -16,6 +16,7 @@ import Grid from "./Grid";
 import PropertiesPanel from "./PropertiesPanel";
 import RemoveFolderDialog from "./RemoveFolderDialog";
 import { keepOnlyInView, NO_SELECTION, type Selection } from "./selection";
+import { remember, useSavedSettings, type Settings } from "./settings";
 import { useDetailsProgress } from "./useDetails";
 import { useLibrary } from "./useLibrary";
 import { useThumbnailProgress } from "./useThumbnails";
@@ -66,7 +67,24 @@ const NO_FOLDERS: LibraryFolder[] = [];
 /** Thumbnail sizes the slider offers, in pixels. */
 const TILE_SIZE = { smallest: 96, largest: 320, step: 8, initial: 160 };
 
+/**
+ * The window. It is drawn once what was remembered from last time has
+ * been fetched, which takes a moment, so that it opens as it was left
+ * instead of opening the usual way and then changing.
+ */
 export default function App() {
+  const saved = useSavedSettings();
+  return saved === null ? null : <Window saved={saved} />;
+}
+
+/** The slider's size nearest to `size` that it can be set to. */
+function nearestTileSize(size: number): number {
+  const { smallest, largest, step } = TILE_SIZE;
+  const stepped = smallest + Math.round((size - smallest) / step) * step;
+  return Math.min(largest, Math.max(smallest, stepped));
+}
+
+function Window({ saved }: { saved: Settings }) {
   const appInfo = useAppInfo();
   const details = useDetailsProgress();
   // Folders are listed by date, and dates change as files are read.
@@ -77,9 +95,19 @@ export default function App() {
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
   const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
-  const [sortKey, setSortKey] = useState(SORTS[0].key);
-  const [propertiesShown, setPropertiesShown] = useState(true);
-  const [tileSize, setTileSize] = useState(TILE_SIZE.initial);
+  const [sortKey, setSortKey] = useState(() =>
+    SORTS.some(({ key }) => key === saved.sort)
+      ? (saved.sort as string)
+      : SORTS[0].key,
+  );
+  const [propertiesShown, setPropertiesShown] = useState(
+    saved.propertiesShown ?? true,
+  );
+  const [tileSize, setTileSize] = useState(() =>
+    saved.tileSize === null
+      ? TILE_SIZE.initial
+      : nearestTileSize(saved.tileSize),
+  );
   const [selection, setSelection] = useState<Selection>(NO_SELECTION);
 
   const libraryFolders = library?.libraryFolders ?? NO_FOLDERS;
@@ -172,7 +200,10 @@ export default function App() {
           Sort
           <select
             value={sortKey}
-            onChange={(event) => setSortKey(event.target.value)}
+            onChange={(event) => {
+              setSortKey(event.target.value);
+              remember("sort", event.target.value);
+            }}
           >
             {SORTS.map(({ key, label }) => (
               <option key={key} value={key}>
@@ -185,7 +216,10 @@ export default function App() {
           type="button"
           className="toolbar-end"
           aria-pressed={propertiesShown}
-          onClick={() => setPropertiesShown((shown) => !shown)}
+          onClick={() => {
+            setPropertiesShown(!propertiesShown);
+            remember("propertiesShown", !propertiesShown);
+          }}
         >
           Properties
         </button>
@@ -198,7 +232,11 @@ export default function App() {
             max={TILE_SIZE.largest}
             step={TILE_SIZE.step}
             value={tileSize}
-            onChange={(event) => setTileSize(Number(event.target.value))}
+            onChange={(event) => {
+              const size = Number(event.target.value);
+              setTileSize(size);
+              remember("tileSize", size);
+            }}
           />
         </label>
       </header>
@@ -209,6 +247,8 @@ export default function App() {
             libraryFolders={libraryFolders}
             totalItems={library?.totalItems ?? 0}
             view={view}
+            startListing={saved.folderList}
+            startClosed={saved.closedFolders}
             onOpen={onOpenView}
             onRemove={setRemoving}
           />
@@ -292,12 +332,14 @@ export default function App() {
           <span>
             Reading details {details.progress.done.toLocaleString("en-US")} of{" "}
             {details.progress.total.toLocaleString("en-US")}
+            {details.progress.left && `, ${details.progress.left}`}
           </span>
         )}
         {thumbnailProgress && (
           <span>
             Making thumbnails {thumbnailProgress.done.toLocaleString("en-US")}{" "}
             of {thumbnailProgress.total.toLocaleString("en-US")}
+            {thumbnailProgress.left && `, ${thumbnailProgress.left}`}
           </span>
         )}
         <span className="status-version">

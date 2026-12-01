@@ -10,6 +10,8 @@ import {
   type MouseEvent,
 } from "react";
 import { flushSync } from "react-dom";
+import { usePlaying } from "./animations";
+import Film from "./Film";
 import {
   openVideo,
   saveCopy,
@@ -41,6 +43,9 @@ import { useElementSize } from "./useElementSize";
 import { useItemDetails } from "./useItemDetails";
 import { useThumbnails } from "./useThumbnails";
 import TileMenu, { type TileMenuItem } from "./TileMenu";
+
+/** The width of the frame around a tile's picture, as in App.css. */
+const TILE_BORDER = 3;
 
 /** Rows built above and below the window, ready before they scroll in. */
 const EXTRA_ROWS = 3;
@@ -302,6 +307,14 @@ export default function Grid({
         lengthMs={details?.durationMs ?? null}
         thumbState={thumb?.state}
         thumbVersion={thumb?.version ?? 0}
+        // A moving picture plays only while its tile is in the window,
+        // not in the rows kept ready above and below.
+        mayPlay={
+          thumb?.animated === true &&
+          index >= visible.first &&
+          index < visible.end
+        }
+        pictureSide={tileSize - TILE_BORDER * 2}
         selected={selection.ids.has(id)}
         cursor={selection.cursor === id}
       />,
@@ -367,7 +380,11 @@ export default function Grid({
 
 const CLOUD_NOTE =
   "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer.";
+const WENT_ONLINE_NOTE =
+  "This file is online only now (OneDrive or iCloud). Its thumbnail was made while the file was on this computer. Lightfolder does not download it.";
 const UNREADABLE_NOTE = "Lightfolder could not read this file as a picture.";
+const TOO_LARGE_NOTE =
+  "This picture is too large to open with the memory this computer has, so it has no thumbnail. The file itself is fine.";
 const UNREADABLE_VIDEO_NOTE =
   "Lightfolder could not get a picture from this video. It may still play: double-click it to open it in your video player.";
 
@@ -396,6 +413,10 @@ interface TileProps {
   /** Missing until the core has said what the tile should show. */
   thumbState: ThumbState | undefined;
   thumbVersion: number;
+  /** The file is a moving picture, and the tile is on screen. */
+  mayPlay: boolean;
+  /** The width and height of the square the thumbnail is fitted in. */
+  pictureSide: number;
   selected: boolean;
   cursor: boolean;
 }
@@ -405,6 +426,12 @@ interface TileProps {
  * thumbnail arrives, and for files that have none, it is a neutral square
  * of the same size, so nothing ever moves. A video carries a badge in the
  * corner: a play triangle and, once it is known, how long the video lasts.
+ * A file that went online only after its thumbnail was made keeps the
+ * thumbnail and carries a small cloud in another corner. A file that
+ * cannot be read as a picture, or is too large to open on this computer,
+ * shows a crossed-out frame, and says which when pointed at. A moving
+ * picture (an animated GIF, WebP or PNG) plays over its thumbnail while
+ * the tile is on screen; see `animations.ts`.
  */
 const Tile = memo(function Tile({
   index,
@@ -417,15 +444,25 @@ const Tile = memo(function Tile({
   lengthMs,
   thumbState,
   thumbVersion,
+  mayPlay,
+  pictureSide,
   selected,
   cursor,
 }: TileProps) {
-  const src = thumbState === "ready" ? thumbnailUrl(id, thumbVersion) : null;
+  const wentOnline = thumbState === "readyCloud";
+  const src =
+    thumbState === "ready" || wentOnline
+      ? thumbnailUrl(id, thumbVersion)
+      : null;
   // Which address has finished loading, and which failed to.
   const [shown, setShown] = useState<string | null>(null);
   const [broken, setBroken] = useState<string | null>(null);
+  // A moving picture plays over its thumbnail; see `Film`.
+  const playing = usePlaying(mayPlay && thumbState === "ready", id);
   const cloud = thumbState === "cloud";
-  const unreadable = thumbState === "failed" || (src !== null && broken === src);
+  const tooLarge = thumbState === "tooLarge";
+  const unreadable =
+    thumbState === "failed" || tooLarge || (src !== null && broken === src);
 
   let className = "tile";
   if (selected) className += " selected";
@@ -436,9 +473,14 @@ const Tile = memo(function Tile({
 
   let label = name ?? "Loading";
   if (video) label += length === null ? ", video" : `, video, ${length}`;
-  if (cloud) label += ", online only";
-  if (unreadable) label += ", could not be read";
-  const unreadableNote = video ? UNREADABLE_VIDEO_NOTE : UNREADABLE_NOTE;
+  if (cloud || wentOnline) label += ", online only";
+  if (tooLarge) label += ", too large to open on this computer";
+  else if (unreadable) label += ", could not be read";
+  const unreadableNote = tooLarge
+    ? TOO_LARGE_NOTE
+    : video
+      ? UNREADABLE_VIDEO_NOTE
+      : UNREADABLE_NOTE;
 
   return (
     <div
@@ -450,12 +492,20 @@ const Tile = memo(function Tile({
       aria-posinset={index + 1}
       aria-setsize={count}
       data-index={index}
-      data-thumb={unreadable ? "failed" : thumbState}
+      data-thumb={unreadable && !tooLarge ? "failed" : thumbState}
       style={{ transform: `translate(${x}px, ${y}px)` }}
     >
       <div
         className={pictureClass}
-        title={cloud ? CLOUD_NOTE : unreadable ? unreadableNote : undefined}
+        title={
+          cloud
+            ? CLOUD_NOTE
+            : unreadable
+              ? unreadableNote
+              : wentOnline
+                ? WENT_ONLINE_NOTE
+                : undefined
+        }
       >
         {src !== null && !unreadable && (
           <img
@@ -467,6 +517,14 @@ const Tile = memo(function Tile({
             decoding="async"
             onLoad={() => setShown(src)}
             onError={() => setBroken(src)}
+          />
+        )}
+        {playing && src !== null && !unreadable && (
+          <Film
+            key={`${id}:${thumbVersion}`}
+            id={id}
+            version={thumbVersion}
+            side={pictureSide}
           />
         )}
         {cloud && (
@@ -483,6 +541,13 @@ const Tile = memo(function Tile({
               <path d="M4 5.5h16v13H4zM4.5 18 19.5 6" />
             )}
           </svg>
+        )}
+        {wentOnline && !unreadable && (
+          <span className="tile-online" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M7 18.5h10a4 4 0 0 0 .6-7.96 5.5 5.5 0 0 0-10.6-1.3A4.75 4.75 0 0 0 7 18.5Z" />
+            </svg>
+          </span>
         )}
         {video && (
           <span className="tile-video" aria-hidden="true">

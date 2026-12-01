@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { openWebPage, type AppInfo, type WebPage } from "./core";
+import dav1dLicence from "./licences/dav1d-BSD-2-Clause.txt?raw";
 import lgpl from "./licences/LGPL-2.1.txt?raw";
 
 /** The version of FFmpeg that `scripts/ffmpeg/build.sh` builds. */
 export const FFMPEG_VERSION = "9.1";
+/** The version of dav1d that the same script builds into it. */
+export const DAV1D_VERSION = "1.5.5";
 
 interface AboutDialogProps {
   appInfo: AppInfo | null;
@@ -13,7 +16,8 @@ interface AboutDialogProps {
 /**
  * Says which version of Lightfolder this is, and gives the notice that
  * FFmpeg's licence asks for: that FFmpeg is included, under which licence,
- * and where its source code is.
+ * and where its source code is. The same for dav1d, which is built into
+ * that copy of FFmpeg and whose licence asks to be shown.
  */
 export default function AboutDialog({ appInfo, onClose }: AboutDialogProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -72,15 +76,31 @@ export default function AboutDialog({ appInfo, onClose }: AboutDialogProps) {
           FFmpeg’s source code: {link("ffmpegSource", `https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz`)}
         </p>
         <p>
-          The copy here leaves out most of FFmpeg, keeping what is needed to
-          read one frame of a video. The script that builds it, and lists
-          what is kept, is scripts/ffmpeg/build.sh in Lightfolder’s own
+          The copy here keeps what is needed to read one frame of a video of
+          any kind FFmpeg knows, and leaves out the rest: sound, writing
+          video, the network, and opening files by name. The script that
+          builds it, and says what is kept, is scripts/ffmpeg/build.sh in
+          Lightfolder’s own
           code: {link("lightfolderCode", "https://github.com/andy2b2/Lightfolder")}
         </p>
         <details>
           <summary>The licence (LGPL 2.1) in full</summary>
           <pre className="licence" tabIndex={0}>
             {lgpl}
+          </pre>
+        </details>
+
+        <h3>dav1d</h3>
+        <p>
+          The newest kind of web video (AV1) is opened by dav1d{" "}
+          {DAV1D_VERSION}, from VideoLAN and the dav1d authors, which is built
+          into that same program. Its source code is at
+          https://downloads.videolan.org/pub/videolan/dav1d/{DAV1D_VERSION}/
+        </p>
+        <details>
+          <summary>dav1d’s licence in full</summary>
+          <pre className="licence" tabIndex={0}>
+            {dav1dLicence}
           </pre>
         </details>
 

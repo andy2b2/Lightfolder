@@ -90,6 +90,14 @@ const MIGRATIONS: &[&str] = &[
     -- Lists the items still to be read without looking through the rest.
     CREATE INDEX items_not_read ON items (folder_id, modified_ns) WHERE meta_state = 0;
     ",
+    // Version 4: how the window was left, to open the same way next time
+    // (v1 plan, section 5).
+    "
+    CREATE TABLE settings (
+        name TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;

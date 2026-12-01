@@ -15,6 +15,9 @@ struct Fixture {
     /// The program that opens videos, for the tests that have videos.
     video: Option<Arc<VideoHelper>>,
     events: Arc<Mutex<Vec<ThumbEvent>>>,
+    /// What counts as a giant picture and the most memory one may take,
+    /// if not this computer's own.
+    picture_limits: Option<(u64, u64)>,
 }
 
 fn picture(width: u32, height: u32, colour: [u8; 3]) -> Vec<u8> {
@@ -43,6 +46,7 @@ impl Fixture {
             library,
             disk: Arc::new(TestDisk::default()),
             video: None,
+            picture_limits: None,
             events: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -87,6 +91,7 @@ impl Fixture {
                 disk: self.disk.clone(),
                 replan_after: Duration::ZERO,
                 recheck_after: Duration::ZERO,
+                picture_limits: self.picture_limits,
             },
         )
         .unwrap()
@@ -433,6 +438,268 @@ fn a_file_that_is_not_a_picture_is_remembered_and_not_tried_again() {
     thumbnailer.shutdown();
 }
 
+/// A picture that cannot be read a little at a time: 2,000 by 1,500
+/// pixels, 9 MB once open.
+fn bmp_of_nine_megabytes() -> Vec<u8> {
+    let mut bytes = io::Cursor::new(Vec::new());
+    RgbImage::from_pixel(2000, 1500, Rgb([30, 30, 200]))
+        .write_to(&mut bytes, ImageFormat::Bmp)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn a_picture_too_large_for_this_computer_says_so_and_is_tried_again_on_a_larger_one() {
+    let mut fixture = Fixture::new(&[("huge.bmp", bmp_of_nine_megabytes())]);
+    let huge = fixture.id("huge.bmp");
+    // A computer where one picture may take 1 MB.
+    fixture.picture_limits = Some((1 << 20, 1 << 20));
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    thumbnailer.request(&[huge], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(huge, ThumbState::TooLarge)]);
+    assert_eq!(thumbnailer.picture(huge).unwrap(), None);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // It is remembered: started again, the same computer does not open
+    // the file a second time.
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    let answer = thumbnailer.request(&[huge], &[], None).unwrap();
+    assert_eq!(states(&answer), [(huge, ThumbState::TooLarge)]);
+    assert_eq!(fixture.disk.opened(), ["huge.bmp"], "it was tried again");
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // With the same cache on a computer that has the memory, the tile
+    // asks again and gets its thumbnail.
+    fixture.picture_limits = Some((1 << 20, 64 << 20));
+    let thumbnailer = fixture.thumbnailer(1, false);
+    let answer = thumbnailer.request(&[huge], &[], None).unwrap();
+    assert_eq!(states(&answer), [(huge, ThumbState::Pending)]);
+    assert_eq!(states(&fixture.told_about(1)), [(huge, ThumbState::Ready)]);
+    let jpeg = thumbnailer.picture(huge).unwrap().expect("a thumbnail");
+    assert_eq!(size_of(&jpeg), (320, 240));
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_giant_png_gets_its_thumbnail_without_being_opened_whole() {
+    let mut png = io::Cursor::new(Vec::new());
+    RgbImage::from_pixel(2000, 1500, Rgb([30, 200, 30]))
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    let mut fixture = Fixture::new(&[("scan.png", png.into_inner())]);
+    let scan = fixture.id("scan.png");
+    // 9 MB whole, on a computer where one picture may take 1 MB.
+    fixture.picture_limits = Some((1 << 20, 1 << 20));
+    let thumbnailer = fixture.thumbnailer(1, false);
+
+    thumbnailer.request(&[scan], &[], None).unwrap();
+
+    assert_eq!(states(&fixture.told_about(1)), [(scan, ThumbState::Ready)]);
+    let jpeg = thumbnailer.picture(scan).unwrap().expect("a thumbnail");
+    assert_eq!(size_of(&jpeg), (320, 240));
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_moving_picture_is_told_apart_and_made_into_a_film_to_be_played() {
+    let moving = animation::testing::gif_of(120, 90, 4);
+    let fixture = Fixture::new(&[
+        ("moving.gif", moving.clone()),
+        ("still.gif", animation::testing::gif_of(120, 90, 1)),
+        (
+            "moving.png",
+            animation::testing::png_saying_it_is_animated(6),
+        ),
+        ("photo.jpg", picture(400, 300, [200, 30, 30])),
+    ]);
+    let ids = ["moving.gif", "still.gif", "moving.png", "photo.jpg"].map(|name| fixture.id(name));
+    let [gif, still, png, photo] = ids;
+    let thumbnailer = fixture.thumbnailer(2, false);
+
+    thumbnailer.request(&ids, &[], None).unwrap();
+    let told = fixture.told_about(4);
+    assert!(told.iter().all(|tile| tile.state == ThumbState::Ready));
+    let animated = |told: &[ThumbInfo]| -> Vec<u32> {
+        let mut ids: Vec<u32> = told
+            .iter()
+            .filter(|tile| tile.animated)
+            .map(|tile| tile.id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    let mut moving_ids = vec![gif, png];
+    moving_ids.sort_unstable();
+    assert_eq!(animated(&told), moving_ids);
+
+    // Asked again, the answer comes from the cache and says the same.
+    let answer = thumbnailer.request(&ids, &[], None).unwrap();
+    assert_eq!(animated(&answer), moving_ids);
+
+    // Every one of them has a still thumbnail as before.
+    for id in ids {
+        let jpeg = thumbnailer.picture(id).unwrap().expect("a thumbnail");
+        assert_eq!(&jpeg[..2], [0xFF, 0xD8]);
+    }
+    // The moving ones can be had as films: their pictures side by side.
+    let film = thumbnailer.film(gif).unwrap().expect("a film");
+    assert_eq!(film.delays_ms, [100, 100, 100, 100]);
+    assert_eq!((film.width, film.height), (120, 90));
+    assert_eq!((film.columns, film.rows), (2, 2));
+    // Each has its own edge repeated around it, so the film is larger
+    // than the pictures alone.
+    let opened = image::load_from_memory(&film.jpeg).unwrap();
+    let room = |side: u32| 2 * (side + 2 * film.margin);
+    assert_eq!((opened.width(), opened.height()), (room(120), room(90)));
+    assert!(thumbnailer.film(png).unwrap().is_none(), "its note lies");
+    // The others have none.
+    assert_eq!(thumbnailer.film(still).unwrap(), None);
+    assert_eq!(thumbnailer.film(photo).unwrap(), None);
+    assert_eq!(thumbnailer.film(9_999).unwrap(), None);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_film_is_made_once_and_made_again_when_the_file_changes() {
+    let fixture = Fixture::new(&[("moving.gif", animation::testing::gif_of(120, 90, 4))]);
+    let gif = fixture.id("moving.gif");
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&[gif], &[], None).unwrap();
+    fixture.told_about(1);
+    assert_eq!(fixture.disk.opened(), ["moving.gif"]);
+
+    let first = thumbnailer.film(gif).unwrap().expect("a film");
+    let again = thumbnailer.film(gif).unwrap().expect("a film");
+    assert!(Arc::ptr_eq(&first, &again));
+    // Once for the thumbnail, once for the film.
+    assert_eq!(fixture.disk.opened().len(), 2);
+
+    // The file is replaced by a longer one. Until its thumbnail has been
+    // made again there is no film; then there is a new one.
+    let replacement = animation::testing::gif_of(100, 100, 6);
+    let new_size = replacement.len() as i64;
+    fs::write(fixture.path("moving.gif"), replacement).unwrap();
+    fixture
+        .library
+        .index
+        .write(move |transaction| {
+            transaction.execute(
+                "UPDATE items SET size = ?1, modified_ns = modified_ns + 1 WHERE id = ?2",
+                rusqlite::params![new_size, gif],
+            )
+        })
+        .unwrap();
+    assert_eq!(thumbnailer.film(gif).unwrap(), None);
+    thumbnailer.request(&[gif], &[], None).unwrap();
+    assert!(fixture.told_about(1)[0].animated);
+    let new = thumbnailer.film(gif).unwrap().expect("a film");
+    assert_eq!(new.delays_ms.len(), 6);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn no_film_is_made_for_a_tile_that_has_scrolled_away() {
+    let fixture = Fixture::new(&[
+        ("a.gif", animation::testing::gif_of(120, 90, 4)),
+        ("b.gif", animation::testing::gif_of(120, 90, 4)),
+    ]);
+    let (a, b) = (fixture.id("a.gif"), fixture.id("b.gif"));
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&[a, b], &[], None).unwrap();
+    fixture.told_about(2);
+    let opened = fixture.disk.opened().len();
+
+    // Tile a asked, and by the time its turn came only b was playing.
+    assert_eq!(thumbnailer.film_for_tile(a, &[b]).unwrap(), None);
+    assert_eq!(fixture.disk.opened().len(), opened, "the file was opened");
+
+    // Tile b is playing: its film is made.
+    assert!(thumbnailer.film_for_tile(b, &[b]).unwrap().is_some());
+    assert_eq!(fixture.disk.opened().len(), opened + 1);
+    // A film that is already made is handed over whoever asks.
+    assert!(thumbnailer.film_for_tile(b, &[]).unwrap().is_some());
+    assert_eq!(fixture.disk.opened().len(), opened + 1);
+    // The window loading a film is not held to the list.
+    assert!(thumbnailer.film(a).unwrap().is_some());
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_moving_picture_that_went_online_only_is_not_opened_to_be_played() {
+    let fixture = Fixture::new(&[("moving.gif", animation::testing::gif_of(120, 90, 4))]);
+    let gif = fixture.id("moving.gif");
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&[gif], &[], None).unwrap();
+    assert!(fixture.told_about(1)[0].animated);
+    assert_eq!(fixture.disk.opened(), ["moving.gif"]);
+
+    // OneDrive or iCloud frees up space.
+    fixture.disk.mark_cloud_only("moving.gif");
+
+    assert_eq!(thumbnailer.film(gif).unwrap(), None);
+    assert_eq!(fixture.disk.opened(), ["moving.gif"], "it was opened again");
+    // Once the marks have been looked at, the tile is told to keep still.
+    thumbnailer.request(&[gif], &[], None).unwrap();
+    let told = fixture.told_about(1);
+    assert_eq!(states(&told), [(gif, ThumbState::ReadyCloud)]);
+    assert!(!told[0].animated);
+    let answer = thumbnailer.request(&[gif], &[], None).unwrap();
+    assert_eq!(states(&answer), [(gif, ThumbState::ReadyCloud)]);
+    assert!(!answer[0].animated);
+    assert_eq!(fixture.disk.opened(), ["moving.gif"], "it was opened again");
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn thumbnails_from_before_moving_pictures_were_looked_for_are_made_again_once() {
+    let fixture = Fixture::new(&[
+        ("moving.gif", animation::testing::gif_of(120, 90, 4)),
+        ("photo.jpg", picture(400, 300, [200, 30, 30])),
+    ]);
+    let (gif, photo) = (fixture.id("moving.gif"), fixture.id("photo.jpg"));
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    let before = thumbnailer.request(&[gif, photo], &[], None).unwrap();
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+    // The cache as an earlier version left it: nothing said about moving
+    // pictures, and no note that they have been looked for.
+    let cache = rusqlite::Connection::open(fixture.folder.path().join("thumbs.db")).unwrap();
+    cache
+        .execute_batch(
+            "UPDATE thumbs SET animated = 0;
+             DELETE FROM about WHERE key = 'animations_looked_for';",
+        )
+        .unwrap();
+    drop(cache);
+
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    let after = thumbnailer.request(&[gif, photo], &[], None).unwrap();
+    let of = |tiles: &[ThumbInfo], id: u32| *tiles.iter().find(|tile| tile.id == id).unwrap();
+    assert!(of(&after, gif).animated);
+    // The photo's thumbnail is the one it had.
+    assert_eq!(of(&after, photo).version, of(&before, photo).version);
+    // Of the two files opened the first time, only the GIF was opened again.
+    let mut opened = fixture.disk.opened();
+    assert_eq!(opened.pop().as_deref(), Some("moving.gif"));
+    opened.sort();
+    assert_eq!(opened, ["moving.gif", "photo.jpg"]);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // And only once: started again, nothing is opened.
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.disk.opened().len(), 3);
+    thumbnailer.shutdown();
+}
+
 #[test]
 fn a_cloud_only_file_is_never_opened_and_gets_its_thumbnail_once_downloaded() {
     let fixture = Fixture::new(&[
@@ -474,6 +741,68 @@ fn a_cloud_only_file_is_never_opened_and_gets_its_thumbnail_once_downloaded() {
     thumbnailer.wait_until_idle();
     assert_eq!(states(&fixture.told()), [(online, ThumbState::Ready)]);
     assert!(thumbnailer.picture(online).unwrap().is_some());
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_photo_that_goes_online_only_keeps_its_thumbnail_and_is_marked_without_being_opened() {
+    let fixture = Fixture::new(&[
+        ("stays.jpg", picture(400, 300, [200, 30, 30])),
+        ("leaves.jpg", picture(400, 300, [30, 200, 30])),
+    ]);
+    let (stays, leaves) = (fixture.id("stays.jpg"), fixture.id("leaves.jpg"));
+    let thumbnailer = fixture.thumbnailer(2, false);
+    thumbnailer.request(&[stays, leaves], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    let jpeg = thumbnailer.picture(leaves).unwrap().expect("a thumbnail");
+    let mut opened = fixture.disk.opened();
+    opened.sort();
+    assert_eq!(opened, ["leaves.jpg", "stays.jpg"]);
+    fixture.told();
+
+    // OneDrive or iCloud frees up space: the photo's contents leave this
+    // computer. The thumbnail made earlier is still shown, at once.
+    fixture.disk.mark_cloud_only("leaves.jpg");
+    let answer = thumbnailer.request(&[stays, leaves], &[], None).unwrap();
+    assert_eq!(
+        states(&answer),
+        in_order([(stays, ThumbState::Ready), (leaves, ThumbState::Ready)])
+    );
+    // A moment later the window hears that it is online only now. That
+    // was learned from the file's marks: nothing was opened again.
+    thumbnailer.wait_until_idle();
+    let told = fixture.told();
+    assert_eq!(states(&told), [(leaves, ThumbState::ReadyCloud)]);
+    // The same thumbnail as before, so the window does not load it again.
+    let before = answer.iter().find(|tile| tile.id == leaves).unwrap();
+    assert_eq!(told[0].version, before.version);
+    assert_eq!(thumbnailer.picture(leaves).unwrap(), Some(jpeg.clone()));
+    assert_eq!(fixture.disk.opened().len(), 2);
+
+    // The next answer says so straight away, and there is no more news.
+    let answer = thumbnailer.request(&[stays, leaves], &[], None).unwrap();
+    assert_eq!(
+        states(&answer),
+        in_order([(stays, ThumbState::Ready), (leaves, ThumbState::ReadyCloud)])
+    );
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.told(), []);
+
+    // Tiles that are only near the screen are not looked at.
+    fixture.disk.mark_cloud_only("stays.jpg");
+    thumbnailer.request(&[], &[stays], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.told(), []);
+
+    // The user (not Lightfolder) brings the photo back: the mark goes, and
+    // the thumbnail is not made again.
+    fixture.disk.download("leaves.jpg");
+    fixture.disk.download("stays.jpg");
+    thumbnailer.request(&[stays, leaves], &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    assert_eq!(states(&fixture.told()), [(leaves, ThumbState::Ready)]);
+    assert_eq!(thumbnailer.picture(leaves).unwrap(), Some(jpeg));
+    assert_eq!(fixture.disk.opened().len(), 2);
     thumbnailer.shutdown();
 }
 
@@ -660,6 +989,7 @@ fn tiles_on_screen_go_first_then_nearby_then_the_open_folder_then_newest_folders
         library,
         disk: Arc::new(TestDisk::default()),
         video: None,
+        picture_limits: None,
         events: Arc::new(Mutex::new(Vec::new())),
     };
 

@@ -5,7 +5,8 @@
 //!
 //! One file in ten is a video. JPEG, PNG, TIFF and WebP files are real
 //! pictures, small ones, drawn here: a hundred or so different scenes shared
-//! out among the files. About one JPEG in 400 is damaged on purpose.
+//! out among the files. About one JPEG in 400 is damaged on purpose. One
+//! PNG in four is a moving picture (an animated PNG), for the grid to play.
 //!
 //! JPEGs and camera RAW files carry the notes a camera writes: the date
 //! taken, the camera and lens, the exposure, which way up the camera was
@@ -50,6 +51,14 @@ const JPEG_SCENES: u32 = 96;
 /// The formats that store every pixel get fewer and smaller scenes, to keep
 /// the library light.
 const OTHER_SCENES: u32 = 12;
+/// Moving pictures among the PNG files (animated PNGs), so that the grid
+/// has some to play: this many scenes beside the `OTHER_SCENES` still
+/// ones, which makes one PNG file in four a moving one, about seven files
+/// in a thousand.
+const MOVING_SCENES: u32 = 4;
+/// How many pictures each holds, and how long each is shown.
+const MOVING_PICTURES: u32 = 6;
+const MOVING_PICTURE_MS: u16 = 200;
 /// The scenes the videos show, and the size of the pictures inside them.
 const VIDEO_SCENES: u32 = 24;
 const VIDEO_PICTURE: (u32, u32) = (320, 180);
@@ -371,6 +380,10 @@ impl Scenes {
             .map(|_| as_jpeg(&scene(width, height, &mut random, false)))
             .collect();
         let video_opening = as_jpeg(&RgbImage::from_pixel(width, height, Rgb([6, 6, 6])));
+        // Drawn last, so that every other scene is what it was before
+        // there were moving pictures.
+        let mut png = png;
+        png.extend((0..MOVING_SCENES).map(|_| moving_png(&scene(160, 120, &mut random, true))));
         Scenes {
             jpeg,
             png,
@@ -401,6 +414,46 @@ impl Scenes {
             _ => None,
         }
     }
+}
+
+/// A moving picture as an animated PNG: the scene, with a pale ball going
+/// across it.
+fn moving_png(scene: &RgbImage) -> Vec<u8> {
+    let (width, height) = scene.dimensions();
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .set_animated(MOVING_PICTURES, 0)
+        .expect("a moving picture has pictures");
+    encoder
+        .set_frame_delay(MOVING_PICTURE_MS, 1000)
+        .expect("setting a time cannot fail");
+    let mut writer = encoder
+        .write_header()
+        .expect("writing a picture to memory cannot fail");
+    let radius = (height / 6) as i64;
+    for number in 0..MOVING_PICTURES {
+        let mut picture = scene.clone();
+        let middle = (
+            i64::from(width) * (2 * i64::from(number) + 1) / (2 * i64::from(MOVING_PICTURES)),
+            i64::from(height) / 3,
+        );
+        for (x, y, pixel) in picture.enumerate_pixels_mut() {
+            let (across, down) = (i64::from(x) - middle.0, i64::from(y) - middle.1);
+            if across * across + down * down <= radius * radius {
+                *pixel = Rgb([250, 244, 214]);
+            }
+        }
+        writer
+            .write_image_data(picture.as_raw())
+            .expect("writing a picture to memory cannot fail");
+    }
+    writer
+        .finish()
+        .expect("writing a picture to memory cannot fail");
+    bytes
 }
 
 /// What a file with this name holds. `taken_at` is the moment it was taken

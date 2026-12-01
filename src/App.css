@@ -497,6 +497,27 @@ button[aria-pressed="true"] {
   background-color: transparent;
 }
 
+/* A moving picture, playing over its thumbnail: an opening placed exactly
+   where the thumbnail is, once its film has loaded, with the film lying
+   behind it. */
+.tile-animation {
+  position: absolute;
+  overflow: hidden;
+  border-radius: 3px;
+  visibility: hidden;
+}
+
+/* The film: a moving picture's pictures side by side. It is slid along
+   so that one of them shows through the opening at a time. */
+.tile-film {
+  position: absolute;
+  max-width: none;
+}
+
+.tile-animation.playing {
+  visibility: visible;
+}
+
 .tile-picture.has-image .tile-image {
   opacity: 1;
 }
@@ -543,6 +564,28 @@ button[aria-pressed="true"] {
   border-style: solid;
   border-color: transparent transparent transparent #fff;
   border-width: 4px 0 4px 6px;
+}
+
+/* The small cloud in the corner of a tile whose file went online only
+   after its thumbnail was made. It sits in the corner opposite a video's
+   badge. */
+.tile-online {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 16px;
+  border-radius: 3px;
+  background: rgb(0 0 0 / 0.68);
+}
+
+.tile-online svg {
+  width: 15px;
+  height: 15px;
+  fill: #fff;
 }
 
 .tile-name {

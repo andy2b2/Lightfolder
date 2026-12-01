@@ -4,6 +4,7 @@
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import type {
   AddFolderResult,
+  AnimationInfo,
   ItemDetails,
   ItemProperties,
   Library,
@@ -23,6 +24,16 @@ export interface FakeCore {
    */
   thumbStateOf: (item: FakeItem) => ThumbState;
   /**
+   * Whether the core says an item is a moving picture that can play in
+   * its tile. To begin with, none is.
+   */
+  animatedOf: (item: FakeItem) => boolean;
+  /**
+   * The film the core makes of an item's moving picture. To begin with,
+   * four pictures of 400 by 200, two in a row, a tenth of a second each.
+   */
+  animationOf: (item: FakeItem) => AnimationInfo | null;
+  /**
    * How long the core says a video lasts, for its tile's badge. To begin
    * with it does not know, as before the file has been read.
    */
@@ -37,6 +48,14 @@ export interface FakeCore {
   saveCopyOutcome: (item: FakeItem) => SaveCopyResult | string;
   /** Set to make showing an item in its folder fail, with this as the reason. */
   showInFolderProblem: string | null;
+  /**
+   * What is remembered about how the window was left, by name. Empty to
+   * begin with, as on the first run. What the window asks to be
+   * remembered lands here too.
+   */
+  settings: Record<string, string>;
+  /** Set to make fetching what was remembered fail, with this as the reason. */
+  settingsProblem: string | null;
   /**
    * What the core says about an item for the properties panel. To begin
    * with, every photo was taken with the same camera a minute after the
@@ -127,6 +146,8 @@ export function fakeCore(library: Library): FakeCore {
       folder: "/home/me/Desktop",
     }),
     showInFolderProblem: null,
+    settings: {},
+    settingsProblem: null,
     propertiesOf: (item) => ({
       id: item.id,
       name: item.name,
@@ -153,6 +174,15 @@ export function fakeCore(library: Library): FakeCore {
       core.lastSeq += 1;
       return core.lastSeq;
     },
+    animatedOf: () => false,
+    animationOf: () => ({
+      columns: 2,
+      rows: 2,
+      width: 400,
+      height: 200,
+      margin: 4,
+      delaysMs: [100, 100, 100, 100],
+    }),
     delayThumbnailAnswer: null,
     calls: [],
     items: () => currentItems(),
@@ -228,11 +258,18 @@ export function fakeCore(library: Library): FakeCore {
             const item = all[id - 1];
             if (!item) return [];
             const state = core.thumbStateOf(item);
-            return [{ id, state, version: state === "ready" ? 1 : 0, seq }];
+            const made = state === "ready" || state === "readyCloud";
+            const animated = state === "ready" && core.animatedOf(item);
+            return [{ id, state, version: made ? 1 : 0, animated, seq }];
           });
           return core.delayThumbnailAnswer
             ? core.delayThumbnailAnswer.then(() => answer)
             : answer;
+        }
+        case "get_animation": {
+          const { id } = args as { id: number };
+          const item = currentItems()[id - 1];
+          return item ? core.animationOf(item) : null;
         }
         case "get_item_properties": {
           const { id } = args as { id: number };
@@ -249,6 +286,14 @@ export function fakeCore(library: Library): FakeCore {
           const outcome = core.saveCopyOutcome(currentItems()[id - 1]);
           if (typeof outcome === "string") throw outcome;
           return outcome;
+        }
+        case "get_settings":
+          if (core.settingsProblem !== null) throw core.settingsProblem;
+          return { ...core.settings };
+        case "remember_setting": {
+          const { name, value } = args as { name: string; value: string };
+          core.settings[name] = value;
+          return null;
         }
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;

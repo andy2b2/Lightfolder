@@ -11,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import { MOST_PLAYING, WAIT_BEFORE_PLAYING_MS } from "./animations";
 import App from "./App";
 import type { Library } from "./core";
 import { callsTo, fakeCore, type FakeCore } from "./testing/fakeCore";
@@ -597,6 +598,74 @@ test("an online-only file shows a cloud, says why, and is asked about again late
   }
 });
 
+test("coming back to the window asks about the tiles on screen again, which is when a file may have gone online only", async () => {
+  const core = await openSkiing();
+  const before = await screen.findByRole("option", { name: "IMG_0005.jpg" });
+  await waitFor(() => expect(imageOf(before)).not.toBeNull());
+  const asked = thumbnailRequests(core).length;
+
+  // Space was freed up in Explorer meanwhile.
+  core.thumbStateOf = (item) => (item.id === 5 ? "readyCloud" : "ready");
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+
+  await waitFor(() =>
+    expect(thumbnailRequests(core).length).toBeGreaterThan(asked),
+  );
+  const online = await screen.findByRole("option", {
+    name: "IMG_0005.jpg, online only",
+  });
+  expect(online.querySelector(".tile-online")).not.toBeNull();
+});
+
+test("a photo that went online only keeps its thumbnail and gains a small cloud, which goes when the file is back", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = await openSkiing();
+    const before = await screen.findByRole("option", { name: "IMG_0005.jpg" });
+    await waitFor(() => expect(imageOf(before)).not.toBeNull());
+    expect(before.querySelector(".tile-online")).toBeNull();
+
+    // OneDrive or iCloud frees up space; the core notices from the file's
+    // marks and says so.
+    core.thumbStateOf = (item) => (item.id === 5 ? "readyCloud" : "ready");
+    await emit("thumbnails-changed", [
+      { id: 5, state: "readyCloud", version: 1, seq: core.newsSeq() },
+    ]);
+
+    const online = await screen.findByRole("option", {
+      name: "IMG_0005.jpg, online only",
+    });
+    // The same thumbnail is still showing, with the cloud in a corner.
+    expect(imageOf(online)).toHaveAttribute("src", "thumb://localhost/5?v=1");
+    expect(online.querySelector(".tile-online")).not.toBeNull();
+    expect(online.querySelector(".tile-picture")).toHaveAttribute(
+      "title",
+      expect.stringContaining("online only now"),
+    );
+    // No other tile has one.
+    expect(document.querySelectorAll(".tile-online")).toHaveLength(1);
+
+    // The file comes back to this computer. Nothing was scrolled or
+    // clicked: the core is asked again by itself.
+    core.thumbStateOf = () => "ready";
+    const asked = thumbnailRequests(core).length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await waitFor(() =>
+      expect(thumbnailRequests(core).length).toBeGreaterThan(asked),
+    );
+    await waitFor(() =>
+      expect(document.querySelectorAll(".tile-online")).toHaveLength(0),
+    );
+    expect(
+      imageOf(screen.getByRole("option", { name: "IMG_0005.jpg" })),
+    ).toHaveAttribute("src", "thumb://localhost/5?v=1");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("a file that cannot be read as a picture is marked, and so is a thumbnail that fails to load", async () => {
   await openSkiing((core) => {
     core.thumbStateOf = (item) => (item.id === 2 ? "failed" : "ready");
@@ -617,6 +686,266 @@ test("a file that cannot be read as a picture is marked, and so is a thumbnail t
   expect(imageOf(other)).toBeNull();
 });
 
+test("a picture too large to open on this computer is marked and says why", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = (item) => (item.id === 3 ? "tooLarge" : "ready");
+  });
+
+  const giant = await screen.findByRole("option", {
+    name: "IMG_0003.jpg, too large to open on this computer",
+  });
+  expect(imageOf(giant)).toBeNull();
+  expect(giant.querySelector("svg")).not.toBeNull();
+  expect(giant.querySelector(".tile-picture")).toHaveAttribute(
+    "title",
+    expect.stringContaining("too large to open with the memory"),
+  );
+});
+
+const playingTiles = () =>
+  tiles().filter((tile) => tile.querySelector(".tile-animation") !== null);
+const positionsPlaying = () =>
+  playingTiles().map((tile) => Number(tile.getAttribute("aria-posinset")));
+/** The opening a tile's moving picture shows through, and the film behind it. */
+const movingPictureOf = (tile: HTMLElement) =>
+  tile.querySelector<HTMLElement>(".tile-animation");
+const filmOf = (tile: HTMLElement) =>
+  tile.querySelector<HTMLImageElement>(".tile-film");
+/** Lets this much time pass, and the window catch up with it. */
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+/** Where a film lies behind its opening: left and top, in pixels. */
+const placeOf = (film: HTMLElement) => [
+  parseFloat(film.style.left),
+  parseFloat(film.style.top),
+];
+
+test("a moving picture plays in its tile once it has been on screen a moment, over its still thumbnail", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = await openSkiing((core) => {
+      core.animatedOf = (item) => item.id === 4;
+    });
+    const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
+    await waitFor(() =>
+      expect(imageOf(gif)).toHaveAttribute("src", "thumb://localhost/4?v=1"),
+    );
+    // It starts as a still thumbnail like any other, and a moment later
+    // (see animations.test.ts) the core is asked for its film.
+    expect(callsTo(core, "get_animation")).toHaveLength(0);
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    // It is told which tiles are playing: this one.
+    expect(callsTo(core, "get_animation")).toEqual([
+      ["get_animation", { id: 4, playing: [4] }],
+    ]);
+    const film = filmOf(gif)!;
+    expect(film).toHaveAttribute("src", "anim://localhost/4?v=1");
+    // The still thumbnail stays underneath, and is what shows until the
+    // film has loaded.
+    expect(imageOf(gif)).toHaveAttribute("src", "thumb://localhost/4?v=1");
+    const moving = movingPictureOf(gif)!;
+    expect(moving).not.toHaveClass("playing");
+    // The film is an ordinary picture on the page, not drawn on a canvas.
+    expect(gif.querySelector("canvas")).toBeNull();
+
+    fireEvent.load(film);
+
+    // The pictures are twice as wide as tall. The opening lies exactly
+    // over the thumbnail: across the middle of the 154 pixel square.
+    expect(moving).toHaveClass("playing");
+    // The film is held on to for as long as the tile plays.
+    expect(film).toHaveAttribute("src", "anim://localhost/4?v=1");
+    expect(moving).toHaveStyle({
+      left: "0px",
+      top: "39px",
+      width: "154px",
+      height: "77px",
+    });
+    // The film holds four pictures of 400 by 200, two in a row, each
+    // with a margin of 4 pixels around it. Shown at 154 by 77 the margin
+    // is 2 pixels, so each picture takes 158 by 81 of the film.
+    expect(film).toHaveStyle({ width: "316px", height: "162px" });
+    // Each picture shows in turn for a tenth of a second, and then the
+    // first again.
+    const places = [placeOf(film)];
+    for (let turn = 0; turn < 4; turn++) {
+      await pass(100);
+      places.push(placeOf(film));
+    }
+    expect(places).toEqual([
+      [-2, -2],
+      [-160, -2],
+      [-2, -83],
+      [-160, -83],
+      [-2, -2],
+    ]);
+
+    // No other tile plays anything.
+    expect(playingTiles()).toEqual([gif]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a moving picture the core has no film for keeps its still thumbnail", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = await openSkiing((core) => {
+      core.animatedOf = (item) => item.id === 4;
+      // The file has changed since, or gone online only.
+      core.animationOf = () => null;
+    });
+    const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
+    await waitFor(() => expect(imageOf(gif)).not.toBeNull());
+    fireEvent.load(imageOf(gif)!);
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    expect(callsTo(core, "get_animation")).toHaveLength(1);
+
+    expect(movingPictureOf(gif)).toBeNull();
+    expect(filmOf(gif)).toBeNull();
+    expect(gif.querySelector(".tile-picture")).toHaveClass("has-image");
+    expect(gif).toHaveAttribute("data-thumb", "ready");
+    expect(gif).toHaveAttribute("aria-label", "IMG_0004.jpg");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a tile that stops playing lets go of its film", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = fakeCore(bigLibrary);
+    core.animatedOf = () => true;
+    render(<App />);
+    const grid = await screen.findByRole("listbox");
+    await waitForNames();
+    await waitFor(() => expect(imageOf(tile(1))).not.toBeNull());
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    const film = filmOf(tile(1))!;
+    expect(film).toHaveAttribute("src", expect.stringContaining("anim://"));
+
+    scrollTo(grid, 190 * 1000 + 8);
+
+    await waitFor(() => expect(film.isConnected).toBe(false));
+    expect(film).not.toHaveAttribute("src");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("only so many moving pictures play at once, and one that scrolls away gives its place to one that was waiting", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = fakeCore(bigLibrary);
+    core.animatedOf = () => true;
+    render(<App />);
+    const grid = await screen.findByRole("listbox");
+    await waitForNames();
+    await waitFor(() => expect(imageOf(tile(16))).not.toBeNull());
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+
+    // 16 tiles are on screen and 12 more are ready below. Twelve play.
+    expect(MOST_PLAYING).toBe(12);
+    expect(positionsPlaying()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+
+    // One row down: the top row leaves, and a new row comes in.
+    scrollTo(grid, 190 + 8);
+    await waitFor(() => expect(imageOf(tile(20))).not.toBeNull());
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+
+    // The row that was waiting plays now; the new row waits in its turn.
+    expect(positionsPlaying()).toEqual([
+      5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    ]);
+
+    // Far away, where nothing was playing: the places are all free again.
+    scrollTo(grid, 190 * 1000 + 8);
+    await waitFor(() => expect(imageOf(tile(4_001))).not.toBeNull());
+    expect(playingTiles()).toHaveLength(0);
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    expect(positionsPlaying()).toEqual([
+      4_001, 4_002, 4_003, 4_004, 4_005, 4_006, 4_007, 4_008, 4_009, 4_010,
+      4_011, 4_012,
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a moving picture in the rows kept ready off screen does not play until it scrolls in", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const moving = new Set<number>();
+    const core = fakeCore(bigLibrary);
+    core.animatedOf = (item) => moving.has(item.id);
+    render(<App />);
+    const grid = await screen.findByRole("listbox");
+    await waitForNames();
+    // The row just below the window holds four moving pictures.
+    const below = [17, 18, 19, 20].map((position) =>
+      Number(tile(position).id.replace("tile-", "")),
+    );
+    for (const id of below) moving.add(id);
+    await emit(
+      "thumbnails-changed",
+      below.map((id) => ({
+        id,
+        state: "ready",
+        version: 1,
+        animated: true,
+        seq: core.newsSeq(),
+      })),
+    );
+    await waitFor(() => expect(imageOf(tile(17))).not.toBeNull());
+
+    await pass(WAIT_BEFORE_PLAYING_MS * 3);
+    expect(playingTiles()).toHaveLength(0);
+
+    scrollTo(grid, 190 + 8);
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    expect(positionsPlaying()).toEqual([17, 18, 19, 20]);
+
+    // And stops when it scrolls out again.
+    scrollTo(grid, 0);
+    await waitFor(() => expect(playingTiles()).toHaveLength(0));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a moving picture that goes online only stops playing and keeps its still thumbnail", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const core = await openSkiing((core) => {
+      core.animatedOf = (item) => item.id === 4;
+    });
+    const gif = await screen.findByRole("option", { name: "IMG_0004.jpg" });
+    await waitFor(() => expect(imageOf(gif)).not.toBeNull());
+    await pass(WAIT_BEFORE_PLAYING_MS + 50);
+    expect(filmOf(gif)).not.toBeNull();
+
+    core.thumbStateOf = (item) => (item.id === 4 ? "readyCloud" : "ready");
+    await emit("thumbnails-changed", [
+      {
+        id: 4,
+        state: "readyCloud",
+        version: 1,
+        animated: false,
+        seq: core.newsSeq(),
+      },
+    ]);
+
+    const online = await screen.findByRole("option", {
+      name: "IMG_0004.jpg, online only",
+    });
+    // Nothing asks the core for the file any more.
+    expect(filmOf(online)).toBeNull();
+    expect(movingPictureOf(online)).toBeNull();
+    expect(imageOf(online)).toHaveAttribute("src", "thumb://localhost/4?v=1");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("the status bar says how far the thumbnails have got, and stops when they are done", async () => {
   await openSkiing();
 
@@ -629,6 +958,30 @@ test("the status bar says how far the thumbnails have got, and stops when they a
   await waitFor(() =>
     expect(screen.queryByText(/Making thumbnails/)).toBeNull(),
   );
+});
+
+test("the status bar says about how long the thumbnails will still take, once that can be told", async () => {
+  await openSkiing();
+  const clock = vi.spyOn(performance, "now");
+
+  clock.mockReturnValue(1_000);
+  await emit("thumbnail-progress", { done: 0, total: 60000 });
+  clock.mockReturnValue(3_000);
+  await emit("thumbnail-progress", { done: 200, total: 60000 });
+  // Two seconds in, any figure would be a guess.
+  expect(
+    await screen.findByText("Making thumbnails 200 of 60,000"),
+  ).toBeInTheDocument();
+
+  // 100 a second for ten seconds: the rest takes about ten minutes.
+  clock.mockReturnValue(11_000);
+  await emit("thumbnail-progress", { done: 1000, total: 60000 });
+  expect(
+    await screen.findByText(
+      "Making thumbnails 1,000 of 60,000, about 10 minutes left",
+    ),
+  ).toBeInTheDocument();
+  clock.mockRestore();
 });
 
 // Video thumbnails (milestone 6).
@@ -940,6 +1293,26 @@ test("the menu works from the keyboard and closes on Escape", async () => {
   expect(screen.queryByRole("menu")).toBeNull();
   // Escape closed the menu and did not also clear the selection.
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
+});
+
+test("Home and End go to the menu's first and last item wherever the pointer left the highlight", async () => {
+  const core = await openSkiing();
+  rightClick(photoTile());
+  const menu = screen.getByRole("menu");
+
+  // The pointer came to rest on the first item, which highlights it.
+  fireEvent.mouseEnter(menuItem("Save image as…"));
+  fireEvent.keyDown(menu, { key: "End" });
+  fireEvent.keyDown(menu, { key: "Enter" });
+  await waitFor(() => expect(callsTo(core, "show_in_folder")).toHaveLength(1));
+  expect(callsTo(core, "save_copy")).toHaveLength(0);
+
+  rightClick(photoTile());
+  fireEvent.mouseEnter(menuItem(/^Show in/));
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Home" });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Enter" });
+  await waitFor(() => expect(callsTo(core, "save_copy")).toHaveLength(1));
+  expect(callsTo(core, "show_in_folder")).toHaveLength(1);
 });
 
 test("the keyboard's menu key opens the menu for the item the keyboard is on", async () => {

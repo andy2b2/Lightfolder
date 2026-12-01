@@ -1,6 +1,7 @@
 //! The complete list of things the UI can ask the core to do.
 //! `src/core.ts` is the matching list on the UI side.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
-use lightfolder_core::thumbs::ThumbInfo;
+use lightfolder_core::thumbs::{Film, ThumbInfo};
 use lightfolder_core::views::{ItemDetails, Sort, View};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
@@ -68,6 +69,29 @@ pub fn get_library(state: State<'_, AppState>) -> Result<LibrarySnapshot, String
     library(&state)?
         .snapshot()
         .map_err(|error| error.to_string())
+}
+
+/// What was remembered about how the window was left, by name. Each value
+/// is text that only the window reads.
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<HashMap<String, String>, String> {
+    library(&state)?
+        .settings()
+        .map_err(|error| error.to_string())
+}
+
+/// Remembers one thing about how the window was left, for next time.
+#[tauri::command(async)]
+pub fn remember_setting(
+    state: State<'_, AppState>,
+    name: String,
+    value: String,
+) -> Result<(), String> {
+    match library(&state)?.remember_setting(&name, &value) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!("The setting {name:?} could not be remembered.")),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Shows the system's folder picker, adds the chosen folder to the library,
@@ -154,6 +178,71 @@ pub fn request_thumbnails(
         .map_err(Clone::clone)?
         .request(&visible, &nearby, folder_id)
         .map_err(|error| error.to_string())
+}
+
+/// How a moving picture is played in its tile: where its pictures lie in
+/// the film the window then loads from the animation address, and how
+/// long each is shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationInfo {
+    /// How many pictures lie side by side in a row of the film, and how
+    /// many rows there are.
+    pub columns: u32,
+    pub rows: u32,
+    /// The size of one picture, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Around each picture in the film its edge is repeated, this many
+    /// pixels wide.
+    pub margin: u32,
+    /// How long each picture is shown, in thousandths of a second, row by
+    /// row. After the last comes the first again.
+    pub delays_ms: Vec<u32>,
+}
+
+impl AnimationInfo {
+    fn of(film: &Film) -> AnimationInfo {
+        AnimationInfo {
+            columns: film.columns,
+            rows: film.rows,
+            width: film.width,
+            height: film.height,
+            margin: film.margin,
+            delays_ms: film.delays_ms.clone(),
+        }
+    }
+}
+
+/// What the grid needs to play an item's moving picture (an animated GIF,
+/// WebP or PNG), or nothing if the item has none that can be played: it is
+/// not one, is too large to play cheaply, has changed, or is online only.
+/// Making the film reads the file; an online-only file is never opened.
+///
+/// `playing` names the tiles that are playing or about to, this one among
+/// them. Films are made one at a time; an item that is no longer named by
+/// the time its turn comes has scrolled away and gets nothing.
+///
+/// Waiting for a turn, and making the film, can take a moment. It is done
+/// on a thread set aside for waiting, not on one of the few threads that
+/// answer the window's other questions: a screenful of moving pictures
+/// asking at once would otherwise hold all of those, and the tiles' names
+/// and thumbnails would wait until every film was made.
+#[tauri::command]
+pub async fn get_animation(
+    state: State<'_, AppState>,
+    id: u32,
+    playing: Vec<u32>,
+) -> Result<Option<AnimationInfo>, String> {
+    let thumbnailer = Arc::clone(state.thumbnailer.as_ref().map_err(Clone::clone)?);
+    tauri::async_runtime::spawn_blocking(move || {
+        thumbnailer
+            .film_for_tile(id, &playing)
+            .map(|film| film.as_deref().map(AnimationInfo::of))
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// Everything the properties panel shows about one item, or nothing if the
@@ -416,6 +505,26 @@ mod tests {
     }
 
     #[test]
+    fn a_moving_picture_reaches_the_ui_in_the_agreed_shape() {
+        let film = Film {
+            jpeg: vec![0xFF, 0xD8],
+            columns: 3,
+            rows: 2,
+            width: 320,
+            height: 180,
+            margin: 4,
+            delays_ms: vec![100, 100, 40, 100, 250],
+        };
+        assert_eq!(
+            serde_json::to_value(AnimationInfo::of(&film)).unwrap(),
+            serde_json::json!({
+                "columns": 3, "rows": 2, "width": 320, "height": 180, "margin": 4,
+                "delaysMs": [100, 100, 40, 100, 250]
+            })
+        );
+    }
+
+    #[test]
     fn thumbnail_states_reach_the_ui_in_the_agreed_shape() {
         use lightfolder_core::thumbs::{Progress, ThumbState};
 
@@ -424,25 +533,32 @@ mod tests {
                 id: 7,
                 state: ThumbState::Ready,
                 version: 1_700_000_000_123,
+                animated: true,
                 seq: 41,
             },
             ThumbInfo {
                 id: 8,
                 state: ThumbState::Cloud,
                 version: 0,
+                animated: false,
                 seq: 42,
             },
         ];
         assert_eq!(
             serde_json::to_value(tiles).unwrap(),
             serde_json::json!([
-                { "id": 7, "state": "ready", "version": 1_700_000_000_123u64, "seq": 41 },
-                { "id": 8, "state": "cloud", "version": 0, "seq": 42 },
+                {
+                    "id": 7, "state": "ready", "version": 1_700_000_000_123u64,
+                    "animated": true, "seq": 41
+                },
+                { "id": 8, "state": "cloud", "version": 0, "animated": false, "seq": 42 },
             ])
         );
         for (state, name) in [
+            (ThumbState::ReadyCloud, "readyCloud"),
             (ThumbState::Pending, "pending"),
             (ThumbState::Failed, "failed"),
+            (ThumbState::TooLarge, "tooLarge"),
             (ThumbState::Unsupported, "unsupported"),
         ] {
             assert_eq!(serde_json::to_value(state).unwrap(), name);
@@ -609,16 +725,19 @@ mod tests {
         );
     }
 
-    // The window may load pictures from the thumbnail address and nowhere
-    // else outside the app itself.
+    // The window may load pictures from the thumbnail address and the
+    // address moving pictures play from, and nowhere else outside the app
+    // itself.
     #[test]
-    fn the_window_may_load_thumbnails() {
+    fn the_window_may_load_thumbnails_and_moving_pictures() {
         let csp = tauri_config()["app"]["security"]["csp"]
             .as_str()
             .unwrap()
             .to_owned();
         assert!(
-            csp.contains("img-src 'self' thumb: http://thumb.localhost;"),
+            csp.contains(
+                "img-src 'self' thumb: http://thumb.localhost anim: http://anim.localhost;"
+            ),
             "{csp}"
         );
     }

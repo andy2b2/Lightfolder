@@ -7,6 +7,7 @@ import {
   type ThumbnailProgress,
 } from "./core";
 import type { ItemRange } from "./gridLayout";
+import { TimeLeft } from "./timeLeft";
 
 /** Thumbnail states are remembered for about this many items. */
 const REMEMBERED = 5_000;
@@ -88,8 +89,15 @@ class ThumbnailFetcher {
       this.announce();
       this.recheckCloudTilesLater();
     });
+    // Coming back to the window is when a file may have gone online only,
+    // or come back, in the meantime: "free up space" is chosen in Explorer
+    // or Finder. Asking again has the core look at the marks of the files
+    // on screen.
+    const cameBack = () => this.ask(true);
+    window.addEventListener("focus", cameBack);
     return () => {
       stop();
+      window.removeEventListener("focus", cameBack);
       if (this.recheck !== null) clearTimeout(this.recheck);
       this.recheck = null;
     };
@@ -156,7 +164,8 @@ class ThumbnailFetcher {
     const { view, visible } = this.wanted;
     let anyCloud = false;
     for (let index = visible.first; index < visible.end; index++) {
-      if (this.known.get(view[index])?.state === "cloud") {
+      const state = this.known.get(view[index])?.state;
+      if (state === "cloud" || state === "readyCloud") {
         anyCloud = true;
         break;
       }
@@ -192,18 +201,26 @@ function sameRequest(a: Wanted, b: Wanted): boolean {
   );
 }
 
+/** How far background work has got, and about how long it will still take. */
+export interface ThumbnailProgressShown extends ThumbnailProgress {
+  /** "about 12 minutes left", or `null` when it is too soon to say. */
+  left: string | null;
+}
+
 /**
  * How far the background thumbnail work has got, or `null` when there is
  * nothing being made.
  */
-export function useThumbnailProgress(): ThumbnailProgress | null {
-  const [progress, setProgress] = useState<ThumbnailProgress | null>(null);
-  useEffect(
-    () =>
-      onThumbnailProgress((latest) =>
-        setProgress(latest.done < latest.total ? latest : null),
-      ),
-    [],
+export function useThumbnailProgress(): ThumbnailProgressShown | null {
+  const [progress, setProgress] = useState<ThumbnailProgressShown | null>(
+    null,
   );
+  useEffect(() => {
+    const timeLeft = new TimeLeft();
+    return onThumbnailProgress((latest) => {
+      const left = timeLeft.add(latest.done, latest.total);
+      setProgress(latest.done < latest.total ? { ...latest, left } : null);
+    });
+  }, []);
   return progress;
 }
