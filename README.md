@@ -208,7 +208,7 @@ What it still does not do, and why:
 
 A video that fails is remembered, so it is not tried again every time Lightfolder opens. It is tried again if the file changes.
 
-The copy of FFmpeg is built from FFmpeg's own, unchanged source code, version 9.1, by the script `scripts/ffmpeg/build.sh`, and dav1d likewise from its version 1.5.5. Sound, writing video and the network are left out. With every kind of video in, the helper is about 18.5 MB installed on Windows (it was 11 MB with only the common kinds). Two safeguards are kept:
+The copy of FFmpeg is built from FFmpeg's own, unchanged source code, version 9.1, by the script `scripts/ffmpeg/build.sh`, and dav1d likewise from its version 1.5.5. Sound, writing video and the network are left out. With every kind of video in, the helper is 18.1 MB installed on Windows (it was 11.0 MB with only the common kinds) and 27.8 MB on a Mac, where it holds both kinds of Mac (it was 16.9 MB). Two safeguards are kept:
 
 - It is the **LGPL** build. FFmpeg can be built under two licences; this one, the GNU Lesser General Public License version 2.1 or later, allows it to ship inside another app as long as the app says so and says where FFmpeg's source can be found. dav1d's licence (BSD, two clauses) allows it to be combined with that. Click **About** at the bottom right of Lightfolder's window to see both notices and both licences in full. The script stops if FFmpeg reports any other licence.
 - It **cannot open a file by name and has no network code**. Lightfolder opens the video itself, through the same check that keeps online-only files from being downloaded, and hands the helper the already-open file. The helper could not cause a download even by mistake.
