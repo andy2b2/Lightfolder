@@ -896,7 +896,7 @@ mod tests {
             .to_owned();
         assert!(
             csp.contains(
-                "img-src 'self' thumb: http://thumb.localhost anim: http://anim.localhost;"
+                "img-src 'self' thumb: http://thumb.localhost anim: http://anim.localhost view: http://view.localhost;"
             ),
             "{csp}"
         );

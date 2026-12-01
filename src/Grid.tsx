@@ -84,6 +84,10 @@ interface GridProps {
    * wrong.
    */
   onNotice: (message: string) => void;
+  /** While the full-window view is up, the grid stops asking for thumbnails. */
+  hold: boolean;
+  /** Enter or Space on the selected tile. */
+  onOpen: (id: number) => void;
 }
 
 /** The right-click menu that is open: where, and for which item. */
@@ -110,6 +114,8 @@ export default function Grid({
   selection,
   onSelectionChange,
   onNotice,
+  hold,
+  onOpen,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -133,7 +139,7 @@ export default function Grid({
     size.height,
     Math.max(EXTRA_ROWS, rowsOnScreen),
   );
-  const thumbOf = useThumbnails(ids, visible, nearby, folderId);
+  const thumbOf = useThumbnails(ids, visible, nearby, folderId, hold);
 
   function scrollTo(newTop: number) {
     const target = scrollTopFor(layout, newTop, size.height);
@@ -287,6 +293,19 @@ export default function Grid({
       onSelectionChange(NO_SELECTION);
       return;
     }
+    if (
+      (event.key === "Enter" || event.key === " ") &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      menu === null &&
+      selection.cursor !== null
+    ) {
+      event.preventDefault();
+      onOpen(selection.cursor);
+      return;
+    }
     const move = MOVES[event.key];
     if (!move || event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
@@ -355,6 +374,7 @@ export default function Grid({
           cursorOnScreen ? `tile-${selection.cursor}` : undefined
         }
         tabIndex={0}
+        inert={hold}
         onScroll={(event) => {
           // Straight away, not when React next gets round to it: the new
           // tiles must be in place before this frame is drawn.

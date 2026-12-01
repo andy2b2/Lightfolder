@@ -1,0 +1,269 @@
+import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKey, UIEvent } from "react";
+import {
+  openOriginal,
+  thumbnailUrl,
+  viewSide,
+  viewUrl,
+  type ThumbState,
+} from "./core";
+import { useElementSize } from "./useElementSize";
+import { useItemDetails } from "./useItemDetails";
+import { useThumbnails } from "./useThumbnails";
+
+const STRIP_CELL = 84;
+
+/**
+ * One photo fitted to the window, with the current view's thumbnails along
+ * the bottom (v1 plan, section 10). Opens with Enter or Space; a
+ * double-click opens the original file instead.
+ */
+export default function Viewer({
+  ids,
+  index,
+  folderId,
+  onIndex,
+  onClose,
+  onNotice,
+}: {
+  ids: Uint32Array;
+  index: number;
+  folderId: number | null;
+  onIndex: (index: number) => void;
+  onClose: () => void;
+  onNotice: (message: string) => void;
+}) {
+  const dialog = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  const stripSize = useElementSize(strip);
+  const [stripScroll, setStripScroll] = useState(0);
+  const [side, setSide] = useState(viewSide);
+  const [failedId, setFailedId] = useState<number | null>(null);
+
+  const first = Math.max(0, Math.floor(stripScroll / STRIP_CELL) - 3);
+  const visibleCount = Math.ceil(stripSize.width / STRIP_CELL) + 6;
+  const end = Math.min(ids.length, first + visibleCount);
+  const around = {
+    first: Math.max(0, Math.min(first, index - 1)),
+    end: Math.min(ids.length, Math.max(end, index + 2)),
+  };
+  const detailsOf = useItemDetails(ids, around);
+  const thumbOf = useThumbnails(ids, { first, end }, around, folderId);
+
+  useEffect(() => {
+    dialog.current?.focus();
+  }, []);
+  useEffect(() => {
+    const onResize = () => setSide(viewSide());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  useEffect(() => {
+    const element = strip.current;
+    if (!element) return;
+    const left = index * STRIP_CELL;
+    if (left < element.scrollLeft || left + STRIP_CELL > element.scrollLeft + element.clientWidth) {
+      element.scrollLeft = Math.max(0, left - element.clientWidth / 2 + STRIP_CELL / 2);
+    }
+  }, [index]);
+
+  const id = ids[index];
+  const details = detailsOf(id);
+  const thumb = thumbOf(id);
+  const video = details?.kind === "video";
+  const blocked = blockedState(thumb?.state);
+  const showMade = details?.kind === "photo" && !blocked;
+
+  function step(by: number) {
+    const next = index + by;
+    if (next >= 0 && next < ids.length) onIndex(next);
+  }
+
+  // Only a photo whose thumbnail is already on disk. A cloud file, a file
+  // that is too large, and a file not looked at yet are never requested.
+  function mayPreload(at: number): boolean {
+    if (at < 0 || at >= ids.length) return false;
+    const item = ids[at];
+    return detailsOf(item)?.kind === "photo" && thumbOf(item)?.state === "ready";
+  }
+
+  function onKeyDown(event: ReactKey) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onClose();
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      step(-1);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      step(1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      onIndex(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      onIndex(ids.length - 1);
+    }
+  }
+
+  const name = details?.name ?? "";
+  const cells = [];
+  for (let at = first; at < end; at++) {
+    const item = ids[at];
+    const itemThumb = thumbOf(item);
+    cells.push(
+      <button
+        key={item}
+        type="button"
+        className={at === index ? "strip-cell current" : "strip-cell"}
+        style={{ left: at * STRIP_CELL }}
+        aria-current={at === index ? "true" : undefined}
+        aria-label={detailsOf(item)?.name ?? "Photo"}
+        onClick={() => onIndex(at)}
+      >
+        {itemThumb && (itemThumb.state === "ready" || itemThumb.state === "readyCloud") && (
+          <img alt="" src={thumbnailUrl(item, itemThumb.version)} draggable={false} />
+        )}
+      </button>,
+    );
+  }
+
+  return (
+    <div
+      ref={dialog}
+      className="viewer"
+      role="dialog"
+      aria-label={name || "Photo"}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+    >
+      <div className="viewer-bar">
+        <button type="button" onClick={onClose}>
+          Back
+        </button>
+        <span className="viewer-name">{name}</span>
+        <span className="viewer-count">
+          {index + 1} of {ids.length}
+        </span>
+      </div>
+      <div className="viewer-stage">
+        <button type="button" className="viewer-step" aria-label="Previous" onClick={() => step(-1)} disabled={index === 0}>
+          ‹
+        </button>
+        <div className="viewer-picture">
+          {video ? (
+            <>
+              {blocked && <p className="viewer-note">{noteFor(thumb?.state)}</p>}
+              <VideoFrame
+                id={id}
+                thumb={thumb}
+                onOpen={() =>
+                  openOriginal(id).catch((error) =>
+                    onNotice(`The video could not be opened. ${String(error)}`),
+                  )
+                }
+              />
+            </>
+          ) : blocked ? (
+            <>
+              {readyThumb(thumb) && (
+                <img
+                  className="viewer-placeholder"
+                  alt=""
+                  src={thumbnailUrl(id, thumb.version)}
+                  draggable={false}
+                />
+              )}
+              <p className="viewer-note">{noteFor(thumb?.state)}</p>
+            </>
+          ) : (
+            <>
+              {readyThumb(thumb) && (
+                <img
+                  className="viewer-placeholder"
+                  alt=""
+                  src={thumbnailUrl(id, thumb.version)}
+                  draggable={false}
+                />
+              )}
+              {showMade && failedId !== id && (
+                <img
+                  className="viewer-photo"
+                  alt=""
+                  src={viewUrl(id, side)}
+                  draggable={false}
+                  onError={() => setFailedId(id)}
+                />
+              )}
+              {failedId === id && (
+                <p className="viewer-note">
+                  This picture could not be shown here. Double-click it in the grid to open the
+                  original file.
+                </p>
+              )}
+              {mayPreload(index - 1) && (
+                <img className="viewer-preload" alt="" src={viewUrl(ids[index - 1], side)} />
+              )}
+              {mayPreload(index + 1) && (
+                <img className="viewer-preload" alt="" src={viewUrl(ids[index + 1], side)} />
+              )}
+            </>
+          )}
+        </div>
+        <button
+          type="button"
+          className="viewer-step"
+          aria-label="Next"
+          onClick={() => step(1)}
+          disabled={index + 1 >= ids.length}
+        >
+          ›
+        </button>
+      </div>
+      <div
+        ref={strip}
+        className="filmstrip"
+        onScroll={(event: UIEvent<HTMLDivElement>) => setStripScroll(event.currentTarget.scrollLeft)}
+      >
+        <div className="filmstrip-space" style={{ width: ids.length * STRIP_CELL }} />
+        {cells}
+      </div>
+    </div>
+  );
+}
+
+function VideoFrame({
+  id,
+  thumb,
+  onOpen,
+}: {
+  id: number;
+  thumb: { state: ThumbState; version: number } | undefined;
+  onOpen: () => void;
+}) {
+  return (
+    <div className="viewer-video">
+      {readyThumb(thumb) && <img alt="" src={thumbnailUrl(id, thumb.version)} draggable={false} />}
+      <button type="button" onClick={onOpen}>
+        Open in default player
+      </button>
+    </div>
+  );
+}
+
+function readyThumb(
+  thumb: { state: ThumbState; version: number } | undefined,
+): thumb is { state: ThumbState; version: number } {
+  return thumb?.state === "ready" || thumb?.state === "readyCloud";
+}
+
+function blockedState(state: ThumbState | undefined): boolean {
+  return state === "cloud" || state === "readyCloud" || state === "tooLarge";
+}
+
+function noteFor(state: ThumbState | undefined): string {
+  if (state === "tooLarge") {
+    return "This picture is too large to open with the memory this computer has. The file itself is fine.";
+  }
+  return "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Double-click it in the grid to open it, which will have it downloaded.";
+}

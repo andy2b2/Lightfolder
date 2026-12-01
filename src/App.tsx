@@ -15,9 +15,10 @@ import {
 import FolderList from "./FolderList";
 import { countOf } from "./format";
 import Grid from "./Grid";
+import Viewer from "./Viewer";
 import PropertiesPanel from "./PropertiesPanel";
 import RemoveFolderDialog from "./RemoveFolderDialog";
-import { keepOnlyInView, NO_SELECTION, type Selection } from "./selection";
+import { keepOnlyInView, NO_SELECTION, selectOnly, type Selection } from "./selection";
 import { remember, useSavedSettings, type Settings } from "./settings";
 import { useDetailsProgress } from "./useDetails";
 import { useLibrary } from "./useLibrary";
@@ -112,6 +113,8 @@ function Window({ saved }: { saved: Settings }) {
       : nearestTileSize(saved.tileSize),
   );
   const [selection, setSelection] = useState<Selection>(NO_SELECTION);
+  /** The item shown full-window, or null. Kept by its number, so a re-sort stays on it. */
+  const [viewId, setViewId] = useState<number | null>(null);
 
   const libraryFolders = library?.libraryFolders ?? NO_FOLDERS;
   // A folder that has just been removed from the library cannot stay open.
@@ -143,6 +146,7 @@ function Window({ saved }: { saved: Settings }) {
   const onOpenView = useCallback((view: View) => {
     setOpenedView(view);
     setSelection(NO_SELECTION);
+    setViewId(null);
   }, []);
 
   async function onAddFolder() {
@@ -206,6 +210,7 @@ function Window({ saved }: { saved: Settings }) {
             value={sortKey}
             onChange={(event) => {
               setSortKey(event.target.value);
+              setViewId(null);
               remember("sort", event.target.value);
             }}
           >
@@ -315,9 +320,26 @@ function Window({ saved }: { saved: Settings }) {
               selection={selection}
               onSelectionChange={setSelection}
               onNotice={tell}
+              hold={viewId !== null}
+              onOpen={setViewId}
             />
           )}
         </main>
+
+        {viewId !== null && loaded && loaded.ids.indexOf(viewId) >= 0 && (
+          <Viewer
+            ids={loaded.ids}
+            index={loaded.ids.indexOf(viewId)}
+            folderId={loaded.folderId}
+            onIndex={(index) => setViewId(loaded.ids[index])}
+            onClose={() => {
+              const index = loaded.ids.indexOf(viewId);
+              if (index >= 0) setSelection(selectOnly(loaded.ids, index));
+              setViewId(null);
+            }}
+            onNotice={tell}
+          />
+        )}
 
         {propertiesShown && (
           <PropertiesPanel
