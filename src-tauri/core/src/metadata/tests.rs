@@ -6,6 +6,8 @@ use chrono::{FixedOffset, NaiveDate};
 
 use super::*;
 use crate::disk::testing::TestDisk;
+
+mod stills;
 use crate::views::{Sort, SortBy, View};
 
 // The files in `assets/details` are small real files. The photos were made
@@ -168,18 +170,6 @@ fn a_camera_raw_file_gives_the_size_the_camera_wrote_down() {
 }
 
 #[test]
-fn a_fujifilm_raw_file_gives_no_size_because_the_one_written_down_is_the_previews() {
-    // Any file with camera notes will do: the rule goes by the name.
-    let details = details_of("DSCF0001.RAF", CAMERA_JPG);
-
-    assert_eq!((details.width, details.height), (None, None));
-    assert_eq!(
-        details.camera_model.as_deref(),
-        Some("Canon EOS 5D Mark II")
-    );
-}
-
-#[test]
 fn a_video_gives_its_recording_date_length_and_size() {
     for (name, contents) in [("clip.mp4", CLIP_MP4), ("clip.mkv", CLIP_MKV)] {
         let details = details_of(name, contents);
@@ -250,26 +240,33 @@ fn a_jpeg_gives_its_size_however_much_comes_before_it() {
 }
 
 #[test]
-fn only_the_first_part_of_a_file_is_read() {
-    // A scan whose notes are 40 MB in, past the end of what is looked at.
+fn only_a_small_part_of_a_file_is_read() {
+    // A file of 41 MB whose notes are said to be 40 MB in. They are
+    // looked for there, and nothing is found; the 40 MB in between are
+    // not read.
     let mut far: Vec<u8> = b"II*\0".to_vec();
     far.extend_from_slice(&(40u32 * 1024 * 1024).to_le_bytes());
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("far.dng");
-    let file = File::create(&path).unwrap();
-    file.set_len(41 * 1024 * 1024).unwrap();
-    drop(file);
-    let mut file = File::options().write(true).open(&path).unwrap();
-    std::io::Write::write_all(&mut file, &far).unwrap();
-    drop(file);
+    for name in ["far.dng", "far.tif", "far.jpg"] {
+        let path = folder.path().join(name);
+        let file = File::create(&path).unwrap();
+        file.set_len(41 * 1024 * 1024).unwrap();
+        drop(file);
+        let mut file = File::options().write(true).open(&path).unwrap();
+        std::io::Write::write_all(&mut file, &far).unwrap();
+        drop(file);
 
-    let file = File::open(&path).unwrap();
-    let details = Reader::default().read(&file, "far.dng", zone()).unwrap();
+        let file = File::open(&path).unwrap();
+        let mut reader = Reader::default();
+        let details = reader.read(&file, name, zone()).unwrap();
 
-    assert_eq!(details, FileDetails::default());
-    // The file was left at, or before, the limit: no more was read.
-    let reached = std::io::Seek::stream_position(&mut &file).unwrap();
-    assert!(reached <= 4 * 1024 * 1024, "read up to byte {reached}");
+        assert_eq!(details, FileDetails::default(), "{name}");
+        assert!(
+            reader.bytes_read <= 6 * 1024 * 1024,
+            "{name}: {} bytes were read",
+            reader.bytes_read
+        );
+    }
 }
 
 #[test]

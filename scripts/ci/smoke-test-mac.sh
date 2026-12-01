@@ -314,7 +314,7 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
 
   # The library's videos must have thumbnails too, made by the helper
   # inside the app. They are slower than photos and may still be going.
-  if video_note=$(python3 scripts/ci/check-video-thumbnails.py "$index" "$cache" --wait-seconds 900); then
+  if video_note=$(python3 scripts/ci/check-library-thumbnails.py "$index" "$cache" --wait-seconds 900); then
     note "$video_note"
   else
     note "$video_note"

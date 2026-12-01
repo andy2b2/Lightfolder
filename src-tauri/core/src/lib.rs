@@ -14,6 +14,7 @@ pub mod memory;
 pub mod metadata;
 pub mod scanner;
 pub mod settings;
+mod stills;
 pub mod thumbs;
 pub mod views;
 

@@ -2,8 +2,11 @@
 //! camera and its settings, where it was taken, and how large the picture
 //! is (v1 plan, section 15).
 //!
-//! Only the first part of a file is ever read. The file handed in has
-//! already been through `disk`, so it is known to be on this computer.
+//! Only a small part of a file is ever read: a few megabytes at most,
+//! whatever its size. That part is the start of nearly every file; a RAW
+//! file or a video may keep its notes elsewhere and say where, and then
+//! they are read from there. The file handed in has already been through
+//! `disk`, so it is known to be on this computer.
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -14,7 +17,8 @@ use nom_exif::{
     MediaSource, TrackInfo, TrackInfoTag,
 };
 
-use crate::media::is_common_photo;
+use crate::media::{MediaKind, media_kind};
+use crate::stills::{self, Kind};
 
 /// The most that is read of one file while looking for the camera's notes.
 /// They sit at the start of nearly every file, and where a video keeps them
@@ -112,12 +116,17 @@ pub struct FileDetails {
 /// holds working room that is used again from one file to the next.
 pub struct Reader {
     parser: MediaParser,
+    /// How many bytes of the last file were read.
+    #[cfg(test)]
+    pub(crate) bytes_read: u64,
 }
 
 impl Default for Reader {
     fn default() -> Self {
         Reader {
             parser: MediaParser::new(),
+            #[cfg(test)]
+            bytes_read: 0,
         }
     }
 }
@@ -130,31 +139,111 @@ impl Reader {
     /// empty details: that is an answer, and the file is not read again.
     /// Only the disk failing is an error.
     pub fn read(&mut self, file: &File, name: &str, zone: Zone) -> io::Result<FileDetails> {
-        let mut details = FileDetails::default();
         let mut part = FirstPart::new(file);
-
-        part.allow(MOST_READ_FOR_NOTES);
-        read_notes(&mut part, &mut self.parser, zone, &mut details);
-        part.failure()?;
-
-        if has_extension(name, "raf") {
-            // In Fujifilm's RAW files the size the camera wrote down is
-            // that of the small preview, not of the photo. Better to show
-            // none than the wrong one.
-            details.width = None;
-            details.height = None;
+        let details = read_details(&mut part, &mut self.parser, name, zone);
+        #[cfg(test)]
+        {
+            self.bytes_read = part.taken;
         }
-        if is_common_photo(name) {
-            part.allow(MOST_READ_FOR_SIZE);
-            part.seek(SeekFrom::Start(0))?;
-            if let Some((width, height)) = picture_size(&mut part) {
-                details.width = Some(width);
-                details.height = Some(height);
+        details
+    }
+}
+
+fn read_details(
+    part: &mut FirstPart<'_>,
+    parser: &mut MediaParser,
+    name: &str,
+    zone: Zone,
+) -> io::Result<FileDetails> {
+    let mut details = FileDetails::default();
+
+    part.allow(MOST_READ_FOR_NOTES);
+    read_notes(part, parser, zone, &mut details);
+    part.failure()?;
+
+    if has_extension(name, "raf") {
+        // In Fujifilm's RAW files the size the camera wrote down is
+        // that of the small preview, not of the photo. Better to show
+        // none than the wrong one.
+        details.width = None;
+        details.height = None;
+    }
+    if media_kind(name) == Some(MediaKind::Photo) {
+        part.allow(MOST_READ_FOR_SIZE);
+        let length = part.seek(SeekFrom::End(0))?;
+        part.seek(SeekFrom::Start(0))?;
+        let mut start = [0u8; stills::START_BYTES];
+        let mut read = 0;
+        while read < start.len() {
+            match part.read(&mut start[read..]) {
+                Ok(0) | Err(_) => break,
+                Ok(more) => read += more,
+            }
+        }
+        part.failure()?;
+        let kind = stills::kind_of(&start[..read], name);
+        if kind == Kind::Raw {
+            // A camera RAW file: its notes are read from the file's
+            // own tables, which the general reader of notes follows
+            // for only a few kinds of camera.
+            part.allow(MOST_READ_FOR_NOTES);
+            if let Ok(notes) = stills::raw::notes(part, length) {
+                from_raw(notes, &mut details);
             }
             part.failure()?;
         }
-        Ok(details)
+        if kind == Kind::Heif && details.date.is_none() && details.camera_model.is_none() {
+            // The general reader of notes misses those of some
+            // phones. The file's own tables say where they are.
+            part.allow(MOST_READ_FOR_NOTES);
+            if let Some(notes) = notes_in_heif(part, length) {
+                from_raw(notes, &mut details);
+            }
+            part.failure()?;
+            part.allow(MOST_READ_FOR_SIZE);
+        }
+        if kind == Kind::Photoshop {
+            // A Photoshop file saved from a photo keeps the camera's
+            // notes.
+            part.allow(MOST_READ_FOR_NOTES);
+            if let Ok(Some(start)) = stills::psd::notes_place(part)
+                && let Ok(notes) = stills::raw::notes_at(part, length, start)
+            {
+                from_raw(notes, &mut details);
+                // Photoshop keeps the picture upright itself; a note
+                // carried over from the camera is not to turn it again.
+                details.orientation = None;
+            }
+            part.failure()?;
+            part.allow(MOST_READ_FOR_SIZE);
+        }
+        if kind == Kind::JpegXl {
+            part.allow(MOST_READ_FOR_NOTES);
+            if let Some(start) = stills::jpeg_xl_notes_place(part, length)
+                && let Ok(notes) = stills::raw::notes_at(part, length, start)
+            {
+                from_raw(notes, &mut details);
+                // Which way up the picture goes is the picture's own to
+                // say (it is asked just below), not the camera's notes'.
+                details.orientation = None;
+            }
+            part.failure()?;
+            part.allow(MOST_READ_FOR_SIZE);
+        }
+        if kind != Kind::Raw
+            && let Some(size) = picture_size(part, kind, &start[..read], name, length)
+        {
+            // The picture itself was asked for its size, and its
+            // answer wins over what the camera wrote down.
+            details.width = Some(size.width);
+            details.height = Some(size.height);
+            if size.turned.is_some() {
+                details.orientation = size.turned;
+            }
+        }
+        part.failure()?;
     }
+    Ok(details)
 }
 
 fn has_extension(name: &str, wanted: &str) -> bool {
@@ -168,6 +257,9 @@ fn has_extension(name: &str, wanted: &str) -> bool {
 struct FirstPart<'a> {
     file: &'a File,
     left: u64,
+    /// How many bytes have been read in all.
+    #[cfg_attr(not(test), allow(dead_code))]
+    taken: u64,
     failed: Option<(io::ErrorKind, Option<i32>)>,
 }
 
@@ -176,6 +268,7 @@ impl<'a> FirstPart<'a> {
         FirstPart {
             file,
             left: 0,
+            taken: 0,
             failed: None,
         }
     }
@@ -207,6 +300,7 @@ impl Read for FirstPart<'_> {
         match self.file.read(&mut buffer[..most]) {
             Ok(count) => {
                 self.left -= count as u64;
+                self.taken += count as u64;
                 Ok(count)
             }
             Err(error) => {
@@ -365,6 +459,10 @@ fn place(gps: Option<&GPSInfo>, details: &mut FileDetails) {
     else {
         return;
     };
+    place_at(latitude, longitude, details);
+}
+
+fn place_at(latitude: f64, longitude: f64, details: &mut FileDetails) {
     let on_the_globe = latitude.abs() <= 90.0 && longitude.abs() <= 180.0;
     // A camera that never found its position writes zeros.
     let nowhere = latitude == 0.0 && longitude == 0.0;
@@ -377,23 +475,109 @@ fn place(gps: Option<&GPSInfo>, details: &mut FileDetails) {
     }
 }
 
-/// Width and height of a picture in one of the common formats, read from
-/// its opening lines without reading the picture itself.
-fn picture_size(part: &mut FirstPart<'_>) -> Option<(u32, u32)> {
+/// The camera's notes in an iPhone photo, a camera's HEIF or an AVIF.
+/// They are laid out as in a JPEG, after four bytes that say how far on
+/// they start.
+fn notes_in_heif(part: &mut FirstPart<'_>, length: u64) -> Option<stills::raw::Notes> {
+    let (at, _) = stills::heif::read(part, length).ok()??.notes?;
+    let mut lead = [0u8; 4];
+    part.seek(SeekFrom::Start(at)).ok()?;
+    part.read_exact(&mut lead).ok()?;
+    let start = at
+        .checked_add(4)?
+        .checked_add(u64::from(u32::from_be_bytes(lead)))?;
+    stills::raw::notes_at(part, length, start).ok()
+}
+
+/// Fills in what a camera RAW file's own tables say, where the general
+/// reader of notes found nothing. Which way up the camera was held and
+/// the photo's size are taken from the tables whatever was found before:
+/// the thumbnail is turned by the same tables, and the size the general
+/// reader finds in a RAW file is often that of the small picture stored
+/// inside.
+fn from_raw(notes: stills::raw::Notes, details: &mut FileDetails) {
+    fn fill<T>(known: &mut Option<T>, other: Option<T>) {
+        if known.is_none() {
+            *known = other;
+        }
+    }
+    let text = |text: Option<String>| text.as_deref().and_then(tidy);
+    fill(
+        &mut details.date,
+        notes
+            .taken
+            .map(|taken| (taken.and_utc().timestamp_millis(), DateSource::Taken)),
+    );
+    fill(&mut details.camera_make, text(notes.make));
+    fill(&mut details.camera_model, text(notes.model));
+    fill(&mut details.lens, text(notes.lens));
+    fill(&mut details.exposure_s, notes.exposure_s);
+    fill(&mut details.f_number, notes.f_number);
+    fill(&mut details.iso, notes.iso);
+    fill(&mut details.focal_length_mm, notes.focal_length_mm);
+    if notes.orientation.is_some() {
+        details.orientation = notes.orientation;
+    }
+    if let Some((width, height)) = notes.size {
+        details.width = Some(width);
+        details.height = Some(height);
+    }
+    if details.latitude.is_none()
+        && let Some((latitude, longitude)) = notes.place
+    {
+        place_at(latitude, longitude, details);
+    }
+}
+
+/// Width and height of a picture as stored, before any turning, read
+/// from its opening lines without reading the picture itself. `None` for
+/// a kind that does not say so plainly.
+fn picture_size(
+    part: &mut FirstPart<'_>,
+    kind: Kind,
+    start: &[u8],
+    name: &str,
+    length: u64,
+) -> Option<stills::Size> {
+    part.seek(SeekFrom::Start(0)).ok()?;
     let mut reader = BufReader::new(part);
-    let mut start = [0u8; 2];
-    reader.read_exact(&mut start).ok()?;
-    if start == [0xFF, 0xD8] {
-        return jpeg_size(&mut reader);
+
+    let plain = |(width, height): (u32, u32)| stills::Size {
+        width,
+        height,
+        turned: None,
+    };
+    match kind {
+        Kind::Jpeg => {
+            // Not left to the picture library, which would read the whole
+            // file to answer.
+            reader.seek(SeekFrom::Start(2)).ok()?;
+            jpeg_size(&mut reader).map(plain)
+        }
+        Kind::Library(format) => image::ImageReader::with_format(reader, format)
+            .into_dimensions()
+            .ok()
+            .map(plain),
+        Kind::Heif => {
+            // The file's own word on how the picture is turned is what
+            // counts, whatever the camera's notes say beside it.
+            let described = stills::heif::read(&mut reader, length).ok()??;
+            Some(stills::Size {
+                width: described.width,
+                height: described.height,
+                turned: Some(described.orientation()),
+            })
+        }
+        Kind::Photoshop => {
+            let header = stills::psd::header(start)?;
+            Some(plain((header.width, header.height)))
+        }
+        Kind::JpegXl => stills::jpeg_xl_size(&mut reader, length),
+        Kind::Other => stills::jpeg_2000_size(&mut reader, length)
+            .or_else(|| stills::size_in_heading(&mut reader, start, name))
+            .map(plain),
+        Kind::Raw => None,
     }
-    reader.seek(SeekFrom::Start(0)).ok()?;
-    let reader = image::ImageReader::new(reader).with_guessed_format().ok()?;
-    // JPEGs were dealt with above, and for good reason: the picture library
-    // would read the whole file to answer.
-    if reader.format() == Some(image::ImageFormat::Jpeg) {
-        return None;
-    }
-    reader.into_dimensions().ok()
 }
 
 /// The size of a JPEG, which is written just before the picture data.

@@ -8,11 +8,15 @@
 //! out among the files. About one JPEG in 400 is damaged on purpose. One
 //! PNG in four is a moving picture (an animated PNG), for the grid to play.
 //!
-//! JPEGs and camera RAW files carry the notes a camera writes: the date
-//! taken, the camera and lens, the exposure, which way up the camera was
-//! held, and for phone photos where they were taken. The RAW files hold
-//! those notes and nothing to look at; HEIC photos hold placeholder bytes
-//! only.
+//! JPEGs, iPhone photos (HEIC) and camera RAW files carry the notes a
+//! camera writes: the date taken, the camera and lens, the exposure, which
+//! way up the camera was held, and for phone photos where they were taken.
+//! A RAW file holds those notes and, as a camera's does, a JPEG of the
+//! photo for showing; it holds no sensor data. The iPhone photos are six
+//! small scenes made beforehand by another program (see
+//! `assets/library/make-scenes.sh`), stored the ways phones and cameras
+//! store them. A few files in a thousand are of the less common kinds:
+//! AVIF, JPEG XL and Photoshop.
 //!
 //! MP4 and MOV videos carry a recording date, a length and a size, and are
 //! real videos of the simplest kind: a dark opening picture, as many real
@@ -34,6 +38,29 @@ use image::{ImageFormat, Rgb, RgbImage};
 
 const TINY_JPEG: &[u8] = include_bytes!("../../assets/tiny.jpg");
 const PLACEHOLDER: &[u8] = b"Lightfolder generated placeholder\n";
+
+/// The iPhone photos, each with the camera's note of which way up it was
+/// held and the room left in it for the camera's notes.
+const HEIC_SCENES: &[(&[u8], u16)] = &[
+    (include_bytes!("../../assets/library/landscape.heic"), 1),
+    (include_bytes!("../../assets/library/portrait.heic"), 6),
+    (include_bytes!("../../assets/library/landscape.heic"), 1),
+    (
+        include_bytes!("../../assets/library/portrait-other.heic"),
+        8,
+    ),
+    (include_bytes!("../../assets/library/camera.heic"), 1),
+    (include_bytes!("../../assets/library/saved.heic"), 1),
+    (include_bytes!("../../assets/library/saved-upright.heic"), 1),
+];
+/// The line of text that marks the room for the notes, 14 bytes into it,
+/// and how much room there is.
+const HEIC_NOTES_MARK: &[u8] = b"LIGHTFOLDER NOTES GO HERE";
+const HEIC_NOTES_ROOM: usize = 1024;
+/// One picture each of the less common kinds, made by other programs.
+const AVIF_PICTURE: &[u8] = include_bytes!("../../assets/stills/picture.avif");
+const JPEG_XL_PICTURE: &[u8] = include_bytes!("../../assets/stills/bare.jxl");
+const PHOTOSHOP_PICTURE: &[u8] = include_bytes!("../../assets/stills/print.psd");
 
 /// Width and height of the JPEG scenes, in turn: landscape, portrait,
 /// squarer, square and wide, as a real library mixes them. The long side
@@ -77,18 +104,21 @@ const EVENTS: &[&str] = &[
     "Hiking",
     "Beach",
 ];
-/// (extension, how many in every 100 photos)
+/// (extension, how many in every 1,000 photos)
 const PHOTO_EXTENSIONS: &[(&str, u64)] = &[
-    ("jpg", 78),
-    ("JPG", 4),
-    ("heic", 8),
-    ("png", 3),
-    ("cr2", 2),
-    ("nef", 1),
-    ("arw", 1),
-    ("dng", 1),
-    ("tif", 1),
-    ("webp", 1),
+    ("jpg", 776),
+    ("JPG", 40),
+    ("heic", 80),
+    ("png", 30),
+    ("cr2", 20),
+    ("nef", 10),
+    ("arw", 10),
+    ("dng", 10),
+    ("tif", 10),
+    ("webp", 10),
+    ("avif", 2),
+    ("jxl", 1),
+    ("psd", 1),
 ];
 const VIDEO_EXTENSIONS: &[(&str, u64)] = &[("mp4", 60), ("mov", 30), ("avi", 5), ("mts", 5)];
 
@@ -470,17 +500,44 @@ fn contents(
     let picture = scenes.for_file(name, random);
     match (extension.as_str(), picture) {
         ("jpg", Some((jpeg, held))) => {
-            let notes = camera_notes(camera, place, taken_at, jpeg_size(jpeg), held, random);
+            let notes = camera_notes(camera, place, taken_at, jpeg_size(jpeg), held, None, random);
             jpeg_with_notes(jpeg, &notes)
         }
         (_, Some((picture, _))) => picture.to_vec(),
         ("cr2" | "nef" | "arw" | "dng", None) => {
-            // Camera RAW files are built the way the notes are, so the
-            // notes alone make a file that can be read for its details.
-            let mut raw = camera_notes(camera, place, taken_at, (6000, 4000), 1, random);
+            // Camera RAW files are built the way the notes are: the notes,
+            // which say where the JPEG the camera stored for showing is,
+            // and then that JPEG. The size written down is the photo's,
+            // 24 megapixels, not the JPEG's.
+            let (jpeg, held) = &scenes.jpeg[random.below(scenes.jpeg.len() as u64) as usize];
+            let (width, height) = jpeg_size(jpeg);
+            let long = width.max(height).max(1);
+            let size = (6000 * width / long, 6000 * height / long);
+            let stored = Some(jpeg.len() as u32);
+            let mut raw = camera_notes(camera, place, taken_at, size, *held, stored, random);
+            raw.extend_from_slice(jpeg);
             raw.extend_from_slice(PLACEHOLDER);
             raw
         }
+        ("heic", None) => {
+            let (scene, held) = HEIC_SCENES[random.below(HEIC_SCENES.len() as u64) as usize];
+            // The size written down is not looked at: the picture itself
+            // says how large it is.
+            let notes = camera_notes(camera, place, taken_at, (4032, 3024), held, None, random);
+            let mut photo = scene.to_vec();
+            let room = photo
+                .windows(HEIC_NOTES_MARK.len())
+                .position(|window| window == HEIC_NOTES_MARK)
+                .expect("every iPhone scene has room for notes")
+                - 14;
+            assert!(notes.len() <= HEIC_NOTES_ROOM, "the notes are too long");
+            photo[room..room + HEIC_NOTES_ROOM].fill(0);
+            photo[room..room + notes.len()].copy_from_slice(&notes);
+            photo
+        }
+        ("avif", None) => AVIF_PICTURE.to_vec(),
+        ("jxl", None) => JPEG_XL_PICTURE.to_vec(),
+        ("psd", None) => PHOTOSHOP_PICTURE.to_vec(),
         ("mp4" | "mov", None) => {
             let length_ms = 5_000 + random.below(175_000);
             let size = if random.below(4) == 0 {
@@ -604,12 +661,15 @@ fn write_notes(block: &mut Vec<u8>, at: u32, notes: &[(u16, Note)]) {
 
 /// The notes a camera writes into a photo (EXIF), as the block of bytes
 /// that goes inside a JPEG and that a camera RAW file starts with.
+/// `stored_picture` is for a RAW file: how long the JPEG that follows the
+/// notes is.
 fn camera_notes(
     camera: &Camera,
     place: (f64, f64),
     taken_at: u64,
     (width, height): (u32, u32),
     held: u16,
+    stored_picture: Option<u32>,
     random: &mut Random,
 ) -> Vec<u8> {
     let mut pick = |from: usize| random.below(from as u64) as usize;
@@ -649,17 +709,28 @@ fn camera_notes(
         (0x010F, Note::Text(camera.make.to_owned())),
         (0x0110, Note::Text(camera.model.to_owned())),
         (0x0112, Note::Short(held)),
-        (0x8769, Note::Long(0)),
     ];
+    if stored_picture.is_some() {
+        main.push((0x0201, Note::Long(0)));
+        main.push((0x0202, Note::Long(0)));
+    }
+    main.push((0x8769, Note::Long(0)));
     if position.is_some() {
         main.push((0x8825, Note::Long(0)));
     }
-    // The main list says where the other two start.
+    // The main list says where the other two start, and where the stored
+    // picture is: straight after the notes.
     let settings_at = 8 + notes_length(&main);
     let position_at = settings_at + notes_length(&settings);
-    main[3].1 = Note::Long(settings_at);
-    if position.is_some() {
-        main[4].1 = Note::Long(position_at);
+    let end = position_at + position.as_deref().map_or(0, notes_length);
+    for (number, note) in &mut main {
+        match (*number, stored_picture) {
+            (0x0201, _) => *note = Note::Long(end),
+            (0x0202, Some(length)) => *note = Note::Long(length),
+            (0x8769, _) => *note = Note::Long(settings_at),
+            (0x8825, _) => *note = Note::Long(position_at),
+            _ => {}
+        }
     }
 
     let mut block = Vec::with_capacity(512);
@@ -671,6 +742,7 @@ fn camera_notes(
     if let Some(position) = position {
         write_notes(&mut block, position_at, &position);
     }
+    debug_assert_eq!(block.len() as u32, end);
     block
 }
 
@@ -1063,10 +1135,16 @@ mod tests {
     /// 12 March 2019, 14:05:09.
     const MOMENT: u64 = 1_552_399_509;
 
+    /// The scenes, drawn once for all the tests: drawing them takes a
+    /// while.
+    fn scenes() -> &'static Scenes {
+        static SCENES: std::sync::OnceLock<Scenes> = std::sync::OnceLock::new();
+        SCENES.get_or_init(|| Scenes::draw(1))
+    }
+
     fn details_of(name: &str, camera: &Camera) -> FileDetails {
-        let scenes = Scenes::draw(1);
         let mut random = Random(3);
-        let bytes = contents(name, &scenes, camera, PLACES[0], MOMENT, &mut random);
+        let bytes = contents(name, scenes(), camera, PLACES[0], MOMENT, &mut random);
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join(name);
         fs::write(&path, bytes).unwrap();
@@ -1136,8 +1214,59 @@ mod tests {
         assert_eq!(details.camera_model.as_deref(), Some("iPhone 12"));
     }
 
+    /// The thumbnail the app makes of a generated file, as the picture
+    /// it is, and what the camera wrote in the file. `None` where this
+    /// computer has no helper program and the file needs one.
+    fn thumbnail_of(name: &str, random: u64) -> Option<(image::RgbImage, FileDetails)> {
+        use lightfolder_core::thumbs::picture::{LargePictures, MakeError, make_thumbnail};
+        use lightfolder_core::thumbs::video::{VideoHelper, development_helper};
+
+        let mut random = Random(random);
+        let mut bytes = contents(name, scenes(), &CAMERAS[1], PLACES[0], MOMENT, &mut random);
+        // As `fill` does, a few bytes of nothing after the end.
+        bytes.extend_from_slice(&[0; 5]);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(name);
+        fs::write(&path, bytes).unwrap();
+        let zone = Zone::Fixed(chrono::FixedOffset::east_opt(3600).unwrap());
+        let details = Reader::default()
+            .read(&File::open(&path).unwrap(), name, zone)
+            .unwrap();
+        let helper = development_helper().map(VideoHelper::new);
+        let made = make_thumbnail(
+            File::open(&path).unwrap(),
+            name,
+            helper.as_ref(),
+            &LargePictures::default(),
+        );
+        match made {
+            Ok(jpeg) => Some((image::load_from_memory(&jpeg).unwrap().to_rgb8(), details)),
+            Err(MakeError::NoHelper) => None,
+            Err(error) => panic!("{name}: {error:?}"),
+        }
+    }
+
+    /// Whether the top of a picture is lighter than its foot, as the sky
+    /// is over the ground in every scene drawn upright.
+    fn sky_is_on_top(picture: &image::RgbImage) -> bool {
+        let light = |rows: std::ops::Range<u32>| -> u64 {
+            rows.flat_map(|y| (0..picture.width()).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    picture
+                        .get_pixel(x, y)
+                        .0
+                        .iter()
+                        .map(|part| *part as u64)
+                        .sum::<u64>()
+                })
+                .sum()
+        };
+        let band = picture.height() / 5;
+        light(0..band) > light(picture.height() - band..picture.height()) * 2
+    }
+
     #[test]
-    fn a_generated_raw_file_holds_the_camera_notes_and_no_picture() {
+    fn a_generated_raw_file_holds_the_camera_notes_and_a_picture_to_show() {
         let details = details_of("IMG_0002.nef", &CAMERAS[2]);
 
         assert_eq!(
@@ -1145,7 +1274,77 @@ mod tests {
             Some((MOMENT as i64 * 1000, DateSource::Taken))
         );
         assert_eq!(details.camera_model.as_deref(), Some("NIKON D750"));
-        assert_eq!((details.width, details.height), (Some(6000), Some(4000)));
+        assert_eq!(details.lens.as_deref(), Some("24.0-70.0 mm f/2.8"));
+        // The size is the photo's, 24 megapixels or so, not that of the
+        // small picture stored for showing.
+        let (width, height) = (details.width.unwrap(), details.height.unwrap());
+        assert_eq!(width.max(height), 6000);
+        assert!(width.min(height) >= 3375);
+
+        // Every kind of RAW file, with the camera held each way.
+        for (number, name) in ["a.cr2", "a.nef", "a.arw", "a.dng"].iter().enumerate() {
+            let mut ways = std::collections::BTreeSet::new();
+            for random in 1..60 {
+                let (thumbnail, details) =
+                    thumbnail_of(name, random * 7 + number as u64).expect("no helper is needed");
+                let (width, height) = thumbnail.dimensions();
+                assert_eq!(width.max(height), 320, "{name}");
+                // Shown the right way up, whichever way it is stored.
+                let on_its_side = matches!(details.orientation, Some(6 | 8));
+                let stored = (details.width.unwrap(), details.height.unwrap());
+                assert_eq!(
+                    width > height,
+                    (stored.0 > stored.1) != on_its_side,
+                    "{name}: {stored:?} held {:?}",
+                    details.orientation
+                );
+                ways.extend(details.orientation);
+            }
+            assert_eq!(ways.into_iter().collect::<Vec<_>>(), [1, 6, 8], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_generated_iphone_photo_holds_the_camera_notes_and_a_real_picture() {
+        let mut shapes = std::collections::BTreeSet::new();
+        for random in 1..40 {
+            let Some((thumbnail, details)) = thumbnail_of("IMG_0002.heic", random) else {
+                return;
+            };
+            assert_eq!(
+                details.date,
+                Some((MOMENT as i64 * 1000, DateSource::Taken))
+            );
+            assert_eq!(details.camera_model.as_deref(), Some("iPhone 12"));
+            let (latitude, longitude) = (details.latitude.unwrap(), details.longitude.unwrap());
+            assert!((latitude - PLACES[0].0).abs() < 0.01, "{latitude}");
+            assert!((longitude - PLACES[0].1).abs() < 0.01, "{longitude}");
+
+            // Every scene comes out upright, whichever way it is stored.
+            assert!(sky_is_on_top(&thumbnail), "{:?}", details.orientation);
+            let stored = (details.width.unwrap(), details.height.unwrap());
+            let on_its_side = matches!(details.orientation, Some(6 | 8));
+            let (width, height) = thumbnail.dimensions();
+            assert_eq!(width > height, (stored.0 > stored.1) != on_its_side);
+            shapes.insert((stored, details.orientation));
+        }
+        // All six scenes turn up.
+        assert_eq!(shapes.len(), 6, "{shapes:?}");
+    }
+
+    #[test]
+    fn generated_files_of_the_less_common_kinds_are_real_pictures() {
+        for (name, size) in [
+            ("IMG_0002.avif", (320, 240)),
+            ("IMG_0002.jxl", (320, 240)),
+            ("IMG_0002.psd", (64, 48)),
+        ] {
+            let Some((thumbnail, details)) = thumbnail_of(name, 3) else {
+                continue;
+            };
+            assert_eq!(thumbnail.dimensions(), size, "{name}");
+            assert!(details.width.is_some(), "{name}");
+        }
     }
 
     #[test]
@@ -1181,10 +1380,10 @@ mod tests {
         let Some(helper) = development_helper().map(VideoHelper::new) else {
             return;
         };
-        let scenes = Scenes::draw(1);
+        let scenes = scenes();
         for name in ["MOV_0010.mp4", "MOV_0010.mov"] {
             let mut random = Random(3);
-            let mut bytes = contents(name, &scenes, &CAMERAS[1], PLACES[0], MOMENT, &mut random);
+            let mut bytes = contents(name, scenes, &CAMERAS[1], PLACES[0], MOMENT, &mut random);
             // As `fill` does, a few bytes of nothing after the end.
             bytes.extend_from_slice(&[0; 5]);
             let folder = tempfile::tempdir().unwrap();
@@ -1231,7 +1430,7 @@ mod tests {
 
     #[test]
     fn other_generated_files_hold_no_details() {
-        for name in ["IMG_0002.heic", "MOV_0010.avi", "IMG_0002.png"] {
+        for name in ["MOV_0010.avi", "IMG_0002.png", "IMG_0002.psd"] {
             let details = details_of(name, &CAMERAS[0]);
             assert_eq!(details.date, None, "{name}");
             assert_eq!(details.camera_model, None, "{name}");

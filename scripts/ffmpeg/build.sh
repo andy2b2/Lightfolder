@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Builds Lightfolder's video helper: a small copy of FFmpeg that can open
 # videos and hand back one frame, and nothing else (v1 plan, section 8).
+# It opens some still pictures the same way: iPhone photos (HEIC) and
+# their relations (AVIF), which are stored the way video is, and the
+# older kinds of picture FFmpeg reads (JPEG 2000, PCX, DPX and so on).
 #
 #   scripts/ffmpeg/build.sh linux     on Linux, for developing and testing
 #   scripts/ffmpeg/build.sh windows   on Linux, makes the Windows helper
@@ -20,8 +23,9 @@
 # - Sound, writing video, and the kinds of video that only work with one
 #   maker's hardware.
 #
-# What is in: every kind of video FFmpeg can open by itself, and every
-# container it can read (see "What is understood" below). One kind needs a
+# What is in: every kind of video and of still picture FFmpeg can open
+# by itself, and every container it can read (see "What is understood"
+# below). One kind needs a
 # second project's code: AV1, the newest web video, is opened by dav1d
 # from VideoLAN, which is built here from source too. Its licence (BSD,
 # two clauses) is one that may be combined with an LGPL FFmpeg.
@@ -59,6 +63,11 @@ DEMUXERS_LEFT_OUT=concat,dash,hls,imf,image2,rtp,rtsp,sap,sdp,webm_dash_manifest
 # not have, and FFmpeg's own AV1 reader, which only works with such
 # hardware and would otherwise be asked before dav1d.
 DECODERS_LEFT_OUT='_(v4l2m2m|mediacodec|mmal|qsv|rkmpp)$|^wrapped_avframe$'
+# What is done to the picture: it is shrunk and handed over as plain red,
+# green and blue. An iPhone photo is stored as dozens of small parts,
+# which are put side by side (xstack) and trimmed to the photo's own size
+# (crop).
+FILTERS=scale,format,null,xstack,crop
 
 platform="${1:-}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -164,7 +173,7 @@ build() {
       --enable-decoder="$(video_decoders),libdav1d" --disable-decoder=av1 \
       --enable-parsers \
       --enable-encoder=ppm --enable-muxer=image2pipe \
-      --enable-filter=scale,format,null \
+      --enable-filter="$FILTERS" \
       "$@" >configure.log 2>&1 ||
       { tail -n 30 configure.log >&2; fail "FFmpeg's configure failed for $name"; }
     grep -q '^License: LGPL version 2.1 or later$' configure.log ||

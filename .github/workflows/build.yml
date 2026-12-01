@@ -217,8 +217,10 @@ jobs:
       # than a laptop. They are set at about half of what those machines
       # manage, to catch a change that makes thumbnails much slower. The
       # 50,000-file library's thumbnails are made with its 5,000 videos
-      # included; the plan sets no target for videos, which are measured on
-      # their own as well, on Full HD video as a phone records it. That
+      # and 3,600 iPhone photos included, both opened by the helper program;
+      # the plan sets no target for videos, which are measured on their own
+      # as well, on Full HD video as a phone records it. So are iPhone
+      # photos of real size (12 megapixels) and camera RAW files. That
       # run's screenful limit is looser still, because some of its
       # screenfuls are nothing but videos, which are made two at a time. Each
       # result says in words whether the plan's own target was met. The
@@ -244,6 +246,7 @@ jobs:
             npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 6 --video-helper "${{ matrix.video-helper }}"
             npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k" --max-screenful-seconds 3
             npm run --silent thumbnail-benchmark -- videos --videos 200 --video-helper "${{ matrix.video-helper }}"
+            npm run --silent thumbnail-benchmark -- stills --photos 300 --video-helper "${{ matrix.video-helper }}"
             echo '```'
           } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 

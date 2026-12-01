@@ -14,6 +14,8 @@ src() {
 }
 $F $(src 320 240 5) -c:v libx264 -preset veryslow -crf 30 -g 2 -pix_fmt yuv420p "$out/phone.mp4"
 $F $(src 320 240 5) -c:v libx265 -preset medium -crf 32 -g 2 -x265-params log-level=error:keyint=2:min-keyint=2 -tag:v hvc1 -pix_fmt yuv420p "$out/phone-hevc.mov"
+# As newer phones record: ten bits for each colour (HDR).
+$F $(src 320 240 5) -c:v libx265 -preset medium -crf 32 -g 2 -x265-params log-level=error:keyint=2:min-keyint=2 -tag:v hvc1 -pix_fmt yuv420p10le "$out/phone-hdr.mov"
 $F $(src 320 240 5) -c:v mpeg4 -q:v 12 -g 2 "$out/old-camera.avi"
 $F $(src 320 240 2) -c:v mjpeg -q:v 14 "$out/camera-mjpeg.avi"
 $F $(src 320 240 5) -c:v wmv2 -q:v 12 -g 2 "$out/windows.wmv"

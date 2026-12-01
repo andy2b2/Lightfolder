@@ -33,7 +33,7 @@ use serde::Serialize;
 use crate::Result;
 use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
-use crate::media::{MediaKind, is_common_photo};
+use crate::media::{MediaKind, needs_helper};
 use crate::metadata::{Reader, Zone};
 use cache::{CacheLag, Made, ThumbCache};
 use picture::{LargePictures, MakeError, make_thumbnail};
@@ -77,9 +77,9 @@ pub enum ThumbState {
     /// The file's contents are online only (OneDrive, iCloud). It is never
     /// opened, because that would download it.
     Cloud,
-    /// A kind of file that has no thumbnails yet: iPhone HEIC photos and
-    /// camera RAW files. Videos too, if the helper program that opens them
-    /// is missing.
+    /// A file that cannot have a thumbnail as things stand: a video, an
+    /// iPhone HEIC photo or another kind that the helper program opens,
+    /// when the helper is missing.
     Unsupported,
 }
 
@@ -865,17 +865,20 @@ impl Thumbnailer {
         tiles_done && background_done
     }
 
-    /// Whether an item is of a kind that can have a thumbnail: a photo in
-    /// a common format, or a video when the helper program is at hand.
+    /// Whether an item is of a kind that can have a thumbnail: any photo
+    /// or video, but those the helper program opens only when the helper
+    /// is at hand.
     fn can_have_thumbnail(&self, name: &str, kind: MediaKind) -> bool {
-        match kind {
-            MediaKind::Photo => is_common_photo(name),
-            MediaKind::Video => self
+        let helped = match kind {
+            MediaKind::Photo => needs_helper(name),
+            MediaKind::Video => true,
+        };
+        !helped
+            || self
                 .options
                 .video
                 .as_ref()
-                .is_some_and(|helper| helper.works()),
-        }
+                .is_some_and(|helper| helper.works())
     }
 
     /// Videos go to the threads kept for them, if there are any.
@@ -1153,7 +1156,15 @@ impl Thumbnailer {
         let mut helper_missing = false;
         // A damaged file must not be able to take the app down with it.
         let made = panic::catch_unwind(AssertUnwindSafe(|| match video {
-            None => make_thumbnail(file, &self.large),
+            None => make_thumbnail(
+                file,
+                &item.name,
+                self.options
+                    .video
+                    .as_deref()
+                    .filter(|helper| helper.works()),
+                &self.large,
+            ),
             Some(helper) => {
                 // The length is usually in the index by now. When the
                 // thumbnail is wanted before the file's details were read,
@@ -1170,6 +1181,7 @@ impl Thumbnailer {
                     }
                     Err(VideoError::Disk(error)) => Err(MakeError::Disk(error)),
                     Err(VideoError::Video(problem)) => Err(MakeError::Picture(problem)),
+                    Err(VideoError::TooLarge) => Err(MakeError::Picture(String::new())),
                     Err(VideoError::Helper(_)) => {
                         helper_missing = true;
                         Err(MakeError::Picture(String::new()))
@@ -1188,7 +1200,8 @@ impl Thumbnailer {
                 };
             }
             // The helper could not be started. That is no fault of the
-            // video, so nothing is remembered against it.
+            // video or picture, so nothing is remembered against it.
+            Ok(Err(MakeError::NoHelper)) => return nothing_to_make(),
             Ok(Err(MakeError::Picture(_))) if helper_missing => return nothing_to_make(),
             Ok(Err(MakeError::Picture(_))) | Err(_) => None,
             Ok(Err(MakeError::TooLarge(bytes))) => {

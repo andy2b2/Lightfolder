@@ -27,16 +27,48 @@ impl MediaKind {
     }
 }
 
-/// The formats the core decodes itself (v1 plan, section 8).
+/// The kinds of picture that programs of every sort read and write, and
+/// the less common kinds the core's own picture library reads.
 const COMMON_PHOTO_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "png", "apng", "gif", "bmp", "tif", "tiff", "webp",
+    // Other names for JPEG and BMP, and two JPEGs in one file from
+    // cameras with two lenses (the first is shown).
+    "jpe", "jfif", "jif", "mpo", "dib",
+    // Icons, and kinds from other programs and other decades.
+    "ico", "tga", "icb", "vda", "vst", "pbm", "pgm", "ppm", "pnm", "pam", "qoi", "hdr", "exr",
 ];
 
-/// iPhone photos and camera RAW files. Listed now; their thumbnails arrive
-/// in a later milestone.
-const OTHER_PHOTO_EXTENSIONS: &[&str] = &[
-    "heic", "heif", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2", "raf",
+/// iPhone photos (HEIC), the same from cameras (HEIF, HIF), and AVIF.
+/// The helper program opens them.
+const HEIF_EXTENSIONS: &[&str] = &["heic", "heif", "hif", "heics", "heifs", "avif", "avifs"];
+
+/// Kinds with a reader of their own in the core: JPEG XL and Photoshop.
+const OWN_READER_EXTENSIONS: &[&str] = &["jxl", "psd", "psb"];
+
+/// Kinds only the helper program reads: JPEG 2000, and pictures from old
+/// paint programs, scanners, Macs, workstations, games and Kodak's Photo
+/// CD.
+const HELPER_PHOTO_EXTENSIONS: &[&str] = &[
+    "jp2", "j2k", "jpf", "jpx", "j2c", "jpc", "pcx", "sgi", "ras", "dpx", "pict", "pct", "pcd",
+    "xbm", "xpm", "xwd", "dds",
 ];
+
+/// Camera RAW files, from every maker in common use. The picture the
+/// camera stored inside is what is shown.
+const RAW_EXTENSIONS: &[&str] = &[
+    // Canon, Nikon, Sony.
+    "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "arq",
+    // Adobe's kind, which phones, drones, Leica, Pentax and others also
+    // write, and GoPro's variety of it.
+    "dng", "gpr",
+    // Olympus and OM System, Panasonic and Leica, Fujifilm, Pentax,
+    // Samsung, Sigma.
+    "orf", "ori", "rw2", "rwl", "raw", "raf", "pef", "srw", "x3f",
+    // Hasselblad, Phase One, Mamiya, Leaf, Epson, Minolta, Kodak.
+    "3fr", "fff", "iiq", "mef", "mos", "erf", "mrw", "dcr", "kdc",
+];
+
+const TARGA_EXTENSIONS: &[&str] = &["tga", "icb", "vda", "vst"];
 
 /// What phones, cameras and camcorders record, what video programs save,
 /// and what came from the web, from DVDs and from television over the
@@ -48,32 +80,57 @@ const VIDEO_EXTENSIONS: &[&str] = &[
     "rm", "rmvb", "tod", "ts", "vob", "wtv",
 ];
 
+/// The part of a file name after its last dot, if the name has one and
+/// something before it.
+fn extension_of(file_name: &str) -> Option<&str> {
+    let (stem, extension) = file_name.rsplit_once('.')?;
+    (!stem.is_empty()).then_some(extension)
+}
+
+fn has_extension_in(file_name: &str, list: &[&str]) -> bool {
+    extension_of(file_name).is_some_and(|extension| {
+        list.iter()
+            .any(|listed| extension.eq_ignore_ascii_case(listed))
+    })
+}
+
 /// Says whether a file name is a photo, a video, or neither.
 pub fn media_kind(file_name: &str) -> Option<MediaKind> {
-    let (stem, extension) = file_name.rsplit_once('.')?;
-    if stem.is_empty() || extension.len() > 4 {
-        return None;
-    }
-    let extension = extension.to_ascii_lowercase();
-    let extension = extension.as_str();
-    if COMMON_PHOTO_EXTENSIONS.contains(&extension) || OTHER_PHOTO_EXTENSIONS.contains(&extension) {
+    let photo = [
+        COMMON_PHOTO_EXTENSIONS,
+        HEIF_EXTENSIONS,
+        OWN_READER_EXTENSIONS,
+        HELPER_PHOTO_EXTENSIONS,
+        RAW_EXTENSIONS,
+    ]
+    .iter()
+    .any(|list| has_extension_in(file_name, list));
+    if photo {
         Some(MediaKind::Photo)
-    } else if VIDEO_EXTENSIONS.contains(&extension) {
+    } else if has_extension_in(file_name, VIDEO_EXTENSIONS) {
         Some(MediaKind::Video)
     } else {
         None
     }
 }
 
-/// Says whether a file name is a photo in one of the common formats, the
-/// ones that can have a thumbnail today.
-pub fn is_common_photo(file_name: &str) -> bool {
-    file_name.rsplit_once('.').is_some_and(|(stem, extension)| {
-        !stem.is_empty()
-            && COMMON_PHOTO_EXTENSIONS
-                .iter()
-                .any(|common| extension.eq_ignore_ascii_case(common))
-    })
+/// Says whether a file name is that of a camera RAW file.
+pub fn is_camera_raw(file_name: &str) -> bool {
+    has_extension_in(file_name, RAW_EXTENSIONS)
+}
+
+/// Says whether a file name is that of a TGA picture, which has nothing
+/// else to be known by.
+pub(crate) fn is_targa(file_name: &str) -> bool {
+    has_extension_in(file_name, TARGA_EXTENSIONS)
+}
+
+/// Says whether a photo of this name is of a kind that only the helper
+/// program can open. (A file's contents have the last word on its kind;
+/// this is for knowing beforehand, without opening anything.)
+pub fn needs_helper(file_name: &str) -> bool {
+    has_extension_in(file_name, HEIF_EXTENSIONS)
+        || has_extension_in(file_name, HELPER_PHOTO_EXTENSIONS)
 }
 
 #[cfg(test)]
@@ -85,6 +142,10 @@ mod tests {
         for name in [
             "a.jpg", "a.JPEG", "a.png", "a.gif", "a.bmp", "a.tiff", "a.webp", "a.HEIC", "a.cr2",
             "a.cr3", "a.nef", "a.arw", "a.dng", "a.orf", "a.rw2", "a.raf",
+            // Added with the wider support for still pictures.
+            "a.heif", "a.HIF", "a.avif", "a.heics", "a.jxl", "a.psd", "a.PSB", "a.ico", "a.tga",
+            "a.ppm", "a.jp2", "a.pcx", "a.jfif", "a.mpo", "a.exr", "a.pef", "a.srw", "a.x3f",
+            "a.3fr", "a.iiq", "a.CRW", "a.nrw", "a.mrw", "a.kdc", "a.erf", "a.rwl", "a.fff",
         ] {
             assert_eq!(media_kind(name), Some(MediaKind::Photo), "{name}");
         }
@@ -95,6 +156,22 @@ mod tests {
         ] {
             assert_eq!(media_kind(name), Some(MediaKind::Video), "{name}");
         }
+    }
+
+    #[test]
+    fn kinds_that_need_something_special_are_told_by_name() {
+        assert!(is_camera_raw("IMG_0001.CR2"));
+        assert!(is_camera_raw("a.dng"));
+        assert!(!is_camera_raw("a.tif"));
+        assert!(!is_camera_raw("cr2"));
+        assert!(is_targa("a.TGA"));
+        assert!(!is_targa("a.jpg"));
+        assert!(needs_helper("IMG_0001.HEIC"));
+        assert!(needs_helper("a.avif"));
+        assert!(needs_helper("a.jp2"));
+        assert!(!needs_helper("a.jpg"));
+        assert!(!needs_helper("a.cr2"));
+        assert!(!needs_helper("a.psd"));
     }
 
     #[test]

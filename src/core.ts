@@ -88,8 +88,9 @@ export interface ItemDetails {
  * - `cloud`: the file's contents are online only (OneDrive, iCloud).
  *   Lightfolder never downloads it; the thumbnail is made once the file is
  *   on this computer.
- * - `unsupported`: a kind of file that has no thumbnails yet (iPhone HEIC
- *   photos and camera RAW files).
+ * - `unsupported`: a kind of file that cannot have a thumbnail as things
+ *   stand: a video, an iPhone HEIC photo or another kind that the helper
+ *   program opens, when the helper is missing.
  */
 export type ThumbState =
   | "ready"
