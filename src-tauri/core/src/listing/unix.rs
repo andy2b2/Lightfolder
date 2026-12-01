@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::{FileEntry, FolderListing, is_dot_name};
+use super::{FileEntry, FolderListing, Subfolder, is_dot_name};
 use crate::media::media_kind;
 
 pub fn list_folder(folder: &Path) -> io::Result<FolderListing> {
@@ -25,7 +25,8 @@ pub fn list_folder(folder: &Path) -> io::Result<FolderListing> {
 
         if file_type.is_dir() {
             if !is_hidden_folder(&entry) {
-                listing.subfolders.push(name);
+                let file_id = entry.metadata().ok().map(|metadata| metadata.ino());
+                listing.subfolders.push(Subfolder { name, file_id });
             }
         } else if file_type.is_file() {
             let Some(kind) = media_kind(&name) else {

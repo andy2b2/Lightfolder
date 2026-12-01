@@ -28,12 +28,19 @@ pub struct FileEntry {
     pub file_id: Option<u64>,
 }
 
+/// A subfolder worth looking into. Its file id survives a rename on the same disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subfolder {
+    pub name: String,
+    pub file_id: Option<u64>,
+}
+
 #[derive(Debug, Default)]
 pub struct FolderListing {
     /// The photos and videos directly inside the folder.
     pub files: Vec<FileEntry>,
-    /// The names of the subfolders worth looking into.
-    pub subfolders: Vec<String>,
+    /// The subfolders worth looking into.
+    pub subfolders: Vec<Subfolder>,
 }
 
 /// Lists the photos, videos, and subfolders directly inside `folder`.
@@ -119,8 +126,21 @@ mod tests {
         let mut listing = list_folder(folder.path()).unwrap();
 
         assert_eq!(names(&listing), ["a.jpg", "b.png"]);
-        listing.subfolders.sort();
-        assert_eq!(listing.subfolders, ["Empty", "Lisbon"]);
+        listing.subfolders.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(
+            listing
+                .subfolders
+                .iter()
+                .map(|folder| folder.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Empty", "Lisbon"]
+        );
+        assert!(
+            listing
+                .subfolders
+                .iter()
+                .all(|folder| folder.file_id.is_some())
+        );
     }
 
     #[test]
@@ -257,7 +277,14 @@ mod tests {
 
         let listing = list_folder(folder.path()).unwrap();
 
-        assert_eq!(listing.subfolders, ["Visible"]);
+        assert_eq!(
+            listing
+                .subfolders
+                .iter()
+                .map(|folder| folder.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Visible"]
+        );
     }
 
     #[test]

@@ -302,6 +302,15 @@ input[type="range"] {
   font-size: 12px;
 }
 
+.folder-setting {
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
 .scan-failed {
   color: var(--danger);
   user-select: text;

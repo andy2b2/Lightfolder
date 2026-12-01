@@ -125,6 +125,29 @@ pub fn add_folder(window: Window, state: State<'_, AppState>) -> Result<AddFolde
         .map_err(|error| error.to_string())
 }
 
+/// Scan once or watch always. Watched folders are checked at every start.
+#[tauri::command]
+pub fn set_library_folder_watch(
+    state: State<'_, AppState>,
+    library_folder_id: i64,
+    watch: bool,
+) -> Result<(), String> {
+    library(&state)?
+        .set_watch(library_folder_id, watch)
+        .map_err(|error| error.to_string())
+}
+
+/// Lists a library folder again now.
+#[tauri::command]
+pub fn rescan_library_folder(
+    state: State<'_, AppState>,
+    library_folder_id: i64,
+) -> Result<(), String> {
+    library(&state)?
+        .rescan(library_folder_id)
+        .map_err(|error| error.to_string())
+}
+
 /// Forgets a library folder. Nothing on disk is touched.
 #[tauri::command]
 pub fn remove_library_folder(

@@ -108,6 +108,14 @@ const MIGRATIONS: &[&str] = &[
         AND lower(substr(name, -4)) NOT IN ('.jpg', '.png', '.gif', '.bmp', '.tif')
         AND lower(substr(name, -5)) NOT IN ('.jpeg', '.webp', '.tiff');
     ",
+    // Version 6: a folder is watched and caught up at each start, unless it
+    // is set to scan once. A folder that cannot be listed is marked offline
+    // and nothing is removed from it. A folder's file id joins a rename.
+    "
+    ALTER TABLE library_folders ADD COLUMN watch INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE library_folders ADD COLUMN offline INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE folders ADD COLUMN file_id INTEGER;
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;

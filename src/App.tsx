@@ -7,6 +7,8 @@ import {
   onSaveProgress,
   type SaveProgress,
   removeLibraryFolder,
+  rescanLibraryFolder,
+  setLibraryFolderWatch,
   type AppInfo,
   type LibraryFolder,
   type Sort,
@@ -164,6 +166,20 @@ function Window({ saved }: { saved: Settings }) {
     }
   }
 
+  const onSetWatch = useCallback(
+    (libraryFolder: LibraryFolder, watch: boolean) => {
+      void setLibraryFolderWatch(libraryFolder.id, watch).catch((error) =>
+        setNotice(`The folder's setting could not be changed. ${String(error)}`),
+      );
+    },
+    [],
+  );
+  const onRescan = useCallback((libraryFolder: LibraryFolder) => {
+    void rescanLibraryFolder(libraryFolder.id).catch((error) =>
+      setNotice(`The folder could not be checked. ${String(error)}`),
+    );
+  }, []);
+
   async function onConfirmRemove() {
     if (!removing) return;
     const libraryFolderId = removing.id;
@@ -260,6 +276,8 @@ function Window({ saved }: { saved: Settings }) {
             startClosed={saved.closedFolders}
             onOpen={onOpenView}
             onRemove={setRemoving}
+            onSetWatch={onSetWatch}
+            onRescan={onRescan}
           />
         </aside>
 

@@ -158,6 +158,24 @@ test("removing a folder asks first, says the files stay, and can be cancelled", 
   expect(callsTo(core, "remove_library_folder")).toHaveLength(0);
 });
 
+test("a library folder can be set to scan once, and checked again now", async () => {
+  const core = fakeCore(scannedLibrary);
+  render(<App />);
+  await screen.findByText("51,204 items");
+
+  fireEvent.click(screen.getByRole("button", { name: "Watch always" }));
+  fireEvent.click(screen.getByRole("button", { name: "Rescan now" }));
+
+  await waitFor(() => {
+    expect(callsTo(core, "set_library_folder_watch")).toEqual([
+      ["set_library_folder_watch", { libraryFolderId: 1, watch: false }],
+    ]);
+    expect(callsTo(core, "rescan_library_folder")).toEqual([
+      ["rescan_library_folder", { libraryFolderId: 1 }],
+    ]);
+  });
+});
+
 test("confirming removes that folder from the library", async () => {
   const core = fakeCore(scannedLibrary);
   render(<App />);

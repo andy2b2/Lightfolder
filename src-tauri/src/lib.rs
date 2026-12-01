@@ -86,6 +86,8 @@ pub fn run() {
             commands::app_info,
             commands::get_library,
             commands::add_folder,
+            commands::set_library_folder_watch,
+            commands::rescan_library_folder,
             commands::remove_library_folder,
             commands::get_view_items,
             commands::get_item_details,
