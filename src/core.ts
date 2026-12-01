@@ -40,6 +40,11 @@ export interface LibraryFolder {
   watch?: boolean;
   /** The folder could not be listed. Nothing was removed. */
   offline?: boolean;
+  /**
+   * How a watched folder is kept current. "timed" is a network share,
+   * checked every 15 minutes. Absent in older snapshots.
+   */
+  pace?: "live" | "timed";
   scan: ScanStatus;
   folders: Folder[];
 }

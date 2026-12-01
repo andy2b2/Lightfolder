@@ -461,3 +461,16 @@ test("closing a folder of a long tree keeps the rows below it in step", async ()
   ]);
   expect(rowNames(list)).toHaveLength(40);
 });
+
+test("a watched folder says whether it is live or checked on a timer", async () => {
+  fakeCore({
+    ...library,
+    libraryFolders: [
+      { ...library.libraryFolders[0], pace: "live" },
+      { ...library.libraryFolders[1], pace: "timed" },
+    ],
+  });
+  render(<App />);
+  expect(await screen.findByText("Watching live.")).toBeTruthy();
+  expect(screen.getByText("Checking every 15 minutes.")).toBeTruthy();
+});
