@@ -8,8 +8,11 @@ publish = false
 [dependencies]
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 dunce = "1.0.5"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp", "ico", "tga", "pnm", "qoi", "hdr", "exr"] }
 jpeg-decoder = { version = "0.3.2", default-features = false }
+# JPEG XL, in Rust throughout. Without its own threads: the thumbnail
+# maker already works on as many pictures at once as there are processors.
+jxl-oxide = { version = "0.12.6", default-features = false, features = ["image"] }
 memchr = "2.8.3"
 nom-exif = { version = "3.8.0", default-features = false }
 # The readers `image` uses for PNG and TIFF, used directly to read a giant

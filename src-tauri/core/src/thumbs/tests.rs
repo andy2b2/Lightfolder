@@ -388,6 +388,8 @@ fn the_whole_library_is_done_in_the_background() {
         ("2019/b.jpg", picture(400, 300, [30, 200, 30])),
         ("2019/Lisbon/c.JPG", picture(400, 300, [30, 30, 200])),
         ("2019/clip.mp4", b"not looked at".to_vec()),
+        // An iPhone photo, which is for the helper program; there is
+        // none here.
         ("2019/phone.heic", b"not looked at".to_vec()),
     ]);
     let thumbnailer = fixture.thumbnailer(3, true);
@@ -1199,7 +1201,6 @@ fn the_whole_library_includes_its_videos() {
         ("2019/b.jpg", picture(400, 300, [30, 200, 30])),
         ("2019/clip.mp4", clip_bytes("phone.mp4")),
         ("2019/Lisbon/tape.mts", clip_bytes("camcorder.mts")),
-        ("2019/phone.heic", b"not looked at".to_vec()),
     ]);
     if !fixture.with_videos() {
         return;
@@ -1222,6 +1223,195 @@ fn the_whole_library_includes_its_videos() {
         fixture.last_progress(),
         Some(Progress { done: 4, total: 4 })
     );
+    thumbnailer.shutdown();
+}
+
+/// One of the still pictures kept with the tests.
+fn still_bytes(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("assets/stills")
+        .join(name);
+    std::fs::read(path).unwrap()
+}
+
+type NamedFile = (&'static str, Vec<u8>);
+
+/// A library with one of each of the less common kinds of still picture:
+/// those the helper opens, and those the core reads itself.
+fn uncommon_stills() -> (Vec<NamedFile>, [&'static str; 3], [&'static str; 5]) {
+    use crate::stills::raw::tests as raw_files;
+    let files = vec![
+        ("IMG_0001.HEIC", still_bytes("phone.heic")),
+        ("2019/picture.avif", still_bytes("picture.avif")),
+        ("2019/scan.jp2", still_bytes("other.jp2")),
+        (
+            "2019/IMG_0002.CR2",
+            raw_files::ordinary(raw_files::Shape::ORDINARY),
+        ),
+        ("2019/phone.dng", raw_files::phone()),
+        ("2019/DSCF0003.RAF", raw_files::fujifilm()),
+        ("2019/Lisbon/poster.psd", still_bytes("layers.psd")),
+        ("2019/Lisbon/new.jxl", still_bytes("bare.jxl")),
+    ];
+    (
+        files,
+        ["IMG_0001.HEIC", "picture.avif", "scan.jp2"],
+        [
+            "IMG_0002.CR2",
+            "phone.dng",
+            "DSCF0003.RAF",
+            "poster.psd",
+            "new.jxl",
+        ],
+    )
+}
+
+#[test]
+fn the_whole_library_includes_iphone_photos_raw_files_and_the_rest() {
+    let (files, helped, read_here) = uncommon_stills();
+    let mut fixture = Fixture::new(&files);
+    if !fixture.with_videos() {
+        return;
+    }
+    let thumbnailer = fixture.thumbnailer(2, true);
+
+    thumbnailer.wait_until_idle();
+
+    for name in helped.iter().chain(&read_here) {
+        let jpeg = thumbnailer.picture(fixture.id(name)).unwrap();
+        let jpeg = jpeg.unwrap_or_else(|| panic!("{name} has no thumbnail"));
+        assert_eq!(&jpeg[..2], [0xFF, 0xD8], "{name}");
+    }
+    assert_eq!(thumbnailer.progress(), Progress { done: 8, total: 8 });
+    // What was made is kept: nothing is opened a second time.
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+    let opened_before = fixture.disk.opened().len();
+    assert_eq!(opened_before, 8);
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.disk.opened().len(), opened_before);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn without_the_helper_its_kinds_of_picture_are_not_opened_and_the_rest_are_made() {
+    let (files, helped, read_here) = uncommon_stills();
+    let fixture = Fixture::new(&files);
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+
+    for name in read_here {
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_some(),
+            "{name}"
+        );
+    }
+    let ids = helped.map(|name| fixture.id(name));
+    assert_eq!(
+        states_once_settled(&thumbnailer, &ids),
+        in_order(ids.map(|id| (id, ThumbState::Unsupported)))
+    );
+    let mut opened = fixture.disk.opened();
+    opened.sort();
+    let mut expected = read_here.to_vec();
+    expected.sort();
+    assert_eq!(opened, expected);
+    assert_eq!(thumbnailer.progress(), Progress { done: 5, total: 5 });
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_helper_that_cannot_be_started_leaves_iphone_photos_as_they_were() {
+    let (files, helped, read_here) = uncommon_stills();
+    let mut fixture = Fixture::new(&files);
+    fixture.video = Some(Arc::new(VideoHelper::new(
+        fixture.folder.path().join("no-such-program"),
+    )));
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+
+    let ids = helped.map(|name| fixture.id(name));
+    assert_eq!(
+        states_once_settled(&thumbnailer, &ids),
+        in_order(ids.map(|id| (id, ThumbState::Unsupported)))
+    );
+    for name in read_here {
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_some(),
+            "{name}"
+        );
+    }
+    thumbnailer.wait_until_idle();
+    let progress = thumbnailer.progress();
+    assert_eq!(progress.done, progress.total);
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // Nothing was remembered against them: with the helper back, each
+    // gets its thumbnail.
+    if !fixture.with_videos() {
+        return;
+    }
+    let thumbnailer = fixture.thumbnailer(1, true);
+    thumbnailer.wait_until_idle();
+    for name in helped {
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_some(),
+            "{name}"
+        );
+    }
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn cloud_only_files_of_the_newer_kinds_are_never_opened_either() {
+    let (files, helped, read_here) = uncommon_stills();
+    let mut fixture = Fixture::new(&files);
+    let with_helper = fixture.with_videos();
+    let names: Vec<&str> = helped.iter().chain(&read_here).copied().collect();
+    for name in &names {
+        fixture.disk.mark_cloud_only(name);
+    }
+    let ids: Vec<u32> = names.iter().map(|name| fixture.id(name)).collect();
+
+    // Asked for as tiles on screen, and as the whole library in the
+    // background, twice over.
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.request(&ids, &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+    thumbnailer.request(&ids, &[], None).unwrap();
+    thumbnailer.wait_until_idle();
+
+    // Every way to a file's contents goes through the disk, which hands
+    // out nothing for a cloud-only file.
+    assert_eq!(fixture.disk.opened(), [] as [&str; 0], "nothing was opened");
+    let mut expected: Vec<_> = ids.iter().map(|id| (*id, ThumbState::Cloud)).collect();
+    expected.sort_by_key(|(id, _)| *id);
+    assert_eq!(states_once_settled(&thumbnailer, &ids), expected);
+    for id in &ids {
+        assert_eq!(thumbnailer.picture(*id).unwrap(), None);
+    }
+    thumbnailer.shutdown();
+    drop(thumbnailer);
+
+    // Once a file is on this computer, its thumbnail appears.
+    for name in &names {
+        fixture.disk.download(name);
+    }
+    let thumbnailer = fixture.thumbnailer(2, true);
+    thumbnailer.wait_until_idle();
+    let made = if with_helper {
+        &names[..]
+    } else {
+        &read_here[..]
+    };
+    for name in made {
+        assert!(
+            thumbnailer.picture(fixture.id(name)).unwrap().is_some(),
+            "{name}"
+        );
+    }
     thumbnailer.shutdown();
 }
 

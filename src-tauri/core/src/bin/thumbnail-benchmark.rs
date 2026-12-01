@@ -417,7 +417,8 @@ fn camera(
         for original in &originals {
             let file = fs::File::open(original).map_err(|error| error.to_string())?;
             let started = Instant::now();
-            make_thumbnail(file, &large).map_err(|error| format!("{error:?}"))?;
+            make_thumbnail(file, "photo.jpg", None, &large)
+                .map_err(|error| format!("{error:?}"))?;
             alone.push(started.elapsed().as_secs_f64() * 1000.0);
         }
     }

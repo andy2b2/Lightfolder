@@ -164,7 +164,7 @@ build() {
       --enable-decoder="$(video_decoders),libdav1d" --disable-decoder=av1 \
       --enable-parsers \
       --enable-encoder=ppm --enable-muxer=image2pipe \
-      --enable-filter=scale,format,null \
+      --enable-filter=scale,format,null,xstack,crop \
       "$@" >configure.log 2>&1 ||
       { tail -n 30 configure.log >&2; fail "FFmpeg's configure failed for $name"; }
     grep -q '^License: LGPL version 2.1 or later$' configure.log ||

@@ -1,11 +1,14 @@
 //! Thumbnails of videos: one frame, taken about a tenth of the way in so
 //! that a black opening is not what the tile shows (v1 plan, section 8).
+//! And of the kinds of still picture the same program opens: iPhone
+//! photos (HEIC), AVIF, JPEG 2000 and a number of older kinds.
 //!
 //! The frame is fetched by a helper program that ships beside the app: a
-//! small build of FFmpeg, started once for each video. Two things keep the
-//! helper from ever causing a download of a cloud-only file:
+//! small build of FFmpeg, started once for each video or picture. Two
+//! things keep the helper from ever causing a download of a cloud-only
+//! file:
 //!
-//! - It is never told where a video is. The core opens the file itself,
+//! - It is never told where a file is. The core opens the file itself,
 //!   through the one door that keeps cloud-only files shut (`disk`), and
 //!   hands the helper the open file to read.
 //! - The helper is built without the ability to open a file by name (see
@@ -34,9 +37,14 @@ const MOST_MESSAGE_BYTES: u64 = 256 * 1024;
 /// Shrinks the frame so that its long side is at most 320 pixels, never
 /// enlarging it. Some cameras store pixels that are not square ("sar" is
 /// how much wider than tall each one is), so the width is corrected first.
+/// Then asks for one byte for each of red, green and blue: left to
+/// itself, the helper hands back two for a video or picture that holds
+/// finer shades (the "HDR" videos of newer phones among them), which is
+/// not what is read here.
 const SHRINK: &str = "scale=\
     w='max(1,round(iw*sar*min(1,320/max(iw*sar,ih))))':\
-    h='max(1,round(ih*min(1,320/max(iw*sar,ih))))'";
+    h='max(1,round(ih*min(1,320/max(iw*sar,ih))))',\
+    format=rgb24";
 
 #[derive(Debug)]
 pub enum VideoError {
@@ -47,6 +55,9 @@ pub enum VideoError {
     /// No frame could be had from the file. Trying again would give the
     /// same answer.
     Video(String),
+    /// The picture is larger than the helper was allowed to open. Only
+    /// for still pictures.
+    TooLarge,
 }
 
 /// A video's thumbnail and what was learned about the video on the way.
@@ -67,8 +78,34 @@ pub struct VideoHelper {
     missing: AtomicBool,
 }
 
+/// Which picture of a file is wanted from the helper, and how it is to be
+/// made small.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Still {
+    /// The file's picture, made to fit a thumbnail by the helper. For
+    /// every kind of picture but one put together from parts.
+    Fitted,
+    /// The file's main picture at exactly this size. An iPhone photo is
+    /// stored as a grid of small parts, and the helper cannot work out
+    /// the fit for one of those by itself.
+    Main { width: u32, height: u32 },
+    /// The picture the file knows by this number, as it is stored and
+    /// not turned: its top left corner of `stored` pixels, which leaves
+    /// out the padding some cameras add, made exactly `width` by
+    /// `height`. For a picture stored whole, and for the small copy
+    /// some files keep beside the main picture.
+    Item {
+        item: u32,
+        stored: (u32, u32),
+        width: u32,
+        height: u32,
+    },
+}
+
 /// What came of running the helper once.
 struct Look {
+    /// The helper said the picture is larger than it was allowed to open.
+    too_large: bool,
     frame: Option<RgbImage>,
     length_ms: Option<u64>,
 }
@@ -130,6 +167,69 @@ impl VideoHelper {
         }
     }
 
+    /// Fetches a still picture from `file`, at thumbnail size and
+    /// upright. `most_pixels` is the largest picture the helper may open.
+    pub(crate) fn still(
+        &self,
+        file: &File,
+        which: Still,
+        most_pixels: u64,
+    ) -> Result<RgbImage, VideoError> {
+        let mut before = vec![
+            "-max_pixels".to_owned(),
+            most_pixels.clamp(1, i32::MAX as u64).to_string(),
+        ];
+        let size = |width: u32, height: u32| {
+            [
+                "-s".to_owned(),
+                format!("{width}x{height}"),
+                "-pix_fmt".to_owned(),
+                "rgb24".to_owned(),
+            ]
+        };
+        let after: Vec<String> = match which {
+            Still::Fitted => vec!["-vf".to_owned(), SHRINK.to_owned()],
+            Still::Main { width, height } => size(width, height).into(),
+            Still::Item {
+                item,
+                stored,
+                width,
+                height,
+            } => {
+                before.push("-noautorotate".to_owned());
+                vec![
+                    "-map".to_owned(),
+                    format!("0:#{item}"),
+                    "-vf".to_owned(),
+                    format!(
+                        "crop=w='min(iw,{})':h='min(ih,{})':x=0:y=0,scale={width}:{height},format=rgb24",
+                        stored.0, stored.1
+                    ),
+                ]
+            }
+        };
+        let looked = self.run(file, &before, &after, Instant::now() + self.limit);
+        match looked {
+            Ok(Look {
+                frame: Some(frame), ..
+            }) => Ok(frame),
+            Ok(Look { too_large, .. }) => match first_byte(file) {
+                Ok(()) if too_large => Err(VideoError::TooLarge),
+                Ok(()) => Err(VideoError::Video("no picture could be read".into())),
+                Err(error) => Err(VideoError::Disk(error)),
+            },
+            Err(VideoError::Helper(error)) => {
+                self.missing.store(true, Ordering::Relaxed);
+                Err(VideoError::Helper(error))
+            }
+            Err(VideoError::Video(problem)) => match first_byte(file) {
+                Ok(()) => Err(VideoError::Video(problem)),
+                Err(error) => Err(VideoError::Disk(error)),
+            },
+            Err(error) => Err(error),
+        }
+    }
+
     fn frame_of(
         &self,
         file: &File,
@@ -165,6 +265,29 @@ impl VideoHelper {
 
     /// Runs the helper once, asking for the frame `at_ms` into the video.
     fn look(&self, file: &File, at_ms: u64, deadline: Instant) -> Result<Look, VideoError> {
+        let mut before = Vec::new();
+        if at_ms > 0 {
+            // To the nearest earlier point the video can be entered at,
+            // rather than playing forward from there to the exact moment.
+            before.extend([
+                "-ss".to_owned(),
+                format!("{}.{:03}", at_ms / 1000, at_ms % 1000),
+                "-noaccurate_seek".to_owned(),
+            ]);
+        }
+        let after = ["-vf".to_owned(), SHRINK.to_owned()];
+        self.run(file, &before, &after, deadline)
+    }
+
+    /// Runs the helper once on `file`. `before` is what it is told about
+    /// reading the file, and `after` about the picture to hand back.
+    fn run(
+        &self,
+        file: &File,
+        before: &[String],
+        after: &[String],
+        deadline: Instant,
+    ) -> Result<Look, VideoError> {
         // The helper reads from the file's start. Its copy of the open file
         // shares one place in the file with this one, so winding this one
         // back winds back both.
@@ -176,33 +299,23 @@ impl VideoHelper {
             "-nostdin",
             "-hide_banner",
             "-nostats",
-            // Two videos are worked on at a time; each keeps to one
-            // processor, so the window and the photos are not starved.
+            // Each run keeps to one processor, so the window and the
+            // other thumbnails are not starved.
             "-filter_threads",
             "1",
             "-threads",
             "1",
         ]);
-        if at_ms > 0 {
-            // To the nearest earlier point the video can be entered at,
-            // rather than playing forward from there to the exact moment.
-            command.args([
-                "-ss",
-                &format!("{}.{:03}", at_ms / 1000, at_ms % 1000),
-                "-noaccurate_seek",
-            ]);
-        }
+        command.args(before);
+        // "fd:" is the file handed over as the helper's input.
+        command.args(["-i", "fd:"]);
+        command.args(after);
         command.args([
-            // "fd:" is the file handed over as the helper's input.
-            "-i",
-            "fd:",
             "-frames:v",
             "1",
             "-an",
             "-sn",
             "-dn",
-            "-vf",
-            SHRINK,
             "-f",
             "image2pipe",
             "-c:v",
@@ -242,9 +355,11 @@ impl VideoHelper {
         if !finished {
             return Err(VideoError::Video("the video took too long to open".into()));
         }
+        let messages = String::from_utf8_lossy(&messages);
         Ok(Look {
+            too_large: messages.contains("exceeds specified max pixel count"),
             frame: frame_in(&picture),
-            length_ms: length_in(&String::from_utf8_lossy(&messages)),
+            length_ms: length_in(&messages),
         })
     }
 }
@@ -452,6 +567,8 @@ mod tests {
         for (name, size) in [
             ("phone.mp4", (320, 240)),
             ("phone-hevc.mov", (320, 240)),
+            // As newer phones record: ten bits for each colour.
+            ("phone-hdr.mov", (320, 240)),
             ("old-camera.avi", (320, 240)),
             ("camera-mjpeg.avi", (320, 240)),
             ("windows.wmv", (320, 240)),
