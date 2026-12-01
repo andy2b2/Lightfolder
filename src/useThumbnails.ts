@@ -38,6 +38,7 @@ export function useThumbnails(
   visible: ItemRange,
   nearby: ItemRange,
   folderId: number | null,
+  paused = false,
 ): (id: number) => ThumbInfo | undefined {
   const [fetcher] = useState(() => new ThumbnailFetcher());
   // Re-draws the grid each time thumbnails arrive.
@@ -47,13 +48,17 @@ export function useThumbnails(
   const { first, end } = visible;
   const { first: nearbyFirst, end: nearbyEnd } = nearby;
   useEffect(() => {
+    if (paused) {
+      fetcher.pause();
+      return;
+    }
     fetcher.want({
       view,
       visible: { first, end },
       nearby: { first: nearbyFirst, end: nearbyEnd },
       folderId,
     });
-  }, [fetcher, view, first, end, nearbyFirst, nearbyEnd, folderId]);
+  }, [fetcher, view, first, end, nearbyFirst, nearbyEnd, folderId, paused]);
 
   return fetcher.thumbOf;
 }
@@ -106,6 +111,13 @@ class ThumbnailFetcher {
   want(wanted: Wanted) {
     this.wanted = wanted;
     this.ask();
+  }
+
+  /** Stops asking. Used while the full-window view is up, so its filmstrip is the one asking. */
+  pause() {
+    this.wanted = null;
+    if (this.recheck !== null) clearTimeout(this.recheck);
+    this.recheck = null;
   }
 
   private ask(again = false) {

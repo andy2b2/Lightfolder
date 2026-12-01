@@ -1137,6 +1137,65 @@ test("a video that cannot be opened says why", async () => {
   ).toBeInTheDocument();
 });
 
+test("Enter or Space opens the selected photo fitted to the window, and Esc returns", async () => {
+  await openSkiing();
+  const grid = screen.getByRole("listbox");
+
+  fireEvent.mouseDown(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  fireEvent.keyDown(grid, { key: "Enter" });
+
+  const dialog = await screen.findByRole("dialog", { name: "IMG_0009.jpg" });
+  expect(dialog.querySelector(".viewer-photo")).toHaveAttribute(
+    "src",
+    expect.stringContaining("view://localhost/9-"),
+  );
+  expect(dialog).toHaveTextContent("9 of 12");
+
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  expect(screen.getByRole("dialog", { name: "IMG_0011.jpg" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("option", { name: "IMG_0009.jpg" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  fireEvent.keyDown(grid, { key: " " });
+  expect(await screen.findByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+});
+
+test("a video in the full-window view shows its thumbnail and opens in the default player", async () => {
+  const core = await openSkiing();
+  const grid = screen.getByRole("listbox");
+
+  fireEvent.mouseDown(screen.getByRole("option", { name: "MOV_0010.mp4, video" }));
+  fireEvent.keyDown(grid, { key: "Enter" });
+
+  const dialog = await screen.findByRole("dialog", { name: "MOV_0010.mp4" });
+  expect(dialog.querySelector(".viewer-photo")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open in default player" }));
+  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(1));
+  expect(callsTo(core, "open_original")[0][1]).toEqual({ id: 10 });
+});
+
+test("an online-only photo is shown full-window without being opened", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = () => "cloud";
+  });
+  const grid = screen.getByRole("listbox");
+
+  fireEvent.mouseDown(await screen.findByRole("option", { name: /^IMG_0009\.jpg/ }));
+  fireEvent.keyDown(grid, { key: "Enter" });
+
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.querySelector(".viewer-photo")).toBeNull();
+  expect(dialog).toHaveTextContent("online only");
+  expect(dialog.querySelector("[src*='view:']")).toBeNull();
+});
+
 test("a photo that cannot be opened says why", async () => {
   await openSkiing((core) => {
     core.openOriginalProblem = "C:\\Pictures\\IMG_0009.jpg is no longer there.";

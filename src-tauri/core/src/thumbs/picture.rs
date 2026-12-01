@@ -391,8 +391,8 @@ fn open_raw(mut file: File, large: &LargePictures, side: u32) -> Result<Opened, 
     let held = found.orientation.and_then(Orientation::from_exif);
     let Some(stored) = found.best(side).copied() else {
         let record = found.sensor.as_ref().ok_or_else(nothing)?;
-        let picture = raw::develop(&mut file, record, &found.colour, side)
-            .map_err(MakeError::from_io)?;
+        let picture =
+            raw::develop(&mut file, record, &found.colour, side).map_err(MakeError::from_io)?;
         return Ok(Opened::at_its_own_size(
             DynamicImage::ImageRgb8(picture),
             held.unwrap_or(Orientation::NoTransforms),
@@ -544,8 +544,9 @@ fn open_heif(
         // Cameras pad their small copies; twice over is room enough.
         let most_pixels = pixels(copy.width, copy.height).saturating_mul(2);
         let needed = most_pixels.saturating_mul(HELPER_BYTES_A_PIXEL);
-        let copied =
-            large.with_helper_room(Some(needed), || helper.still(&file, which, most_pixels, side));
+        let copied = large.with_helper_room(Some(needed), || {
+            helper.still(&file, which, most_pixels, side)
+        });
         match copied {
             Ok(frame) => return Ok(turned(frame)),
             // A small copy that cannot be opened is no reason to give up
@@ -563,7 +564,9 @@ fn open_heif(
     let most_pixels = pixels(described.width, described.height).saturating_mul(2);
     let look = |which: Still| {
         large
-            .with_helper_room(Some(needed), || helper.still(&file, which, most_pixels, side))
+            .with_helper_room(Some(needed), || {
+                helper.still(&file, which, most_pixels, side)
+            })
             .map_err(|error| from_helper(error, large))
     };
     match described.single {

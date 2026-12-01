@@ -350,6 +350,24 @@ export function thumbnailUrl(id: number, version: number): string {
   return `${convertFileSrc(String(id), "thumb")}?v=${version}`;
 }
 
+/** Long sides a full-window picture is made at, so a resize does not make a new one for every pixel. */
+const VIEW_SIDES = [1024, 1600, 2048, 2560, 3200, 3840];
+
+/** How many pixels on its long side the picture for this window should be. */
+export function viewSide(): number {
+  const long = Math.max(window.innerWidth, window.innerHeight) * (window.devicePixelRatio || 1);
+  return VIEW_SIDES.find((side) => side >= long) ?? 3840;
+}
+
+/**
+ * The address the full-window view loads one photo from. The core answers
+ * it, and never opens a file whose contents are online only.
+ */
+export function viewUrl(id: number, side: number): string {
+  // One path piece: a slash would be encoded and the core would not see two parts.
+  return convertFileSrc(`${id}-${side}`, "view");
+}
+
 /**
  * How a moving picture (an animated GIF, WebP or PNG) is played in its
  * tile. The core makes a "film" of it: its pictures, made small, side by

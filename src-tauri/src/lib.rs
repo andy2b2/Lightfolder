@@ -30,6 +30,8 @@ const THUMBNAIL_SCHEME: &str = "thumb";
 /// plays in its tile, is loaded from an address that starts with this
 /// name, and `serve_animation` answers.
 const ANIMATION_SCHEME: &str = "anim";
+/// A picture fitted to the window, loaded as `view://localhost/<id>/<side>`.
+const VIEW_SCHEME: &str = "view";
 
 pub struct AppState {
     /// The library, or why it could not be opened.
@@ -63,6 +65,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol(THUMBNAIL_SCHEME, serve_thumbnail)
         .register_asynchronous_uri_scheme_protocol(ANIMATION_SCHEME, serve_animation)
+        .register_asynchronous_uri_scheme_protocol(VIEW_SCHEME, serve_view)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::get_library,
@@ -272,6 +275,51 @@ fn serve_animation(
     });
 }
 
+/// Answers a request for the picture shown in the full-window view.
+/// `view://localhost/1234-1600` is item 1234 at 1600 pixels on its long side.
+fn serve_view(
+    context: UriSchemeContext<'_, tauri::Wry>,
+    request: tauri::http::Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let asked = window_request(request.uri().path());
+    let thumbnailer = context
+        .app_handle()
+        .try_state::<AppState>()
+        .and_then(|state| state.thumbnailer.clone().ok());
+    tauri::async_runtime::spawn_blocking(move || {
+        use lightfolder_core::thumbs::WindowView;
+        let view = match (asked, thumbnailer) {
+            (Some((id, side)), Some(thumbnailer)) => thumbnailer.for_the_window(id, side).ok(),
+            _ => None,
+        };
+        let response = match view {
+            Some(WindowView::Picture(picture)) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, picture.mime)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body((*picture.bytes).clone()),
+            Some(WindowView::Cloud) => Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Vec::new()),
+            _ => Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Vec::new()),
+        };
+        if let Ok(response) = response {
+            responder.respond(response);
+        }
+    });
+}
+
+/// Item number and picture size from `view://localhost/<id>-<side>`.
+fn window_request(path: &str) -> Option<(u32, u32)> {
+    let (id, side) = path.trim_start_matches('/').split_once('-')?;
+    Some((id.parse().ok()?, side.parse().ok()?))
+}
+
 /// The item number at the end of a thumbnail's address.
 fn thumbnail_id(path: &str) -> Option<u32> {
     path.trim_start_matches('/').parse().ok()
@@ -285,6 +333,9 @@ mod tests {
     fn the_item_number_is_read_from_a_thumbnail_address() {
         assert_eq!(thumbnail_id("/1234"), Some(1234));
         assert_eq!(thumbnail_id("/0"), Some(0));
+        assert_eq!(window_request("/12-1600"), Some((12, 1600)));
+        assert_eq!(window_request("/12"), None);
+        assert_eq!(window_request("/12-1600-no"), None);
         for bad in [
             "/",
             "",

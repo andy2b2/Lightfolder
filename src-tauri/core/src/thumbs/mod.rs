@@ -17,6 +17,7 @@ mod giant;
 pub mod picture;
 mod quick_jpeg;
 pub mod video;
+mod window;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Seek};
@@ -227,6 +228,9 @@ pub struct Thumbnailer {
     options: ThumbnailerOptions,
     large: LargePictures,
     films: Films,
+    /// The last few pictures made for the full-window view, so that
+    /// stepping back to one does not make it again.
+    windows: Mutex<VecDeque<KeptWindow>>,
     step_times: StepTimes,
     state: Mutex<State>,
     /// Wakes the worker threads when there is something to do.
@@ -239,6 +243,28 @@ pub struct Thumbnailer {
 /// What a kept film is named by: its item, and the file's size and
 /// modified time, so that a changed file gets a new film.
 type FilmKey = (u32, i64, i64);
+
+/// What the full-window view asked for: the item, the file's size and
+/// modified time, and the size of picture asked for.
+type WindowKey = (u32, i64, i64, u32);
+
+struct KeptWindow {
+    key: WindowKey,
+    bytes: Arc<Vec<u8>>,
+    mime: &'static str,
+}
+
+/// A picture for the full-window view, or why there is not one.
+pub enum WindowView {
+    /// Bytes the window can show, and their type (`image/jpeg` and so on).
+    Picture(window::WindowPicture),
+    /// The file is online only. It was not opened.
+    Cloud,
+    /// Opening it would use more memory than is safe.
+    TooLarge,
+    /// There is nothing to show: it has gone, or it could not be read.
+    Unavailable,
+}
 
 /// The films of the moving pictures played last (see `animation`).
 #[derive(Default)]
@@ -518,6 +544,7 @@ impl Thumbnailer {
                 None => LargePictures::default(),
             },
             films: Films::default(),
+            windows: Mutex::new(VecDeque::new()),
             step_times: StepTimes::default(),
             state: Mutex::new(State {
                 photos: Queue::default(),
@@ -727,6 +754,83 @@ impl Thumbnailer {
     /// An item's thumbnail as JPEG bytes, if it has one.
     pub fn picture(&self, id: u32) -> Result<Option<Vec<u8>>> {
         self.cache.picture(id)
+    }
+
+    /// The picture to show for one photo in the full-window view.
+    ///
+    /// A file that is online only is never opened: that would download it.
+    /// A video is not opened either; the window shows its thumbnail.
+    pub fn for_the_window(&self, id: u32, side: u32) -> Result<WindowView> {
+        let Some(item) = self.item_file(id)? else {
+            return Ok(WindowView::Unavailable);
+        };
+        if item.kind != MediaKind::Photo {
+            return Ok(WindowView::Unavailable);
+        }
+        // The file's marks only. Opening it would download an online-only file.
+        if self.options.disk.is_cloud_only(&item.path).unwrap_or(true) {
+            return Ok(WindowView::Cloud);
+        }
+        let side = side.clamp(picture::THUMBNAIL_SIDE, picture::MOST_WINDOW_SIDE);
+        let key = (id, item.size, item.modified_ns, side);
+        if let Some(kept) = self.kept_window(key) {
+            return Ok(WindowView::Picture(kept));
+        }
+        let file = match self.options.disk.open(&item.path) {
+            Ok(Opened::File(file)) => file,
+            Ok(Opened::CloudOnly) => return Ok(WindowView::Cloud),
+            Err(error) if disk::download_was_refused(&error) => return Ok(WindowView::Cloud),
+            Err(_) => return Ok(WindowView::Unavailable),
+        };
+        let helper = self
+            .options
+            .video
+            .as_deref()
+            .filter(|helper| helper.works());
+        let made = panic::catch_unwind(AssertUnwindSafe(|| {
+            window::open_for_the_window(file, &item.name, helper, &self.large, side)
+        }));
+        match made {
+            Ok(Ok(picture)) => {
+                self.keep_window(key, &picture);
+                Ok(WindowView::Picture(picture))
+            }
+            Ok(Err(MakeError::TooLarge(_))) => Ok(WindowView::TooLarge),
+            Ok(Err(MakeError::Disk(error))) if disk::download_was_refused(&error) => {
+                Ok(WindowView::Cloud)
+            }
+            _ => Ok(WindowView::Unavailable),
+        }
+    }
+
+    fn kept_window(&self, key: WindowKey) -> Option<window::WindowPicture> {
+        let kept = self
+            .windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.iter()
+            .rev()
+            .find(|item| item.key == key)
+            .map(|item| window::WindowPicture {
+                bytes: Arc::clone(&item.bytes),
+                mime: item.mime,
+            })
+    }
+
+    fn keep_window(&self, key: WindowKey, picture: &window::WindowPicture) {
+        let mut kept = self
+            .windows
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.retain(|item| item.key != key);
+        kept.push_back(KeptWindow {
+            key,
+            bytes: Arc::clone(&picture.bytes),
+            mime: picture.mime,
+        });
+        while kept.len() > 4 {
+            kept.pop_front();
+        }
     }
 
     /// The film of a moving picture, for the grid to play in its tile
