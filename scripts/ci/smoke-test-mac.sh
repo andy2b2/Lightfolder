@@ -344,7 +344,8 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
   # so that a run in which the app fell behind the keys can be told from
   # one in which it kept up: how long the keys took, how much work the app
   # and the web engine did meanwhile, a picture of where the app had got
-  # to, and what each of the app's threads was doing just afterwards.
+  # to, and what each thread of the app and of the web engine's helper
+  # programs was doing just afterwards.
   round_of_paging() {
     local pages=$(( $1 * 500 )) began took app_before web_before app_used web_used sampling=""
     app_before=$(processor_seconds 'MacOS/lightfolder$')
@@ -354,7 +355,15 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
     took=$(( $(date +%s) - began ))
     if [ -n "${MENU_SCREENSHOTS:-}" ]; then
       mkdir -p "$MENU_SCREENSHOTS"
-      (sudo -n sample lightfolder 2 -file "$MENU_SCREENSHOTS/threads-after-$pages-pages.txt" >/dev/null 2>&1 || true) &
+      (
+        ps -A -o pid=,etime=,time=,pcpu=,args= | grep -E 'MacOS/lightfolder$|com[.]apple[.]WebKit' | cut -c1-200 \
+          > "$MENU_SCREENSHOTS/programs-after-$pages-pages.txt" || true
+        sudo -n sample lightfolder 2 -file "$MENU_SCREENSHOTS/threads-after-$pages-pages.txt" >/dev/null 2>&1 &
+        for helper in $(pgrep -f 'com[.]apple[.]WebKit' || true); do
+          sudo -n sample "$helper" 2 -file "$MENU_SCREENSHOTS/threads-after-$pages-pages-web-engine-$helper.txt" >/dev/null 2>&1 &
+        done
+        wait
+      ) &
       sampling=$!
     fi
     sleep 3
@@ -366,6 +375,11 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
     if [ -n "${MENU_SCREENSHOTS:-}" ]; then
       screencapture -x "$MENU_SCREENSHOTS/after-$pages-pages.png" || true
     fi
+    # A round that keeps up costs the web engine 13 to 15 seconds of work
+    # on these machines. When the grid once stopped answering (it was
+    # waiting for a helper program of the web engine that kept closing),
+    # a round cost it under a second, and only a few of the keys arrived.
+    [ "$web_used" -ge 3 ] || fail "Lightfolder did not keep up with the Page Down key: the web engine did only $web_used seconds of work in a round of 500. See the pictures and the lists of threads uploaded by this job."
   }
 
   # In rounds, to show whether memory keeps growing or levels off.
@@ -374,6 +388,11 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
       round_of_paging "$round" || fail "Could not press Page Down in round $round."
     done
     pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself while paging through the grid."
+    if pgrep -f 'com[.]apple[.]WebKit[.]GPU' >/dev/null; then
+      note "The web engine's helper program for canvases and video is running; Lightfolder is not meant to need it"
+    else
+      note "The web engine's helper program for canvases and video was never needed"
+    fi
     if [ -n "${GRID_PAGED_SCREENSHOT_PATH:-}" ]; then
       screencapture -x "$GRID_PAGED_SCREENSHOT_PATH" || echo "warning: could not take a picture after paging" >&2
     fi
