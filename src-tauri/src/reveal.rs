@@ -1,5 +1,6 @@
-//! Shows a file in the computer's file manager: opens the folder it is in,
-//! with the file selected. The file itself is not opened.
+//! Hands a file to the system, as the file manager would: shows it there,
+//! in its folder and selected, or opens it in the program for its kind.
+//! Lightfolder itself does not open the file either way.
 
 use std::io;
 use std::path::Path;
@@ -13,6 +14,18 @@ pub const FILE_MANAGER: &str = if cfg!(windows) {
     "The file manager"
 };
 
+/// Opens the file in the program this computer uses for its kind, which
+/// is what double-clicking it in the file manager does. The system is
+/// given the file's name and does the rest.
+pub fn open_with_its_program(path: &Path) -> io::Result<()> {
+    // Windows is given the path as Explorer would write it.
+    #[cfg(windows)]
+    let path = std::path::PathBuf::from(plain_windows_path(&path.to_string_lossy()));
+    open::that_detached(path)
+}
+
+/// Shows the file in the file manager: opens the folder it is in, with
+/// the file selected.
 #[cfg(windows)]
 pub fn reveal(path: &Path) -> io::Result<()> {
     let plain = plain_windows_path(&path.to_string_lossy());

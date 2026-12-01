@@ -73,7 +73,7 @@ pub fn run() {
             commands::request_thumbnails,
             commands::get_animation,
             commands::get_item_properties,
-            commands::open_video,
+            commands::open_original,
             commands::open_web_page,
             commands::save_copy,
             commands::show_in_folder,

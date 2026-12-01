@@ -7,6 +7,7 @@
 // Steps, done in order:
 //     click <across> <down>       left click; both are fractions of the window, 0 to 1
 //     rightclick <across> <down>  right click at that point
+//     doubleclick <across> <down> left double-click at that point
 //     key <name>                  one of: down, up, home, end, return, escape, f5, a letter or digit
 //                                 or "=", each optionally after "cmd+" and "shift+"
 //     type <text>                 types the text
@@ -72,6 +73,23 @@ func press(_ button: CGMouseButton, at point: CGPoint) {
     }
 }
 
+// Two presses close together, the second marked as the second of a pair,
+// which is how the Mac tells a double-click from two clicks.
+func doubleClick(at point: CGPoint) {
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left)?
+        .post(tap: .cghidEventTap)
+    usleep(100_000)
+    for count in 1...2 {
+        for kind in [CGEventType.leftMouseDown, CGEventType.leftMouseUp] {
+            let event = CGEvent(
+                mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .left)
+            event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+            event?.post(tap: .cghidEventTap)
+            usleep(40_000)
+        }
+    }
+}
+
 // The numbers the Mac's keyboard gives its keys.
 let keyCodes: [String: CGKeyCode] = [
     "down": 125, "up": 126, "home": 115, "end": 119, "return": 36, "escape": 53, "f5": 96,
@@ -125,6 +143,8 @@ while !steps.isEmpty {
         press(.left, at: point(next("a point"), next("a point")))
     case "rightclick":
         press(.right, at: point(next("a point"), next("a point")))
+    case "doubleclick":
+        doubleClick(at: point(next("a point"), next("a point")))
     case "key":
         key(next("a key"))
     case "type":

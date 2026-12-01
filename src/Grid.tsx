@@ -13,7 +13,7 @@ import { flushSync } from "react-dom";
 import { usePlaying } from "./animations";
 import Film from "./Film";
 import {
-  openVideo,
+  openOriginal,
   saveCopy,
   showInFolder,
   thumbnailUrl,
@@ -189,14 +189,16 @@ export default function Grid({
     }
   }
 
-  // Double-clicking a video hands it to the computer's video player.
+  // Double-clicking a tile opens the original file in the computer's
+  // program for that kind of file, as Explorer or Finder would.
   function onDoubleClick(event: MouseEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
     const tile = (event.target as Element).closest<HTMLElement>("[data-index]");
     if (!tile) return;
     const id = ids[Number(tile.dataset.index)];
-    if (detailsOf(id)?.kind !== "video") return;
-    openVideo(id).catch((error) =>
-      onNotice(`The video could not be opened. ${String(error)}`),
+    const what = detailsOf(id)?.kind === "video" ? "video" : "photo";
+    openOriginal(id).catch((error) =>
+      onNotice(`The ${what} could not be opened. ${String(error)}`),
     );
   }
 
@@ -379,10 +381,11 @@ export default function Grid({
 }
 
 const CLOUD_NOTE =
-  "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer.";
+  "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer. If you double-click it, the program that opens it will have it downloaded.";
 const WENT_ONLINE_NOTE =
-  "This file is online only now (OneDrive or iCloud). Its thumbnail was made while the file was on this computer. Lightfolder does not download it.";
-const UNREADABLE_NOTE = "Lightfolder could not read this file as a picture.";
+  "This file is online only now (OneDrive or iCloud). Its thumbnail was made while the file was on this computer. Lightfolder does not download it. If you double-click it, the program that opens it will have it downloaded.";
+const UNREADABLE_NOTE =
+  "Lightfolder could not read this file as a picture. Another program may: double-click it to open it in the one your computer uses for this kind of file.";
 const TOO_LARGE_NOTE =
   "This picture is too large to open with the memory this computer has, so it has no thumbnail. The file itself is fine.";
 const UNREADABLE_VIDEO_NOTE =
