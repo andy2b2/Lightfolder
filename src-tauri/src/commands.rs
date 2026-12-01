@@ -193,6 +193,9 @@ pub struct AnimationInfo {
     /// The size of one picture, in pixels.
     pub width: u32,
     pub height: u32,
+    /// Around each picture in the film its edge is repeated, this many
+    /// pixels wide.
+    pub margin: u32,
     /// How long each picture is shown, in thousandths of a second, row by
     /// row. After the last comes the first again.
     pub delays_ms: Vec<u32>,
@@ -205,6 +208,7 @@ impl AnimationInfo {
             rows: film.rows,
             width: film.width,
             height: film.height,
+            margin: film.margin,
             delays_ms: film.delays_ms.clone(),
         }
     }
@@ -508,12 +512,13 @@ mod tests {
             rows: 2,
             width: 320,
             height: 180,
+            margin: 4,
             delays_ms: vec![100, 100, 40, 100, 250],
         };
         assert_eq!(
             serde_json::to_value(AnimationInfo::of(&film)).unwrap(),
             serde_json::json!({
-                "columns": 3, "rows": 2, "width": 320, "height": 180,
+                "columns": 3, "rows": 2, "width": 320, "height": 180, "margin": 4,
                 "delaysMs": [100, 100, 40, 100, 250]
             })
         );

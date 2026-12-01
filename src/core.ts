@@ -361,6 +361,12 @@ export interface AnimationInfo {
   width: number;
   height: number;
   /**
+   * Around each picture in the film its own edge is repeated, this many
+   * pixels wide, so that a picture shown larger or smaller than it is
+   * takes no colour from its neighbour.
+   */
+  margin: number;
+  /**
    * How long each picture is shown, in thousandths of a second, row by
    * row. After the last comes the first again.
    */

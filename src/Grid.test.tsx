@@ -706,37 +706,21 @@ const playingTiles = () =>
   tiles().filter((tile) => tile.querySelector(".tile-animation") !== null);
 const positionsPlaying = () =>
   playingTiles().map((tile) => Number(tile.getAttribute("aria-posinset")));
-/** The picture a tile's moving picture is drawn on, and the film it is drawn from. */
+/** The opening a tile's moving picture shows through, and the film behind it. */
 const movingPictureOf = (tile: HTMLElement) =>
-  tile.querySelector<HTMLCanvasElement>(".tile-animation");
+  tile.querySelector<HTMLElement>(".tile-animation");
 const filmOf = (tile: HTMLElement) =>
   tile.querySelector<HTMLImageElement>(".tile-film");
 /** Lets this much time pass, and the window catch up with it. */
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
-
-/**
- * The test browser cannot draw. This stands in for the drawing surface and
- * notes which part of the film was drawn each time: [left, top, width,
- * height] in the film, then [width, height] drawn.
- */
-function watchDrawing() {
-  const drawn: number[][] = [];
-  const getContext = vi
-    .spyOn(HTMLCanvasElement.prototype, "getContext")
-    .mockImplementation(function (this: HTMLCanvasElement) {
-      return {
-        canvas: this,
-        drawImage: (_film: unknown, ...numbers: number[]) => {
-          drawn.push(numbers);
-        },
-      } as unknown as CanvasRenderingContext2D;
-    } as unknown as typeof HTMLCanvasElement.prototype.getContext);
-  return { drawn, stop: () => getContext.mockRestore() };
-}
+/** Where a film lies behind its opening: left and top, in pixels. */
+const placeOf = (film: HTMLElement) => [
+  parseFloat(film.style.left),
+  parseFloat(film.style.top),
+];
 
 test("a moving picture plays in its tile once it has been on screen a moment, over its still thumbnail", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const drawing = watchDrawing();
   try {
     const core = await openSkiing((core) => {
       core.animatedOf = (item) => item.id === 4;
@@ -755,18 +739,18 @@ test("a moving picture plays in its tile once it has been on screen a moment, ov
     ]);
     const film = filmOf(gif)!;
     expect(film).toHaveAttribute("src", "anim://localhost/4?v=1");
-    expect(film).not.toBeVisible();
     // The still thumbnail stays underneath, and is what shows until the
     // film has loaded.
     expect(imageOf(gif)).toHaveAttribute("src", "thumb://localhost/4?v=1");
     const moving = movingPictureOf(gif)!;
     expect(moving).not.toHaveClass("playing");
-    expect(drawing.drawn).toHaveLength(0);
+    // The film is an ordinary picture on the page, not drawn on a canvas.
+    expect(gif.querySelector("canvas")).toBeNull();
 
     fireEvent.load(film);
 
-    // The pictures are twice as wide as tall. They are laid exactly over
-    // the thumbnail: across the middle of the 154 pixel square.
+    // The pictures are twice as wide as tall. The opening lies exactly
+    // over the thumbnail: across the middle of the 154 pixel square.
     expect(moving).toHaveClass("playing");
     // The film is held on to for as long as the tile plays.
     expect(film).toHaveAttribute("src", "anim://localhost/4?v=1");
@@ -776,25 +760,28 @@ test("a moving picture plays in its tile once it has been on screen a moment, ov
       width: "154px",
       height: "77px",
     });
-    // The film holds four pictures of 400 by 200, two in a row. Each is
-    // drawn in turn for a tenth of a second, and then the first again.
-    expect(drawing.drawn).toEqual([[0, 0, 400, 200, 0, 0, 154, 77]]);
-    await pass(100);
-    await pass(100);
-    await pass(100);
-    await pass(100);
-    expect(drawing.drawn.map(([left, top]) => [left, top])).toEqual([
-      [0, 0],
-      [400, 0],
-      [0, 200],
-      [400, 200],
-      [0, 0],
+    // The film holds four pictures of 400 by 200, two in a row, each
+    // with a margin of 4 pixels around it. Shown at 154 by 77 the margin
+    // is 2 pixels, so each picture takes 158 by 81 of the film.
+    expect(film).toHaveStyle({ width: "316px", height: "162px" });
+    // Each picture shows in turn for a tenth of a second, and then the
+    // first again.
+    const places = [placeOf(film)];
+    for (let turn = 0; turn < 4; turn++) {
+      await pass(100);
+      places.push(placeOf(film));
+    }
+    expect(places).toEqual([
+      [-2, -2],
+      [-160, -2],
+      [-2, -83],
+      [-160, -83],
+      [-2, -2],
     ]);
 
     // No other tile plays anything.
     expect(playingTiles()).toEqual([gif]);
   } finally {
-    drawing.stop();
     vi.useRealTimers();
   }
 });

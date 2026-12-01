@@ -5,7 +5,8 @@
 //! every picture of a moving picture opened out in memory, hundreds of
 //! megabytes for a screenful. Instead the pictures are made small here
 //! and laid side by side in one JPEG, a "film", of a size that is known
-//! beforehand; the grid shows one of them at a time.
+//! beforehand; the grid shows one of them at a time, by sliding the film
+//! along behind an opening the size of the tile's picture.
 //!
 //! Only files small enough to play cheaply are played; a larger one keeps
 //! its still thumbnail, as do all the others. Telling which is which opens
@@ -28,9 +29,16 @@ pub const MOST_PIXELS: u64 = 800 * 800;
 /// A file with more pictures in it than this is not played: a minute at
 /// ten a second.
 pub const MOST_PICTURES: u32 = 600;
-/// All the pictures of one film together have no more pixels than this,
-/// so that a film on screen takes about 8 MB of memory at most.
+/// All the pictures of one film together, margins included, have no more
+/// pixels than this, so that a film on screen takes about 8 MB of memory
+/// at most.
 pub const FILM_PIXELS: u64 = 2_000_000;
+/// Around each picture in a film its own edge is repeated, this many
+/// pixels wide. The grid shows a film larger or smaller than it is, and
+/// a picture drawn at another size takes a little colour from whatever
+/// lies beside it; this way that is more of the same picture, never the
+/// edge of its neighbour.
+pub const MARGIN: u32 = 4;
 /// The pictures of a film with many of them are made smaller to fit, but
 /// not smaller than this on their long side; beyond that, pictures are
 /// left out instead.
@@ -293,6 +301,10 @@ pub struct Film {
     /// The size of one picture in the film, in pixels.
     pub width: u32,
     pub height: u32,
+    /// Around each picture its edge is repeated, this many pixels wide
+    /// (see `MARGIN`): the film is `columns` times `width` and twice this
+    /// across, and likewise down.
+    pub margin: u32,
     /// How long each picture is shown, in thousandths of a second, in the
     /// order they lie in: along the first row, then the next. After the
     /// last comes the first again.
@@ -312,6 +324,12 @@ struct Fit {
     pictures: u32,
 }
 
+/// The pixels one picture of this size takes up in a film, with its
+/// margin.
+fn pixels_in_film(width: u32, height: u32) -> u64 {
+    u64::from(width + 2 * MARGIN) * u64::from(height + 2 * MARGIN)
+}
+
 /// Pictures are made the size of a thumbnail, never larger than they are.
 /// If the film would have too many pixels they are made smaller, down to
 /// `SMALLEST_SIDE`; if it still would, pictures are left out evenly.
@@ -325,7 +343,7 @@ fn fit(found: Found) -> Fit {
     };
     let pixels = |side: u32| {
         let (width, height) = size(side);
-        u64::from(width) * u64::from(height)
+        pixels_in_film(width, height)
     };
     let fits = |side: u32| u64::from(found.pictures) * pixels(side) <= FILM_PIXELS;
 
@@ -371,11 +389,9 @@ pub fn make_film(contents: &[u8]) -> Option<Film> {
         .ceil() as u32)
         .clamp(1, fit.pictures);
     let rows = fit.pictures.div_ceil(columns);
-    let mut film = RgbImage::from_pixel(
-        columns * fit.width,
-        rows * fit.height,
-        image::Rgb([255, 255, 255]),
-    );
+    // The room one picture takes, with its margin.
+    let (across, down) = (fit.width + 2 * MARGIN, fit.height + 2 * MARGIN);
+    let mut film = RgbImage::from_pixel(columns * across, rows * down, image::Rgb([255, 255, 255]));
     let mut delays_ms: Vec<u32> = Vec::with_capacity(fit.pictures as usize);
 
     for (index, picture) in pictures.take(MOST_PICTURES as usize).enumerate() {
@@ -402,19 +418,29 @@ pub fn make_film(contents: &[u8]) -> Option<Film> {
         } else {
             imageops::thumbnail(&picture, fit.width, fit.height)
         };
-        let (left, top) = (
-            (place % columns) * fit.width,
-            (place / columns) * fit.height,
-        );
+        let (left, top) = ((place % columns) * across, (place / columns) * down);
         for (x, y, pixel) in small.enumerate_pixels() {
             // See-through parts go on white, as in the still thumbnail.
             let [red, green, blue, alpha] = pixel.0.map(u32::from);
             let on_white = |colour: u32| ((colour * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
             film.put_pixel(
-                left + x,
-                top + y,
+                left + MARGIN + x,
+                top + MARGIN + y,
                 image::Rgb([on_white(red), on_white(green), on_white(blue)]),
             );
+        }
+        // The margin: the nearest pixel of the picture, repeated.
+        for y in 0..down {
+            for x in 0..across {
+                let nearest = (
+                    x.clamp(MARGIN, MARGIN + fit.width - 1),
+                    y.clamp(MARGIN, MARGIN + fit.height - 1),
+                );
+                if nearest != (x, y) {
+                    let colour = *film.get_pixel(left + nearest.0, top + nearest.1);
+                    film.put_pixel(left + x, top + y, colour);
+                }
+            }
         }
         delays_ms.push(shown_ms);
     }
@@ -423,13 +449,14 @@ pub fn make_film(contents: &[u8]) -> Option<Film> {
     }
     // Fewer pictures than the file said: the rows left empty are cut off.
     let rows = (delays_ms.len() as u32).div_ceil(columns);
-    let film = imageops::crop_imm(&film, 0, 0, columns * fit.width, rows * fit.height).to_image();
+    let film = imageops::crop_imm(&film, 0, 0, columns * across, rows * down).to_image();
     Some(Film {
         jpeg: picture::encode(film).ok()?,
         columns,
         rows,
         width: fit.width,
         height: fit.height,
+        margin: MARGIN,
         delays_ms,
     })
 }
@@ -664,19 +691,24 @@ mod tests {
         }
     }
 
-    /// The colour in the middle of one picture of a film.
-    fn colour_at(film: &Film, picture: u32) -> [u8; 3] {
+    /// A film's JPEG opened, and the room one picture takes in it with
+    /// its margin.
+    fn opened(film: &Film) -> (RgbImage, u32, u32) {
         let opened = image::load_from_memory(&film.jpeg).unwrap().to_rgb8();
+        let (across, down) = (film.width + 2 * film.margin, film.height + 2 * film.margin);
         assert_eq!(
             (opened.width(), opened.height()),
-            (film.columns * film.width, film.rows * film.height)
+            (film.columns * across, film.rows * down)
         );
+        (opened, across, down)
+    }
+
+    /// The colour in the middle of one picture of a film.
+    fn colour_at(film: &Film, picture: u32) -> [u8; 3] {
+        let (opened, across, down) = opened(film);
         let (column, row) = (picture % film.columns, picture / film.columns);
         opened
-            .get_pixel(
-                column * film.width + film.width / 2,
-                row * film.height + film.height / 2,
-            )
+            .get_pixel(column * across + across / 2, row * down + down / 2)
             .0
     }
 
@@ -711,6 +743,40 @@ mod tests {
                 close_to(colour_at(&film, picture as u32), colour),
                 "picture {picture}: {:?}",
                 colour_at(&film, picture as u32)
+            );
+        }
+    }
+
+    #[test]
+    fn each_picture_of_a_film_has_its_own_edge_repeated_around_it() {
+        // Red, then green: side by side in the film.
+        let gif = gif_with(
+            40,
+            40,
+            &[([250, 20, 20], 255), ([20, 250, 20], 255)],
+            &[100; 2],
+        );
+        let film = make_film(&gif).unwrap();
+        assert_eq!((film.columns, film.rows, film.margin), (2, 1, MARGIN));
+
+        // The margins around the red picture are red all the way to the
+        // green picture's own margin, and to the film's edges. (A JPEG
+        // smudges colours a little where they meet, so the pixel next to
+        // the join is left out.)
+        let (opened, across, down) = opened(&film);
+        assert_eq!((across, down), (40 + 2 * MARGIN, 40 + 2 * MARGIN));
+        for (x, y, colour) in [
+            (0, 0, [250, 20, 20]),
+            (0, down - 1, [250, 20, 20]),
+            (across / 2, 0, [250, 20, 20]),
+            (across - 3, down / 2, [250, 20, 20]),
+            (across + 2, down / 2, [20, 250, 20]),
+            (2 * across - 1, down - 1, [20, 250, 20]),
+        ] {
+            let found = opened.get_pixel(x, y).0;
+            assert!(
+                found.iter().zip(colour).all(|(a, b)| a.abs_diff(b) <= 40),
+                "at {x}, {y}: {found:?}"
             );
         }
     }
@@ -788,7 +854,8 @@ mod tests {
             found(320, 320, 20),
         ] {
             let fit = fit(found);
-            let pixels = u64::from(fit.width) * u64::from(fit.height) * u64::from(fit.pictures);
+            // Margins and all.
+            let pixels = pixels_in_film(fit.width, fit.height) * u64::from(fit.pictures);
             assert!(pixels <= FILM_PIXELS, "{found:?} {fit:?}");
             assert!(fit.pictures >= 2, "{found:?} {fit:?}");
             assert!(
@@ -810,17 +877,18 @@ mod tests {
         let film = make_film(&gif).unwrap();
 
         assert_eq!((film.width, film.height), (120, 120));
-        // 138 pictures of that size fit; every third is kept.
-        assert_eq!(film.delays_ms.len(), 134);
-        assert!(film.delays_ms[..133].iter().all(|ms| *ms == 150));
+        // 122 pictures of that size fit, with their margins; every fourth
+        // is kept.
+        assert_eq!(film.delays_ms.len(), 100);
+        assert!(film.delays_ms.iter().all(|ms| *ms == 200));
         assert_eq!(film.delays_ms.iter().sum::<u32>(), 400 * 50);
-        // The fourth picture kept is the tenth of the file.
+        // The fourth picture kept is the thirteenth of the file.
         assert!(
-            close_to(colour_at(&film, 3), [9, 100, 100]),
+            close_to(colour_at(&film, 3), [12, 100, 100]),
             "{:?}",
             colour_at(&film, 3)
         );
-        let pixels = u64::from(film.width) * u64::from(film.height) * film.delays_ms.len() as u64;
+        let pixels = pixels_in_film(film.width, film.height) * film.delays_ms.len() as u64;
         assert!(pixels <= FILM_PIXELS);
     }
 

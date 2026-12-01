@@ -497,12 +497,21 @@ button[aria-pressed="true"] {
   background-color: transparent;
 }
 
-/* A moving picture, playing over its thumbnail: placed exactly where the
-   thumbnail is, once its film has loaded. */
+/* A moving picture, playing over its thumbnail: an opening placed exactly
+   where the thumbnail is, once its film has loaded, with the film lying
+   behind it. */
 .tile-animation {
   position: absolute;
+  overflow: hidden;
   border-radius: 3px;
   visibility: hidden;
+}
+
+/* The film: a moving picture's pictures side by side. It is slid along
+   so that one of them shows through the opening at a time. */
+.tile-film {
+  position: absolute;
+  max-width: none;
 }
 
 .tile-animation.playing {

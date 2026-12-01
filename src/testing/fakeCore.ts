@@ -180,6 +180,7 @@ export function fakeCore(library: Library): FakeCore {
       rows: 2,
       width: 400,
       height: 200,
+      margin: 4,
       delaysMs: [100, 100, 100, 100],
     }),
     delayThumbnailAnswer: null,

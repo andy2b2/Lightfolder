@@ -551,8 +551,11 @@ fn a_moving_picture_is_told_apart_and_made_into_a_film_to_be_played() {
     assert_eq!(film.delays_ms, [100, 100, 100, 100]);
     assert_eq!((film.width, film.height), (120, 90));
     assert_eq!((film.columns, film.rows), (2, 2));
+    // Each has its own edge repeated around it, so the film is larger
+    // than the pictures alone.
     let opened = image::load_from_memory(&film.jpeg).unwrap();
-    assert_eq!((opened.width(), opened.height()), (240, 180));
+    let room = |side: u32| 2 * (side + 2 * film.margin);
+    assert_eq!((opened.width(), opened.height()), (room(120), room(90)));
     assert!(thumbnailer.film(png).unwrap().is_none(), "its note lies");
     // The others have none.
     assert_eq!(thumbnailer.film(still).unwrap(), None);

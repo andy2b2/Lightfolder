@@ -169,7 +169,7 @@ An animated GIF plays in its tile, and so do animated WebP and PNG pictures. Wit
 - It plays at thumbnail size, in a loop, at the speed the file sets. A long one is played a little less sharp, and a very long one with some of its pictures left out, so that every one takes about the same small amount of memory.
 - A file that is online only is not played: playing needs the file's contents, and Lightfolder does not download them.
 
-How it works: Lightfolder does not hand the file to the window, which would open every picture in it at full size. The core reads the file once and lays its pictures out small, side by side, in one ordinary picture, a "film", of at most 2 megapixels. The window draws one part of the film after another. The films of the last 24 pictures played are kept in memory, so scrolling back is immediate; nothing is added to the thumbnail cache.
+How it works: Lightfolder does not hand the file to the window, which would open every picture in it at full size. The core reads the file once and lays its pictures out small, side by side, in one ordinary picture, a "film", of at most 2 megapixels. The window shows one part of the film after another, sliding it along behind an opening the size of the thumbnail; the film is an ordinary picture on the page, like the thumbnails. The films of the last 24 pictures played are kept in memory, so scrolling back is immediate; nothing is added to the thumbnail cache.
 
 ### Right-clicking a tile
 
