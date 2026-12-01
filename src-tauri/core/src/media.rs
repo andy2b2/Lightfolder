@@ -75,9 +75,12 @@ const TARGA_EXTENSIONS: &[&str] = &["tga", "icb", "vda", "vst"];
 /// years. The helper program opens them all.
 const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mov", "avi", "wmv", "mpg", "mpeg", "mts", "m2ts", "mkv", "3gp", "webm",
-    // Added with the wider helper.
-    "3g2", "asf", "divx", "dv", "f4v", "flv", "m2t", "m2v", "mod", "mpe", "mxf", "ogm", "ogv", "qt",
-    "rm", "rmvb", "tod", "ts", "vob", "wtv",
+    // Added with the wider helper. `.ts` and `.mod` are left out on purpose:
+    // those endings are also used for program code and an old music format,
+    // and Andrew asked (1 December 2026) that such files not be listed.
+    // `.m2t` and `.tod` stay; those endings are video.
+    "3g2", "asf", "divx", "dv", "f4v", "flv", "m2t", "m2v", "mpe", "mxf", "ogm", "ogv", "qt", "rm",
+    "rmvb", "tod", "vob", "wtv",
 ];
 
 /// The part of a file name after its last dot, if the name has one and
@@ -151,10 +154,14 @@ mod tests {
         }
         for name in [
             "a.mp4", "a.MOV", "a.avi", "a.wmv", "a.mpg", "a.mts", "a.mkv", "a.3gp", "a.webm",
-            "a.flv", "a.ogv", "a.VOB", "a.divx", "a.rmvb", "a.MOD", "a.ts", "a.mxf", "a.3g2",
-            "a.dv",
+            "a.flv", "a.ogv", "a.VOB", "a.divx", "a.rmvb", "a.mxf", "a.3g2", "a.dv", "a.m2t",
+            "a.tod",
         ] {
             assert_eq!(media_kind(name), Some(MediaKind::Video), "{name}");
+        }
+        // Program code and an old music format share these endings.
+        for name in ["a.ts", "a.TS", "a.mod", "a.MOD", "notes.ts"] {
+            assert_eq!(media_kind(name), None, "{name}");
         }
     }
 
