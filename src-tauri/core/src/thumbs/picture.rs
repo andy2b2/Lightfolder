@@ -255,6 +255,7 @@ pub fn make_thumbnail(
 
     let opened = match stills::kind_of(&start[..read], name) {
         Kind::Jpeg => open_jpeg(file, large)?,
+        Kind::Library(ImageFormat::Ico) => open_icon(buffered(file), large)?,
         Kind::Library(format) => open_any(Some(format), buffered(file), large)?,
         Kind::Raw => open_raw(file, large)?,
         Kind::Photoshop => open_photoshop(file, &start[..read])?,
@@ -628,6 +629,21 @@ fn open_jpeg_small(file: &mut impl Read, large: &LargePictures) -> Result<Opened
         }
     };
     Ok(Opened::at_its_own_size(picture, orientation))
+}
+
+/// Opens an icon: the largest of the pictures in it.
+fn open_icon(mut file: impl BufRead + Seek, large: &LargePictures) -> Result<Opened, MakeError> {
+    match open_any(Some(ImageFormat::Ico), &mut file, large) {
+        Err(MakeError::Picture(reason)) => {
+            // An icon the library turns away may be one it can open
+            // once the picture is taken out of its wrapping.
+            match stills::png_in_icon(&mut file) {
+                Some(png) => open_any(Some(ImageFormat::Png), Cursor::new(png), large),
+                None => Err(MakeError::Picture(reason)),
+            }
+        }
+        other => other,
+    }
 }
 
 /// Opens a picture of any format the core knows.

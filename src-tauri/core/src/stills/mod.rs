@@ -217,6 +217,51 @@ pub(crate) fn jpeg_xl_notes_place<R: Read + Seek>(file: &mut R, length: u64) -> 
     (place < end).then_some(place)
 }
 
+/// An icon file holds the same picture at several sizes. This gives the
+/// largest of them, if it is stored as a PNG, as large icons are. (The
+/// picture library opens such a PNG only if it has a see-through layer,
+/// which programs other than Windows's own do not always write.)
+pub(crate) fn png_in_icon<R: Read + Seek>(file: &mut R) -> Option<Vec<u8>> {
+    // Far more than the largest icon, 256 pixels square, can take.
+    const MOST: u32 = 4 * 1024 * 1024;
+
+    let mut heading = [0u8; 6];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut heading).ok()?;
+    if heading[..4] != [0, 0, 1, 0] {
+        return None;
+    }
+    let count = u16::from_le_bytes([heading[4], heading[5]]);
+    // (Width, colour depth), then where the picture is and how long.
+    let mut best: Option<((u16, u16), u32, u32)> = None;
+    for _ in 0..count {
+        let mut entry = [0u8; 16];
+        file.read_exact(&mut entry).ok()?;
+        // A width of nought stands for 256.
+        let width = match entry[0] {
+            0 => 256,
+            width => u16::from(width),
+        };
+        let depth = u16::from_le_bytes([entry[6], entry[7]]);
+        let length = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
+        let place = u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]);
+        if best.is_none_or(|(size, _, _)| (width, depth) > size) {
+            best = Some(((width, depth), place, length));
+        }
+    }
+    let (_, place, length) = best?;
+    if !(8..=MOST).contains(&length) {
+        return None;
+    }
+    let mut picture = Vec::new();
+    file.seek(SeekFrom::Start(u64::from(place))).ok()?;
+    file.take(u64::from(length))
+        .read_to_end(&mut picture)
+        .ok()?;
+    (picture.len() == length as usize && picture.starts_with(b"\x89PNG\r\n\x1a\n"))
+        .then_some(picture)
+}
+
 /// The size of a JPEG 2000 picture, `length` bytes long.
 pub(crate) fn jpeg_2000_size<R: Read + Seek>(file: &mut R, length: u64) -> Option<(u32, u32)> {
     let mut start = [0u8; 24];

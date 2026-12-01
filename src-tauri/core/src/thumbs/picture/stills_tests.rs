@@ -205,6 +205,43 @@ fn icons_and_the_other_kinds_the_core_reads_itself_are_read() {
 }
 
 #[test]
+fn an_icon_whose_large_picture_has_no_see_through_layer_is_read_all_the_same() {
+    // As programs other than Windows's own write them: the pictures are
+    // PNGs of plain red, green and blue. The larger one is shown.
+    let png = |width, height| {
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(quarters(width, height))
+            .write_to(&mut bytes, ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let (small, large) = (png(32, 24), png(200, 150));
+    let entry = |width: u8, height: u8, picture: &[u8], place: u32| {
+        let mut entry = vec![width, height, 0, 0, 1, 0, 24, 0];
+        entry.extend((picture.len() as u32).to_le_bytes());
+        entry.extend(place.to_le_bytes());
+        entry
+    };
+    let mut icon = vec![0, 0, 1, 0, 2, 0];
+    icon.extend(entry(32, 24, &small, 38));
+    icon.extend(entry(200, 150, &large, 38 + small.len() as u32));
+    icon.extend(&small);
+    icon.extend(&large);
+
+    let thumbnail = thumbnail_of_file("a.ico", &icon, None).unwrap();
+    assert_eq!(thumbnail.dimensions(), (200, 150));
+    assert_eq!(colours_of(&thumbnail), "RGBY");
+
+    // Cut short, or pointing outside itself, it is damage and no more.
+    let mut astray = icon.clone();
+    astray[34..38].copy_from_slice(&u32::MAX.to_le_bytes());
+    for damaged in [&icon[..icon.len() - 40], &icon[..30], &astray[..]] {
+        let outcome = thumbnail_of_file("a.ico", damaged, None);
+        assert!(matches!(outcome, Err(MakeError::Picture(_))), "{outcome:?}");
+    }
+}
+
+#[test]
 fn a_camera_raw_file_shows_the_picture_the_camera_stored_in_it_the_right_way_up() {
     for (name, file, size, colours) in [
         // The camera's note says 8: its right side was up.
