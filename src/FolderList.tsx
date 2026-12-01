@@ -53,6 +53,8 @@ interface FolderListProps {
   startClosed: string[];
   onOpen: (view: View) => void;
   onRemove: (libraryFolder: LibraryFolder) => void;
+  onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
+  onRescan: (libraryFolder: LibraryFolder) => void;
 }
 
 /**
@@ -73,6 +75,8 @@ export default memo(function FolderList({
   startClosed,
   onOpen,
   onRemove,
+  onSetWatch,
+  onRescan,
 }: FolderListProps) {
   const [listing, setListing] = useState<Listing>(startListing ?? "date");
   // Rows of the tree that have been closed. Everything starts open, the
@@ -138,6 +142,8 @@ export default memo(function FolderList({
           openFolderId={openFolderId}
           onOpen={openFolder}
           onRemove={onRemove}
+          onSetWatch={onSetWatch}
+          onRescan={onRescan}
         />
       ) : (
         libraryFolders.map((libraryFolder) => (
@@ -145,6 +151,8 @@ export default memo(function FolderList({
             <LibraryFolderHeader
               libraryFolder={libraryFolder}
               onRemove={onRemove}
+              onSetWatch={onSetWatch}
+              onRescan={onRescan}
             />
             <FolderTree
               libraryFolder={libraryFolder}
@@ -165,6 +173,8 @@ interface FoldersByDateProps {
   openFolderId: number | null;
   onOpen: (folder: Folder) => void;
   onRemove: (libraryFolder: LibraryFolder) => void;
+  onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
+  onRescan: (libraryFolder: LibraryFolder) => void;
 }
 
 function FoldersByDate({
@@ -172,6 +182,8 @@ function FoldersByDate({
   openFolderId,
   onOpen,
   onRemove,
+  onSetWatch,
+  onRescan,
 }: FoldersByDateProps) {
   const groups = useMemo(() => foldersByDate(libraryFolders), [libraryFolders]);
   return (
@@ -185,6 +197,8 @@ function FoldersByDate({
             key={libraryFolder.id}
             libraryFolder={libraryFolder}
             onRemove={onRemove}
+            onSetWatch={onSetWatch}
+            onRescan={onRescan}
           />
         ))}
       </section>
@@ -418,12 +432,17 @@ function FolderButton({ listed, open, onOpen }: FolderButtonProps) {
 interface LibraryFolderHeaderProps {
   libraryFolder: LibraryFolder;
   onRemove: (libraryFolder: LibraryFolder) => void;
+  onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
+  onRescan: (libraryFolder: LibraryFolder) => void;
 }
 
 function LibraryFolderHeader({
   libraryFolder,
   onRemove,
+  onSetWatch,
+  onRescan,
 }: LibraryFolderHeaderProps) {
+  const watch = libraryFolder.watch !== false;
   return (
     <>
       <header className="library-folder">
@@ -433,6 +452,26 @@ function LibraryFolderHeader({
         <span className="folder-count">
           {formatCount(libraryFolder.itemCount)}
         </span>
+        <button
+          type="button"
+          className="folder-setting"
+          title={
+            watch
+              ? "Checked again every time Lightfolder starts. Choose this to scan only when asked."
+              : "Checked only when added or when you ask. Choose this to check it every time Lightfolder starts."
+          }
+          aria-pressed={watch}
+          onClick={() => onSetWatch(libraryFolder, !watch)}
+        >
+          {watch ? "Watch always" : "Scan once"}
+        </button>
+        <button
+          type="button"
+          className="folder-setting"
+          onClick={() => onRescan(libraryFolder)}
+        >
+          Rescan now
+        </button>
         <button
           type="button"
           className="icon-button"
@@ -454,6 +493,13 @@ function ScanLine({ libraryFolder }: { libraryFolder: LibraryFolder }) {
     return (
       <p className="scan-line">
         Scanning… {countOf(scan.filesFound, "file", "files")} found
+      </p>
+    );
+  }
+  if (libraryFolder.offline) {
+    return (
+      <p className="scan-line scan-failed" role="alert">
+        Offline. This folder could not be listed, so nothing was removed.
       </p>
     );
   }

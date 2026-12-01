@@ -11,7 +11,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdBothDirectoryInfo, GetFileInformationByHandleEx,
 };
 
-use super::{FileEntry, FolderListing, is_dot_name};
+use super::{FileEntry, FolderListing, Subfolder, is_dot_name};
 use crate::media::media_kind;
 
 /// Windows counts time in 100-nanosecond steps from 1 January 1601.
@@ -102,7 +102,10 @@ fn add_entry(listing: &mut FolderListing, info: &FILE_ID_BOTH_DIR_INFO, name: &[
 
     if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         if attributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) == 0 {
-            listing.subfolders.push(name);
+            listing.subfolders.push(Subfolder {
+                name,
+                file_id: Some(info.FileId as u64),
+            });
         }
     } else if let Some(kind) = media_kind(&name) {
         listing.files.push(FileEntry {

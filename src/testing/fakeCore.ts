@@ -295,6 +295,9 @@ export function fakeCore(library: Library): FakeCore {
           core.settings[name] = value;
           return null;
         }
+        case "set_library_folder_watch":
+        case "rescan_library_folder":
+          return null;
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
           return null;

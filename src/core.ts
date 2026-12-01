@@ -36,6 +36,10 @@ export interface LibraryFolder {
   path: string;
   name: string;
   itemCount: number;
+  /** Absent means watch always, which is how a folder starts. */
+  watch?: boolean;
+  /** The folder could not be listed. Nothing was removed. */
+  offline?: boolean;
   scan: ScanStatus;
   folders: Folder[];
 }
@@ -207,6 +211,19 @@ export function rememberSetting(name: string, value: string): Promise<void> {
 /** Shows the system's folder picker and adds the chosen folder. */
 export function addFolder(): Promise<AddFolderResult> {
   return invoke<AddFolderResult>("add_folder");
+}
+
+/** Scan once (`false`) or watch always (`true`). */
+export function setLibraryFolderWatch(
+  libraryFolderId: number,
+  watch: boolean,
+): Promise<void> {
+  return invoke<void>("set_library_folder_watch", { libraryFolderId, watch });
+}
+
+/** Lists a library folder again now. */
+export function rescanLibraryFolder(libraryFolderId: number): Promise<void> {
+  return invoke<void>("rescan_library_folder", { libraryFolderId });
 }
 
 /** Makes the app forget a library folder. Nothing on disk is touched. */

@@ -1,7 +1,7 @@
 //! The library: the folders the user added, and the scans that fill the
 //! index from them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -12,7 +12,7 @@ use rusqlite::params;
 use serde::Serialize;
 
 use crate::index::Index;
-use crate::scanner::{self, ScannedFolder};
+use crate::scanner::{self, ListedFolder, ScannedFolder};
 use crate::{Error, Result};
 
 /// Scan results are saved in batches of about this many files.
@@ -71,6 +71,12 @@ pub struct LibraryFolderSnapshot {
     /// The last part of the path, for display.
     pub name: String,
     pub item_count: u64,
+    /// Watched folders are checked again every time Lightfolder starts.
+    /// A folder set to scan once is checked only when it is added or when
+    /// asked.
+    pub watch: bool,
+    /// The folder could not be listed. Nothing was removed.
+    pub offline: bool,
     pub scan: ScanSnapshot,
     /// The folders at or below this one that have photos or videos directly
     /// inside, in path order.
@@ -118,9 +124,16 @@ impl Library {
             scan_finished: Condvar::new(),
         });
 
+        // A folder that never finished its first scan is always continued.
+        // A watched folder is checked again at every start. Scan once is left
+        // until asked. A folder that cannot be listed is marked offline by
+        // the check, and nothing is removed from it.
         let unfinished: Vec<(i64, String)> = library.index.read(|connection| {
             connection
-                .prepare("SELECT id, path FROM library_folders WHERE last_full_check_ms IS NULL")?
+                .prepare(
+                    "SELECT id, path FROM library_folders
+                     WHERE last_full_check_ms IS NULL OR watch = 1",
+                )?
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect()
         })?;
@@ -232,12 +245,16 @@ impl Library {
     /// Everything the window shows about the library right now.
     pub fn snapshot(&self) -> Result<LibrarySnapshot> {
         type FolderRow = (i64, i64, String, i64);
-        type Rows = (Vec<(i64, String)>, Vec<FolderRow>, HashMap<i64, FolderDate>);
+        type LibraryRow = (i64, String, i64, i64);
+        type Rows = (Vec<LibraryRow>, Vec<FolderRow>, HashMap<i64, FolderDate>);
         let latest_believed = latest_believable_date();
         let (library_rows, folder_rows, dates): Rows = self.index.read(|connection| {
             let library_rows = connection
-                .prepare("SELECT id, path FROM library_folders ORDER BY path COLLATE NOCASE")?
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .prepare(
+                    "SELECT id, path, watch, offline FROM library_folders
+                     ORDER BY path COLLATE NOCASE",
+                )?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let folder_rows = connection
                 .prepare(
@@ -281,7 +298,7 @@ impl Library {
         let scans = self.scans.lock().unwrap();
         let library_folders: Vec<_> = library_rows
             .into_iter()
-            .map(|(id, path)| {
+            .map(|(id, path, watch, offline)| {
                 let folders = folders_by_library.remove(&id).unwrap_or_default();
                 let scan = match scans.get(&id) {
                     None => ScanSnapshot::Done,
@@ -298,6 +315,8 @@ impl Library {
                     name: display_name(&path),
                     path,
                     item_count: folders.iter().map(|folder| folder.item_count).sum(),
+                    watch: watch != 0,
+                    offline: offline != 0,
                     scan,
                     folders,
                 }
@@ -324,22 +343,52 @@ impl Library {
             .unwrap();
     }
 
-    /// Lists a library folder again, as the catch-up check of a later
-    /// milestone will.
+    /// Lists a library folder again, as the catch-up check does.
     #[cfg(test)]
     pub(crate) fn rescan_for_tests(self: &Arc<Self>, library_folder_id: i64) {
-        let path: String = self
-            .index
-            .read(|connection| {
-                connection.query_row(
-                    "SELECT path FROM library_folders WHERE id = ?1",
-                    [library_folder_id],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap();
+        self.rescan(library_folder_id).unwrap();
+    }
+
+    /// Scan once or watch always. Watched folders are checked at every start.
+    pub fn set_watch(&self, library_folder_id: i64, watch: bool) -> Result<()> {
+        let changed = self.index.write(move |transaction| {
+            transaction.execute(
+                "UPDATE library_folders SET watch = ?1 WHERE id = ?2",
+                params![i64::from(watch), library_folder_id],
+            )
+        })?;
+        if changed == 0 {
+            return Err(Error::UnknownLibraryFolder(library_folder_id));
+        }
+        (self.on_change)();
+        Ok(())
+    }
+
+    /// Lists this folder again now.
+    pub fn rescan(self: &Arc<Self>, library_folder_id: i64) -> Result<()> {
+        let path: String = match self.index.read(|connection| {
+            connection.query_row(
+                "SELECT path FROM library_folders WHERE id = ?1",
+                [library_folder_id],
+                |row| row.get(0),
+            )
+        }) {
+            Ok(path) => path,
+            Err(Error::Index(rusqlite::Error::QueryReturnedNoRows)) => {
+                return Err(Error::UnknownLibraryFolder(library_folder_id));
+            }
+            Err(error) => return Err(error),
+        };
         let mut scans = self.scans.lock().unwrap();
-        self.start_scan(&mut scans, library_folder_id, PathBuf::from(path));
+        let already = scans.get(&library_folder_id).is_some_and(|scan| {
+            matches!(*scan.outcome.lock().unwrap(), ScanOutcome::Running)
+        });
+        if !already {
+            self.start_scan(&mut scans, library_folder_id, PathBuf::from(path));
+        }
+        drop(scans);
+        (self.on_change)();
+        Ok(())
     }
 
     fn start_scan(
@@ -386,10 +435,24 @@ impl Library {
         let mut last_notified = Instant::now();
         let mut failure: Option<Error> = None;
 
-        let summary = scanner::scan(root, &scan.cancel, |folder| {
+        let mut seen: Vec<SeenFolder> = Vec::new();
+        let scanned = scanner::scan(root, &scan.cancel, |folder| {
             if failure.is_some() {
                 return;
             }
+            seen.push(SeenFolder {
+                rel_path: folder.rel_path.clone(),
+                files: folder
+                    .files
+                    .iter()
+                    .map(|file| SeenFile {
+                        name: file.name.clone(),
+                        size: file.size as i64,
+                        modified_ns: file.modified_ns,
+                        file_id: file.file_id.map(|id| id as i64),
+                    })
+                    .collect(),
+            });
             batch_files += folder.files.len();
             batch.push(folder);
             if batch_files < BATCH_FILES {
@@ -410,7 +473,15 @@ impl Library {
                     scan.cancel.store(true, Ordering::Relaxed);
                 }
             }
-        })?;
+        });
+        let summary = match scanned {
+            Ok(summary) => summary,
+            Err(error) => {
+                // The folder itself could not be listed. Leave every entry.
+                self.mark_offline(library_folder_id)?;
+                return Err(error.into());
+            }
+        };
 
         if let Some(error) = failure {
             return Err(error);
@@ -421,15 +492,27 @@ impl Library {
         self.save_batch(library_folder_id, batch)?;
         scan.files_found
             .fetch_add(batch_files as u64, Ordering::Relaxed);
+        self.reconcile(library_folder_id, &summary.listed, &summary.failed, &seen)?;
 
         let finished_at_ms = now_ms();
         self.index.write(move |transaction| {
             transaction.execute(
-                "UPDATE library_folders SET last_full_check_ms = ?1 WHERE id = ?2",
+                "UPDATE library_folders
+                 SET last_full_check_ms = ?1, offline = 0 WHERE id = ?2",
                 params![finished_at_ms, library_folder_id],
             )
         })?;
         Ok(())
+    }
+
+    fn mark_offline(&self, library_folder_id: i64) -> Result<()> {
+        self.index.write(move |transaction| {
+            transaction.execute(
+                "UPDATE library_folders SET offline = 1 WHERE id = ?1",
+                [library_folder_id],
+            )?;
+            Ok(())
+        })
     }
 
     /// Records the listings of several folders in one all-or-nothing step.
@@ -439,10 +522,11 @@ impl Library {
         }
         self.index.write(move |transaction| {
             let mut save_folder = transaction.prepare_cached(
-                "INSERT INTO folders (library_folder_id, rel_path, item_count)
-                 VALUES (?1, ?2, ?3)
+                "INSERT INTO folders (library_folder_id, rel_path, item_count, file_id)
+                 VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (library_folder_id, rel_path)
-                 DO UPDATE SET item_count = excluded.item_count
+                 DO UPDATE SET item_count = excluded.item_count,
+                     file_id = COALESCE(excluded.file_id, folders.file_id)
                  RETURNING id",
             )?;
             let mut save_item = transaction.prepare_cached(
@@ -467,7 +551,8 @@ impl Library {
                     params![
                         library_folder_id,
                         folder.rel_path,
-                        folder.files.len() as i64
+                        folder.files.len() as i64,
+                        folder.file_id.map(|id| id as i64),
                     ],
                     |row| row.get(0),
                 )?;
@@ -485,6 +570,266 @@ impl Library {
             Ok(())
         })
     }
+
+    /// After a listing that finished, keep entries that moved or were renamed,
+    /// drop entries that are really gone, and leave anything under a folder
+    /// that could not be listed.
+    fn reconcile(
+        &self,
+        library_folder_id: i64,
+        listed: &[ListedFolder],
+        failed: &[String],
+        seen: &[SeenFolder],
+    ) -> Result<()> {
+        let listed = listed.to_vec();
+        let failed = failed.to_vec();
+        let seen = seen.to_vec();
+        self.index.write(move |transaction| {
+            apply_reconcile(transaction, library_folder_id, &listed, &failed, &seen)
+        })
+    }
+}
+
+#[derive(Clone)]
+struct SeenFile {
+    name: String,
+    size: i64,
+    modified_ns: i64,
+    file_id: Option<i64>,
+}
+
+#[derive(Clone)]
+struct SeenFolder {
+    rel_path: String,
+    files: Vec<SeenFile>,
+}
+
+fn listing_failed(rel_path: &str, failed: &[String]) -> bool {
+    failed
+        .iter()
+        .any(|failed| rel_path == failed || rel_path.starts_with(&format!("{failed}/")))
+}
+
+fn apply_reconcile(
+    transaction: &rusqlite::Transaction<'_>,
+    library_folder_id: i64,
+    listed: &[ListedFolder],
+    failed: &[String],
+    seen: &[SeenFolder],
+) -> rusqlite::Result<()> {
+    let mut remember_folder = transaction.prepare(
+        "INSERT INTO folders (library_folder_id, rel_path, item_count, file_id)
+         VALUES (?1, ?2, 0, ?3)
+         ON CONFLICT (library_folder_id, rel_path)
+         DO UPDATE SET file_id = COALESCE(excluded.file_id, folders.file_id)",
+    )?;
+    for folder in listed {
+        remember_folder.execute(params![
+            library_folder_id,
+            folder.rel_path,
+            folder.file_id.map(|id| id as i64),
+        ])?;
+    }
+    drop(remember_folder);
+
+    let folders = folder_rows(transaction, library_folder_id)?;
+    let mut by_file_id: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    for (id, rel_path, file_id) in &folders {
+        if let Some(file_id) = file_id {
+            by_file_id
+                .entry(*file_id)
+                .or_default()
+                .push((*id, rel_path.clone()));
+        }
+    }
+    for folder in listed {
+        let Some(file_id) = folder.file_id else {
+            continue;
+        };
+        let Some(group) = by_file_id.get(&(file_id as i64)) else {
+            continue;
+        };
+        let at_new = group
+            .iter()
+            .find(|(_, rel_path)| rel_path == &folder.rel_path)
+            .map(|(id, _)| *id);
+        let old_id = group
+            .iter()
+            .find(|(_, rel_path)| rel_path != &folder.rel_path)
+            .map(|(id, _)| *id);
+        let Some(old_id) = old_id else {
+            continue;
+        };
+        if let Some(new_id) = at_new {
+            if new_id == old_id {
+                continue;
+            }
+            transaction.execute(
+                "DELETE FROM items WHERE folder_id = ?1
+                 AND name IN (SELECT name FROM items WHERE folder_id = ?2)",
+                params![new_id, old_id],
+            )?;
+            transaction.execute(
+                "UPDATE items SET folder_id = ?1 WHERE folder_id = ?2",
+                params![old_id, new_id],
+            )?;
+            transaction.execute("DELETE FROM folders WHERE id = ?1", [new_id])?;
+        }
+        transaction.execute(
+            "UPDATE folders SET rel_path = ?1, file_id = ?2 WHERE id = ?3",
+            params![folder.rel_path, file_id as i64, old_id],
+        )?;
+    }
+
+    let folders = folder_rows(transaction, library_folder_id)?;
+    let mut folder_of: HashMap<String, i64> = HashMap::new();
+    for (id, rel_path, _) in &folders {
+        folder_of.insert(rel_path.clone(), *id);
+    }
+    let checked: HashSet<&str> = listed.iter().map(|folder| folder.rel_path.as_str()).collect();
+
+    let mut seen_at: HashMap<(String, String), &SeenFile> = HashMap::new();
+    for folder in seen {
+        for file in &folder.files {
+            seen_at.insert((folder.rel_path.clone(), file.name.clone()), file);
+        }
+    }
+
+    let mut items = transaction.prepare(
+        "SELECT items.id, items.folder_id, folders.rel_path, items.name,
+                items.size, items.modified_ns, items.file_id
+         FROM items JOIN folders ON folders.id = items.folder_id
+         WHERE folders.library_folder_id = ?1",
+    )?;
+    let item_rows = items
+        .query_map([library_folder_id], |row| {
+            Ok(ItemRow {
+                id: row.get(0)?,
+                rel_path: row.get(2)?,
+                name: row.get(3)?,
+                size: row.get(4)?,
+                modified_ns: row.get(5)?,
+                file_id: row.get(6)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(items);
+
+    let mut missing_by_file_id: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut missing_by_signature: HashMap<(String, i64, i64), Vec<i64>> = HashMap::new();
+    let mut gone: Vec<i64> = Vec::new();
+    for item in &item_rows {
+        if listing_failed(&item.rel_path, failed) || !checked.contains(item.rel_path.as_str()) {
+            continue;
+        }
+        if seen_at.contains_key(&(item.rel_path.clone(), item.name.clone())) {
+            continue;
+        }
+        gone.push(item.id);
+        if let Some(file_id) = item.file_id {
+            missing_by_file_id.entry(file_id).or_default().push(item.id);
+        } else {
+            missing_by_signature
+                .entry((item.name.clone(), item.size, item.modified_ns))
+                .or_default()
+                .push(item.id);
+        }
+    }
+
+    let mut claimed: HashSet<i64> = HashSet::new();
+    for folder in seen {
+        if listing_failed(&folder.rel_path, failed) || !checked.contains(folder.rel_path.as_str())
+        {
+            continue;
+        }
+        let Some(&dest) = folder_of.get(&folder.rel_path) else {
+            continue;
+        };
+        for file in &folder.files {
+            let found = file.file_id.and_then(|file_id| {
+                missing_by_file_id.get(&file_id).and_then(|ids| {
+                    ids.iter().copied().find(|id| !claimed.contains(id))
+                })
+            });
+            let found = found.or_else(|| {
+                if file.file_id.is_some() {
+                    return None;
+                }
+                missing_by_signature
+                    .get(&(file.name.clone(), file.size, file.modified_ns))
+                    .and_then(|ids| ids.iter().copied().find(|id| !claimed.contains(id)))
+            });
+            let Some(item_id) = found else {
+                continue;
+            };
+            claimed.insert(item_id);
+            transaction.execute(
+                "DELETE FROM items WHERE folder_id = ?1 AND name = ?2 AND id != ?3",
+                params![dest, file.name, item_id],
+            )?;
+            transaction.execute(
+                "UPDATE items SET folder_id = ?1, name = ?2, size = ?3, modified_ns = ?4,
+                     file_id = COALESCE(?5, file_id),
+                     meta_state = CASE
+                         WHEN size = ?3 AND modified_ns = ?4 THEN meta_state ELSE 0 END,
+                     duration_ms = CASE
+                         WHEN size = ?3 AND modified_ns = ?4 THEN duration_ms END
+                 WHERE id = ?6",
+                params![
+                    dest,
+                    file.name,
+                    file.size,
+                    file.modified_ns,
+                    file.file_id,
+                    item_id
+                ],
+            )?;
+        }
+    }
+    for item_id in gone {
+        if !claimed.contains(&item_id) {
+            transaction.execute("DELETE FROM items WHERE id = ?1", [item_id])?;
+        }
+    }
+
+    let folders = folder_rows(transaction, library_folder_id)?;
+    for (id, rel_path, _) in &folders {
+        if checked.contains(rel_path.as_str()) || listing_failed(rel_path, failed) {
+            continue;
+        }
+        transaction.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+    }
+    transaction.execute(
+        "UPDATE folders SET item_count = (
+             SELECT count(*) FROM items WHERE items.folder_id = folders.id
+         ) WHERE library_folder_id = ?1",
+        [library_folder_id],
+    )?;
+    Ok(())
+}
+
+struct ItemRow {
+    id: i64,
+    rel_path: String,
+    name: String,
+    size: i64,
+    modified_ns: i64,
+    file_id: Option<i64>,
+}
+
+fn folder_rows(
+    transaction: &rusqlite::Transaction<'_>,
+    library_folder_id: i64,
+) -> rusqlite::Result<Vec<(i64, String, Option<i64>)>> {
+    let mut query = transaction.prepare(
+        "SELECT id, rel_path, file_id FROM folders WHERE library_folder_id = ?1",
+    )?;
+    let rows = query
+        .query_map([library_folder_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
 }
 
 fn now_ms() -> i64 {
@@ -652,7 +997,7 @@ mod tests {
             .read(|connection| {
                 connection
                     .prepare(
-                        "SELECT rel_path, name, kind, size, file_id IS NOT NULL AND modified_ns > 0
+                        "SELECT rel_path, name, kind, size, items.file_id IS NOT NULL AND modified_ns > 0
                          FROM items JOIN folders ON folders.id = folder_id
                          ORDER BY rel_path, name",
                     )?
@@ -691,8 +1036,132 @@ mod tests {
         drop(library);
 
         let library = fixture.open();
+        library.wait_for_scans();
 
         assert_eq!(library.snapshot().unwrap(), before);
+    }
+
+    fn item_ids(library: &Library) -> Vec<(String, String, i64)> {
+        library
+            .index
+            .read(|connection| {
+                connection
+                    .prepare(
+                        "SELECT rel_path, name, items.id
+                         FROM items JOIN folders ON folders.id = items.folder_id
+                         ORDER BY rel_path, name",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn a_rescan_drops_a_deleted_file_and_keeps_every_other_id() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let before = item_ids(&library);
+        fs::remove_file(fixture.photos.join("2019/Lisbon/b.jpg")).unwrap();
+
+        library.rescan_for_tests(id);
+        library.wait_for_scans();
+
+        let after = item_ids(&library);
+        assert!(after.iter().all(|item| item.1 != "b.jpg"));
+        assert_eq!(after.len(), before.len() - 1);
+        for item in &after {
+            assert!(before.contains(item), "{item:?} changed its id");
+        }
+    }
+
+    #[test]
+    fn renaming_or_moving_a_file_keeps_its_id() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let before = item_ids(&library);
+        let photo = before.iter().find(|item| item.1 == "a.jpg").unwrap().2;
+        fs::rename(
+            fixture.photos.join("2019/Lisbon/a.jpg"),
+            fixture.photos.join("2018/Skiing/a.jpg"),
+        )
+        .unwrap();
+
+        library.rescan_for_tests(id);
+        library.wait_for_scans();
+
+        let after = item_ids(&library);
+        assert_eq!(
+            after.iter().find(|item| item.1 == "a.jpg"),
+            Some(&("2018/Skiing".to_string(), "a.jpg".to_string(), photo))
+        );
+        assert_eq!(after.len(), before.len());
+    }
+
+    #[test]
+    fn renaming_a_folder_keeps_the_ids_inside_it() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let before = item_ids(&library);
+        fs::rename(fixture.photos.join("2019"), fixture.photos.join("archive")).unwrap();
+
+        library.rescan_for_tests(id);
+        library.wait_for_scans();
+
+        let after = item_ids(&library);
+        assert_eq!(after.len(), before.len());
+        for (path, name, item_id) in &before {
+            let expected = path.replacen("2019", "archive", 1);
+            assert!(
+                after.contains(&(expected, name.clone(), *item_id)),
+                "{path}/{name} was not kept"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_keeps_its_entries() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let before = library.snapshot().unwrap().total_items;
+
+        let unplugged = fixture.photos.with_file_name("photos-unplugged");
+        fs::rename(&fixture.photos, &unplugged).unwrap();
+        library.rescan_for_tests(id);
+        library.wait_for_scans();
+
+        let snapshot = library.snapshot().unwrap();
+        assert_eq!(snapshot.total_items, before);
+        assert!(snapshot.library_folders[0].offline);
+        fs::rename(&unplugged, &fixture.photos).unwrap();
+    }
+
+    #[test]
+    fn scan_once_is_left_until_asked_and_watch_always_is_caught_up_at_start() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        library.set_watch(id, false).unwrap();
+        fs::remove_file(fixture.photos.join("top.jpg")).unwrap();
+        drop(library);
+
+        let library = fixture.open();
+        library.wait_for_scans();
+        assert_eq!(library.snapshot().unwrap().total_items, 6);
+
+        library.rescan_for_tests(id);
+        library.wait_for_scans();
+        assert_eq!(library.snapshot().unwrap().total_items, 5);
+        assert!(!library.snapshot().unwrap().library_folders[0].watch);
     }
 
     #[test]
@@ -939,6 +1408,8 @@ mod tests {
                 path: "/home/me/Photos".into(),
                 name: "Photos".into(),
                 item_count: 3,
+                watch: true,
+                offline: false,
                 scan: ScanSnapshot::Scanning { files_found: 2 },
                 folders: vec![FolderSnapshot {
                     id: 7,
@@ -960,6 +1431,8 @@ mod tests {
                     "path": "/home/me/Photos",
                     "name": "Photos",
                     "itemCount": 3,
+                    "watch": true,
+                    "offline": false,
                     "scan": { "state": "scanning", "filesFound": 2 },
                     "folders": [{
                         "id": 7,

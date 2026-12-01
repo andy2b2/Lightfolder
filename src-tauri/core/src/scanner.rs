@@ -17,18 +17,38 @@ pub struct ScannedFolder {
     /// Path below the scanned folder, with '/' between names. Empty for the
     /// scanned folder itself.
     pub rel_path: String,
+    /// Survives a rename of this folder on the same disk. Empty for the
+    /// library folder itself.
+    pub file_id: Option<u64>,
     pub files: Vec<FileEntry>,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// A folder that was listed, including one with no photos or videos of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedFolder {
+    pub rel_path: String,
+    pub file_id: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ScanSummary {
     /// Subfolders that could not be listed, for example for lack of permission.
     pub unreadable_folders: u64,
     pub cancelled: bool,
+    /// Every folder that was listed, including ones with nothing in them.
+    pub listed: Vec<ListedFolder>,
+    /// Folders that could not be listed, as paths below the library folder.
+    /// Their contents are left untouched.
+    pub failed: Vec<String>,
+}
+
+struct Pending {
+    rel_path: String,
+    file_id: Option<u64>,
 }
 
 struct Queue {
-    waiting: VecDeque<String>,
+    waiting: VecDeque<Pending>,
     /// Folders waiting plus folders being listed right now.
     unfinished: usize,
 }
@@ -45,16 +65,31 @@ pub fn scan(
 ) -> io::Result<ScanSummary> {
     let root_listing = list_folder(root)?;
 
-    let queue = Mutex::new(Queue {
-        unfinished: root_listing.subfolders.len(),
-        waiting: root_listing.subfolders.into_iter().collect(),
-    });
-    let work_available = Condvar::new();
-    let unreadable = Mutex::new(0u64);
+    let walk = Walk {
+        queue: Mutex::new(Queue {
+            unfinished: root_listing.subfolders.len(),
+            waiting: root_listing
+                .subfolders
+                .into_iter()
+                .map(|folder| Pending {
+                    rel_path: folder.name,
+                    file_id: folder.file_id,
+                })
+                .collect(),
+        }),
+        work_available: Condvar::new(),
+        unreadable: Mutex::new(0),
+        listed: Mutex::new(vec![ListedFolder {
+            rel_path: String::new(),
+            file_id: None,
+        }]),
+        failed: Mutex::new(Vec::new()),
+    };
 
     if !root_listing.files.is_empty() {
         on_folder(ScannedFolder {
             rel_path: String::new(),
+            file_id: None,
             files: root_listing.files,
         });
     }
@@ -66,10 +101,10 @@ pub fn scan(
     let (found, results) = mpsc::sync_channel::<ScannedFolder>(64);
 
     thread::scope(|scope| {
+        let walk = &walk;
         for _ in 0..workers {
             let found = found.clone();
-            let (queue, work_available, unreadable) = (&queue, &work_available, &unreadable);
-            scope.spawn(move || worker(root, cancel, queue, work_available, unreadable, found));
+            scope.spawn(move || worker(root, cancel, walk, found));
         }
         drop(found);
         for folder in results {
@@ -78,36 +113,39 @@ pub fn scan(
     });
 
     Ok(ScanSummary {
-        unreadable_folders: unreadable.into_inner().unwrap(),
+        unreadable_folders: walk.unreadable.into_inner().unwrap(),
         cancelled: cancel.load(Ordering::Relaxed),
+        listed: walk.listed.into_inner().unwrap(),
+        failed: walk.failed.into_inner().unwrap(),
     })
 }
 
-fn worker(
-    root: &Path,
-    cancel: &AtomicBool,
-    queue: &Mutex<Queue>,
-    work_available: &Condvar,
-    unreadable: &Mutex<u64>,
-    found: SyncSender<ScannedFolder>,
-) {
+struct Walk {
+    queue: Mutex<Queue>,
+    work_available: Condvar,
+    unreadable: Mutex<u64>,
+    listed: Mutex<Vec<ListedFolder>>,
+    failed: Mutex<Vec<String>>,
+}
+
+fn worker(root: &Path, cancel: &AtomicBool, walk: &Walk, found: SyncSender<ScannedFolder>) {
     loop {
-        let rel_path = {
-            let mut queue = queue.lock().unwrap();
+        let Pending { rel_path, file_id } = {
+            let mut queue = walk.queue.lock().unwrap();
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     queue.waiting.clear();
                     queue.unfinished = 0;
-                    work_available.notify_all();
+                    walk.work_available.notify_all();
                     return;
                 }
-                if let Some(rel_path) = queue.waiting.pop_front() {
-                    break rel_path;
+                if let Some(pending) = queue.waiting.pop_front() {
+                    break pending;
                 }
                 if queue.unfinished == 0 {
                     return;
                 }
-                queue = work_available.wait(queue).unwrap();
+                queue = walk.work_available.wait(queue).unwrap();
             }
         };
 
@@ -115,9 +153,14 @@ fn worker(
         match list_folder(&absolute(root, &rel_path)) {
             Ok(listing) => {
                 subfolders = listing.subfolders;
+                walk.listed.lock().unwrap().push(ListedFolder {
+                    rel_path: rel_path.clone(),
+                    file_id,
+                });
                 if !listing.files.is_empty() {
                     let scanned = ScannedFolder {
                         rel_path: rel_path.clone(),
+                        file_id,
                         files: listing.files,
                     };
                     if found.send(scanned).is_err() {
@@ -125,17 +168,19 @@ fn worker(
                     }
                 }
             }
-            Err(_) => *unreadable.lock().unwrap() += 1,
+            Err(_) => {
+                *walk.unreadable.lock().unwrap() += 1;
+                walk.failed.lock().unwrap().push(rel_path.clone());
+            }
         }
 
-        let mut queue = queue.lock().unwrap();
+        let mut queue = walk.queue.lock().unwrap();
         queue.unfinished = queue.unfinished.saturating_sub(1) + subfolders.len();
-        queue.waiting.extend(
-            subfolders
-                .into_iter()
-                .map(|name| format!("{rel_path}/{name}")),
-        );
-        work_available.notify_all();
+        queue.waiting.extend(subfolders.into_iter().map(|folder| Pending {
+            rel_path: format!("{rel_path}/{}", folder.name),
+            file_id: folder.file_id,
+        }));
+        walk.work_available.notify_all();
     }
 }
 
@@ -196,7 +241,10 @@ mod tests {
         })
         .collect();
         assert_eq!(folders, expected);
-        assert_eq!(summary, ScanSummary::default());
+        assert_eq!(summary.unreadable_folders, 0);
+        assert!(!summary.cancelled);
+        assert!(summary.failed.is_empty());
+        assert!(summary.listed.iter().any(|folder| folder.rel_path == "2019/Lisbon"));
     }
 
     #[test]
