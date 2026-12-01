@@ -94,6 +94,37 @@ with open("boxed.jxl", "wb") as file:
     file.write(box(b"ftyp", b"jxl " + bytes(4) + b"jxl "))
     file.write(box(b"jxlc", picture))
 PYTHON
+# The wrapped one again, with the camera's notes in a box of their own.
+# The notes say "turned"; the picture itself says it is not, and that is
+# what counts.
+python3 - "$work/notes.bin" <<'PYTHON'
+import struct, sys
+picture = open("boxed.jxl", "rb").read()
+notes = open(sys.argv[1], "rb").read()
+with open("noted.jxl", "wb") as file:
+    file.write(picture)
+    file.write(struct.pack(">I", 12 + len(notes)) + b"Exif" + bytes(4) + notes)
+PYTHON
+# A JPEG XL that says it is to be shown turned a quarter turn clockwise:
+# the bare one, with its heading written out in full so as to say so.
+python3 - <<'PYTHON'
+picture = open("bare.jxl", "rb").read()
+bits = [byte >> bit & 1 for byte in picture[:5] for bit in range(8)]
+# After the size (31 bits): "everything about this picture is as usual",
+# and the same for its colours; the rest of the fifth byte is padding.
+assert bits[31:] == [1, 1, 0, 0, 0, 0, 0, 0, 0]
+heading = bits[:31]
+heading += [0, 1]                  # not as usual; there are extra notes
+heading += [1, 0, 1]               # which way up: 6, written as 5
+heading += [0, 0, 0]               # no other size, small copy or movement
+heading += [0, 0, 0, 1, 0, 0, 1]   # eight bits a colour, no extra channels
+heading += [1, 1, 0, 0]            # usual colours and brightness, no more
+heading += [1]                     # usual colours, as before
+heading += [0] * (56 - len(heading))
+packed = bytes(sum(heading[8 * byte + bit] << bit for bit in range(8)) for byte in range(7))
+with open("turned.jxl", "wb") as file:
+    file.write(packed + picture[5:])
+PYTHON
 
 # Photoshop files of each kind of colour, 64 by 48. The first has two
 # layers, which are not what is shown: the finished picture after them is.

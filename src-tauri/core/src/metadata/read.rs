@@ -217,6 +217,19 @@ fn read_details(
             part.failure()?;
             part.allow(MOST_READ_FOR_SIZE);
         }
+        if kind == Kind::JpegXl {
+            part.allow(MOST_READ_FOR_NOTES);
+            if let Some(start) = stills::jpeg_xl_notes_place(part, length)
+                && let Ok(notes) = stills::raw::notes_at(part, length, start)
+            {
+                from_raw(notes, &mut details);
+                // Which way up the picture goes is the picture's own to
+                // say (it is asked just below), not the camera's notes'.
+                details.orientation = None;
+            }
+            part.failure()?;
+            part.allow(MOST_READ_FOR_SIZE);
+        }
         if kind != Kind::Raw
             && let Some(size) = picture_size(part, kind, &start[..read], name, length)
         {

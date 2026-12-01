@@ -145,16 +145,24 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
 
   $online = @()
   if ($env:GRID_LIBRARY) {
-    # Every second JPEG among the first 16 photos of every folder. The grid
-    # opens in date order, which shows one folder after another, so
-    # whichever folder is oldest has some of these on the first screen.
-    $marked = @(Get-ChildItem $env:GRID_LIBRARY -Recurse -File -Filter 'IMG_00*.jpg' |
-      Where-Object { $_.BaseName -match '^IMG_00(0[2468]|1[0246])$' })
+    # Every second photo among the first 16 of every folder, where it is a
+    # JPEG, an iPhone photo (HEIC) or a camera RAW file. The grid opens in
+    # date order, which shows one folder after another, so whichever
+    # folder is oldest has some of these on the first screen. The iPhone
+    # photos and RAW files are there because they are opened another way
+    # than JPEGs (the first by the helper program), which must not open an
+    # online-only file either.
+    $marked = @(Get-ChildItem $env:GRID_LIBRARY -Recurse -File -Filter 'IMG_00*' |
+      Where-Object {
+        $_.BaseName -match '^IMG_00(0[2468]|1[0246])$' -and
+        $_.Extension -match '^\.(jpg|heic|cr2|nef|arw|dng)$'
+      })
     foreach ($file in $marked) {
       $file.Attributes = $file.Attributes -bor [System.IO.FileAttributes]::Offline
       $online += $file
     }
-    Write-Note "Marked $($online.Count) photos as online only"
+    $newer = @($online | Where-Object { $_.Extension -ne '.jpg' }).Count
+    Write-Note "Marked $($online.Count) photos as online only, $newer of them iPhone photos and camera RAW files"
   }
 
   Write-Host 'Opening Lightfolder on the prepared library ...'
@@ -185,7 +193,7 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
 
     # The library's videos must have thumbnails too, made by the installed
     # helper. They are slower than photos and may still be going.
-    $videoNote = (python scripts/ci/check-video-thumbnails.py (Join-Path $dataFolder 'index.db') $cache --wait-seconds 900 | Out-String).Trim()
+    $videoNote = (python scripts/ci/check-library-thumbnails.py (Join-Path $dataFolder 'index.db') $cache --wait-seconds 900 | Out-String).Trim()
     $videoCheck = $LASTEXITCODE
     Write-Note $videoNote
     if ($videoCheck -ne 0) { throw 'The videos did not all get thumbnails; see the lines above.' }

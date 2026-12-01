@@ -65,8 +65,9 @@ export default function AboutDialog({ appInfo, onClose }: AboutDialogProps) {
 
         <h3>FFmpeg</h3>
         <p>
-          Video thumbnails are made by FFmpeg {FFMPEG_VERSION}, which is
-          installed with Lightfolder as a separate program
+          The thumbnails of videos, of iPhone photos (HEIC) and of a few
+          less common kinds of picture are made by FFmpeg {FFMPEG_VERSION},
+          which is installed with Lightfolder as a separate program
           (lightfolder-ffmpeg). FFmpeg is free software from the FFmpeg
           project, licensed under the GNU Lesser General Public License (LGPL),
           version 2.1 or later. Lightfolder uses it unchanged, and you may
@@ -76,9 +77,9 @@ export default function AboutDialog({ appInfo, onClose }: AboutDialogProps) {
           FFmpeg’s source code: {link("ffmpegSource", `https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz`)}
         </p>
         <p>
-          The copy here keeps what is needed to read one frame of a video of
-          any kind FFmpeg knows, and leaves out the rest: sound, writing
-          video, the network, and opening files by name. The script that
+          The copy here keeps what is needed to read one frame of a video,
+          or one picture, of any kind FFmpeg knows, and leaves out the rest:
+          sound, writing video, the network, and opening files by name. The script that
           builds it, and says what is kept, is scripts/ffmpeg/build.sh in
           Lightfolder’s own
           code: {link("lightfolderCode", "https://github.com/andy2b2/Lightfolder")}

@@ -124,6 +124,51 @@ fn the_other_kinds_of_picture_give_their_size() {
 }
 
 #[test]
+fn a_jpeg_xl_picture_says_which_way_up_it_goes() {
+    assert_eq!(
+        details_of("turned.jxl", &still("turned.jxl")),
+        FileDetails {
+            width: Some(400),
+            height: Some(300),
+            orientation: Some(6),
+            ..FileDetails::default()
+        }
+    );
+}
+
+#[test]
+fn a_jpeg_xl_picture_gives_the_cameras_notes_but_says_itself_which_way_up_it_goes() {
+    // The notes say "turned" (6), carried over from the camera. The
+    // picture says it is to be shown as it is, and that is what counts.
+    assert_eq!(
+        details_of("noted.jxl", &still("noted.jxl")),
+        FileDetails {
+            width: Some(400),
+            height: Some(300),
+            orientation: None,
+            ..the_phones_notes()
+        }
+    );
+
+    // Notes that are cut short, or point outside the file, give nothing
+    // and do no harm.
+    let whole = still("noted.jxl");
+    let notes = whole.windows(4).position(|name| name == b"Exif").unwrap();
+    let mut wild = whole.clone();
+    wild[notes + 4..notes + 8].copy_from_slice(&u32::MAX.to_be_bytes());
+    for damaged in [&whole[..notes + 20], &wild[..]] {
+        assert_eq!(
+            details_of("noted.jxl", damaged),
+            FileDetails {
+                width: Some(400),
+                height: Some(300),
+                ..FileDetails::default()
+            }
+        );
+    }
+}
+
+#[test]
 fn a_photoshop_file_saved_from_a_photo_keeps_the_cameras_notes_but_is_not_turned() {
     // The notes say "turned" (6), carried over from the camera. Photoshop
     // stores the picture the way it is to be seen.

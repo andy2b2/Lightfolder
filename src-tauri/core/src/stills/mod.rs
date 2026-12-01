@@ -201,6 +201,22 @@ pub(crate) fn jpeg_xl_size<R: Read + Seek>(file: &mut R, length: u64) -> Option<
     })
 }
 
+/// Where the camera's notes start in a JPEG XL file, `length` bytes
+/// long, if it carries any. They sit in a box of their own beside the
+/// picture, behind four bytes saying how far in they begin. (Notes that
+/// were packed to save space are in a box of another name and are not
+/// looked for.)
+pub(crate) fn jpeg_xl_notes_place<R: Read + Seek>(file: &mut R, length: u64) -> Option<u64> {
+    let (_, contents, end) = find_box(file, 0, length, &[b"Exif"])?;
+    let mut skip = [0u8; 4];
+    file.seek(SeekFrom::Start(contents)).ok()?;
+    file.read_exact(&mut skip).ok()?;
+    let place = contents
+        .checked_add(4)?
+        .checked_add(u64::from(u32::from_be_bytes(skip)))?;
+    (place < end).then_some(place)
+}
+
 /// The size of a JPEG 2000 picture, `length` bytes long.
 pub(crate) fn jpeg_2000_size<R: Read + Seek>(file: &mut R, length: u64) -> Option<(u32, u32)> {
     let mut start = [0u8; 24];
@@ -433,6 +449,16 @@ mod tests {
                 "{name}"
             );
         }
+
+        let bytes = still("turned.jxl");
+        assert_eq!(
+            jpeg_xl_size(&mut io::Cursor::new(&bytes), bytes.len() as u64),
+            Some(Size {
+                width: 400,
+                height: 300,
+                turned: Some(6)
+            })
+        );
 
         // A small picture, 64 by 24, written the short way: height and
         // width in eighths, and then "not everything is as usual: the

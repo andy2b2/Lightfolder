@@ -112,12 +112,19 @@ fn a_photos_own_small_copy_is_opened_in_place_of_the_photo() {
 
 #[test]
 fn jpeg_xl_pictures_are_read() {
-    for name in ["bare.jxl", "boxed.jxl"] {
+    // The last carries camera's notes that say "turned"; the picture
+    // says it is not, and is believed.
+    for name in ["bare.jxl", "boxed.jxl", "noted.jxl"] {
         let thumbnail = thumbnail_of(&asset(name), None).unwrap();
 
         assert_eq!(thumbnail.dimensions(), (320, 240), "{name}");
         assert_eq!(colours_of(&thumbnail), "RGBY", "{name}");
     }
+
+    // One that says it is to be shown turned a quarter turn clockwise.
+    let thumbnail = thumbnail_of(&asset("turned.jxl"), None).unwrap();
+    assert_eq!(thumbnail.dimensions(), (240, 320));
+    assert_eq!(colours_of(&thumbnail), "BRYG");
 }
 
 #[test]

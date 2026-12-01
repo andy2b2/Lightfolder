@@ -98,6 +98,16 @@ const MIGRATIONS: &[&str] = &[
         value TEXT NOT NULL
     ) WITHOUT ROWID;
     ",
+    // Version 5: far more is read from camera RAW files, iPhone photos,
+    // Photoshop files and the less common kinds of picture than before, so
+    // those already read are read once more. What is known of them stays
+    // until then. The common kinds, read as they always were, are left.
+    "
+    UPDATE items SET meta_state = 0
+    WHERE kind = 0
+        AND lower(substr(name, -4)) NOT IN ('.jpg', '.png', '.gif', '.bmp', '.tif')
+        AND lower(substr(name, -5)) NOT IN ('.jpeg', '.webp', '.tiff');
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -264,6 +274,72 @@ mod tests {
             })
             .unwrap();
         assert_eq!(tables, 3);
+    }
+
+    #[test]
+    fn an_index_from_before_has_its_raw_files_and_iphone_photos_read_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.db");
+        // The index as the versions before this one laid it out, with
+        // every file read.
+        let before = Index::open_with(&path, &MIGRATIONS[..4], "test-writer").unwrap();
+        let names = [
+            ("a.jpg", 0),
+            ("b.JPEG", 0),
+            ("c.png", 0),
+            ("d.tiff", 0),
+            ("e.webp", 0),
+            ("f.CR2", 0),
+            ("g.heic", 0),
+            ("h.psd", 0),
+            ("i.dng", 0),
+            ("j", 0),
+            // A video.
+            ("k.mov", 1),
+        ];
+        before
+            .write(move |transaction| {
+                transaction.execute_batch(
+                    "INSERT INTO library_folders (id, path, added_at_ms) VALUES (1, '/p', 0);
+                     INSERT INTO folders (id, library_folder_id, rel_path, item_count)
+                         VALUES (1, 1, '', 11);",
+                )?;
+                for (name, kind) in names {
+                    transaction.execute(
+                        "INSERT INTO items
+                             (folder_id, name, kind, size, modified_ns, meta_state, date_ms, camera_model)
+                         VALUES (1, ?1, ?2, 10, 20, 1, 5000, 'A camera')",
+                        (name, kind),
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        drop(before);
+
+        let index = Index::open(&path).unwrap();
+
+        assert_eq!(layout_version(&path), LAYOUT_VERSION);
+        let to_read: Vec<String> = index
+            .read(|connection| {
+                connection
+                    .prepare("SELECT name FROM items WHERE meta_state = 0 ORDER BY name")?
+                    .query_map([], |row| row.get(0))?
+                    .collect()
+            })
+            .unwrap();
+        assert_eq!(to_read, ["f.CR2", "g.heic", "h.psd", "i.dng", "j"]);
+        // What was known is kept until each is read again.
+        let known: i64 = index
+            .read(|connection| {
+                connection.query_row(
+                    "SELECT count(*) FROM items WHERE date_ms = 5000 AND camera_model = 'A camera'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(known, 11);
     }
 
     #[test]

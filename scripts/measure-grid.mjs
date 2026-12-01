@@ -541,7 +541,7 @@ async function main() {
     say(
       `Tiles in the window: ${thumbnails.onScreen}, of which ${thumbnails.pictures} show a thumbnail, ` +
         `${thumbnails.cloud} a cloud, ${thumbnails.failed} could not be read, ` +
-        `${thumbnails.unsupported} are kinds with no thumbnails yet`,
+        `${thumbnails.unsupported} are left alone (their kind needs the video helper, which was not found)`,
     );
     if (options.expectThumbnails && thumbnails.pictures === 0) {
       fail("no tile in the window shows a thumbnail.");

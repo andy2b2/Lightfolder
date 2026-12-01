@@ -8,6 +8,7 @@
 //!                                [--max-screenful-seconds 1] [--workers N]
 //!                                [--video-helper <program>]
 //!     thumbnail-benchmark videos [--videos 200] [--video-helper <program>]
+//!     thumbnail-benchmark stills [--photos 300] [--video-helper <program>]
 //!
 //! `camera` makes its own folder of camera-sized JPEGs, because what takes
 //! the time is reading a large photo, and the pretend libraries hold tiny
@@ -32,6 +33,11 @@
 //! no target for that. Without `--video-helper` it uses the helper that
 //! `scripts/ffmpeg/build.sh` built.
 //!
+//! `stills` makes its own folders of iPhone photos of real size (HEIC, 12
+//! megapixels) and of camera RAW files, and measures how many of each get
+//! a thumbnail each second. The helper program opens the iPhone photos;
+//! a RAW file shows the JPEG the camera stored in it.
+//!
 //! All leave nothing behind: the index and thumbnail cache they make are
 //! in a scratch folder that is deleted at the end.
 
@@ -46,7 +52,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{Rgb, RgbImage};
 use lightfolder_core::library::Library;
 use lightfolder_core::thumbs::picture::{LargePictures, make_thumbnail};
-use lightfolder_core::thumbs::video::development_helper;
+use lightfolder_core::thumbs::video::{VideoHelper, development_helper};
 use lightfolder_core::thumbs::{ThumbState, Thumbnailer, ThumbnailerOptions};
 use lightfolder_core::views::{Sort, SortBy, View};
 
@@ -64,6 +70,12 @@ const MAKE_ORIGINALS: &str = "make-originals";
 /// One second of Full HD video (H.264), whose one whole picture is about
 /// as much to read as a phone's.
 const FULL_HD_VIDEO: &[u8] = include_bytes!("../../assets/videos/full-hd.mp4");
+/// A photo as an iPhone stores it: 12 megapixels in 48 parts, held
+/// upright. (How it was made: `assets/library/make-scenes.sh`.)
+const IPHONE_PHOTO: &[u8] = include_bytes!("../../assets/library/iphone-12-megapixels.heic");
+/// The size of the JPEG a camera stores in a RAW file for showing: about
+/// what Canon's and Sony's cameras store.
+const RAW_STORED_PICTURE: (u32, u32) = (1620, 1080);
 
 struct Arguments {
     mode: Mode,
@@ -86,6 +98,9 @@ enum Mode {
     },
     Videos {
         videos: usize,
+    },
+    Stills {
+        photos: usize,
     },
 }
 
@@ -112,6 +127,9 @@ fn main() -> ExitCode {
             );
             eprintln!(
                 "       thumbnail-benchmark videos [--videos 200] [--video-helper <program>]"
+            );
+            eprintln!(
+                "       thumbnail-benchmark stills [--photos 300] [--video-helper <program>]"
             );
             return ExitCode::FAILURE;
         }
@@ -160,6 +178,12 @@ fn main() -> ExitCode {
                 arguments.workers,
                 arguments.video_helper.as_deref(),
             ),
+            Mode::Stills { photos } => stills(
+                &scratch,
+                *photos,
+                arguments.workers,
+                arguments.video_helper.as_deref(),
+            ),
         });
     let _ = fs::remove_dir_all(&scratch);
 
@@ -177,8 +201,8 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
     let mut arguments = arguments.into_iter();
     let mode = arguments
         .next()
-        .ok_or("say `camera`, `library` or `videos`")?;
-    let mut photos = 600usize;
+        .ok_or("say `camera`, `library`, `videos` or `stills`")?;
+    let mut photos: Option<usize> = None;
     let mut megapixels = 12.0f64;
     let mut min_per_second = PER_SECOND;
     let mut max_screenful_seconds = SCREENFUL_NEW_SECONDS;
@@ -197,7 +221,7 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
                 .ok_or_else(|| format!("{name} needs a number after it"))
         };
         match argument.as_str() {
-            "--photos" => photos = number("--photos")? as usize,
+            "--photos" => photos = Some(number("--photos")? as usize),
             "--megapixels" => megapixels = number("--megapixels")?,
             "--min-per-second" => min_per_second = number("--min-per-second")?,
             "--max-screenful-seconds" => {
@@ -223,7 +247,7 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
 
     let mode = match (mode.as_str(), folder) {
         ("camera", None) => Mode::Camera {
-            photos: photos.max(SCREENFUL * 2),
+            photos: photos.unwrap_or(600).max(SCREENFUL * 2),
             megapixels,
             min_per_second,
             max_screenful_seconds,
@@ -238,7 +262,10 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
         ("videos", None) => Mode::Videos {
             videos: videos.max(1),
         },
-        _ => return Err("say `camera`, `library` or `videos`".into()),
+        ("stills", None) => Mode::Stills {
+            photos: photos.unwrap_or(300).max(SCREENFUL * 2),
+        },
+        _ => return Err("say `camera`, `library`, `videos` or `stills`".into()),
     };
     Ok(Arguments {
         mode,
@@ -653,6 +680,34 @@ fn library(
             progress.done, progress.total
         ));
     }
+    // How each item came out.
+    let (mut ready, mut failed, mut waiting_for_helper) = (0usize, 0usize, 0usize);
+    for some in ids.chunks(2_000) {
+        let answer = thumbnailer
+            .request(some, &[], None)
+            .map_err(|error| error.to_string())?;
+        for tile in answer {
+            match tile.state {
+                ThumbState::Ready => ready += 1,
+                ThumbState::Unsupported => waiting_for_helper += 1,
+                _ => failed += 1,
+            }
+        }
+    }
+    thumbnailer
+        .request(&[], &[], None)
+        .map_err(|error| error.to_string())?;
+    println!(
+        "  Of the library's {} items, {ready} have a thumbnail and {failed} could not be read (its damaged JPEGs, and its AVI and MTS files, which hold no video){}",
+        ids.len(),
+        if waiting_for_helper > 0 {
+            format!(
+                "; {waiting_for_helper} were left alone, being videos, iPhone photos and other kinds that the helper program opens, which this run was not given"
+            )
+        } else {
+            String::new()
+        }
+    );
     if let Some(expect) = expect_photos {
         check(
             &mut passed,
@@ -814,6 +869,159 @@ fn videos(
     );
     close(thumbnailer);
     report_memory();
+    Ok(passed)
+}
+
+/// A camera RAW file as the app sees one: the camera's notes, which say
+/// where the JPEG stored for showing is, and that JPEG. (The sensor's own
+/// record, most of a real file, is never read, so none is written.)
+fn raw_file(jpeg: &[u8]) -> Vec<u8> {
+    let make = b"Canon\0";
+    let notes: [(u16, u16, u32, u32); 4] = [
+        // The maker's name, 62 bytes in: after these four notes.
+        (0x010F, 2, make.len() as u32, 62),
+        // Held the usual way.
+        (0x0112, 3, 1, 1),
+        // Where the stored picture starts, and how long it is.
+        (0x0201, 4, 1, 68),
+        (0x0202, 4, 1, jpeg.len() as u32),
+    ];
+    let mut file = Vec::with_capacity(68 + jpeg.len());
+    file.extend_from_slice(b"II*\0");
+    file.extend_from_slice(&8u32.to_le_bytes());
+    file.extend_from_slice(&(notes.len() as u16).to_le_bytes());
+    for (number, kind, count, value) in notes {
+        file.extend_from_slice(&number.to_le_bytes());
+        file.extend_from_slice(&kind.to_le_bytes());
+        file.extend_from_slice(&count.to_le_bytes());
+        file.extend_from_slice(&value.to_le_bytes());
+    }
+    file.extend_from_slice(&0u32.to_le_bytes());
+    file.extend_from_slice(make);
+    debug_assert_eq!(file.len(), 68);
+    file.extend_from_slice(jpeg);
+    file
+}
+
+fn stills(
+    scratch: &Path,
+    photos: usize,
+    workers: Option<usize>,
+    video_helper: Option<&Path>,
+) -> Result<bool, String> {
+    let helper = match video_helper {
+        Some(helper) => helper.to_path_buf(),
+        None => development_helper().ok_or(
+            "the helper program is not built; build it with scripts/ffmpeg/build.sh or name one with --video-helper",
+        )?,
+    };
+    let (width, height) = RAW_STORED_PICTURE;
+    let raw = raw_file(&camera_photo(width, height, 1));
+    let mut passed = true;
+    for (what, name, contents) in [
+        (
+            format!(
+                "iPhone photos (HEIC, 12 megapixels, {:.1} MB each), which the helper program opens",
+                IPHONE_PHOTO.len() as f64 / 1_048_576.0
+            ),
+            "IMG.HEIC",
+            IPHONE_PHOTO,
+        ),
+        (
+            format!("camera RAW files, each showing the JPEG of {width} x {height} stored in it"),
+            "IMG.CR2",
+            &raw[..],
+        ),
+    ] {
+        let (stem, extension) = name.split_once('.').unwrap_or((name, ""));
+        let scratch = scratch.join(extension);
+        let folder = scratch.join("Photos");
+        fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let original = scratch.join(name);
+        fs::write(&original, contents).map_err(|error| error.to_string())?;
+        for number in 0..photos {
+            let name = folder.join(format!("{stem}_{:04}.{extension}", number + 1));
+            if fs::hard_link(&original, &name).is_err() {
+                fs::copy(&original, &name).map_err(|error| error.to_string())?;
+            }
+        }
+        println!("Making thumbnails for {photos} {what}");
+
+        let large = LargePictures::default();
+        let alone_helper = VideoHelper::new(helper.clone());
+        let mut alone: Vec<f64> = Vec::new();
+        for _ in 0..10 {
+            let file = fs::File::open(&original).map_err(|error| error.to_string())?;
+            let started = Instant::now();
+            make_thumbnail(file, name, Some(&alone_helper), &large)
+                .map_err(|error| format!("{error:?}"))?;
+            alone.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        alone.sort_by(f64::total_cmp);
+        println!(
+            "  One alone on one processor: {:.1} ms typically, {:.1} ms at slowest of {}",
+            alone[alone.len() / 2],
+            alone[alone.len() - 1],
+            alone.len()
+        );
+
+        let library = open_library(&scratch, &folder)?;
+        let ids = everything(&library)?;
+        if ids.len() != photos {
+            return Err(format!("the scan found {} photos, not {photos}", ids.len()));
+        }
+
+        // A screenful that has never been seen.
+        let thumbnailer = open_thumbnailer(
+            &scratch,
+            &library,
+            options(workers)
+                .with_video_helper(helper.clone())
+                .without_background(),
+        )?;
+        let started = Instant::now();
+        thumbnailer
+            .request(&ids[..SCREENFUL], &[], None)
+            .map_err(|error| error.to_string())?;
+        thumbnailer.wait_until_idle();
+        println!(
+            "  A screenful of {SCREENFUL} not yet made took {:.2} s (the plan's target, set for JPEG photos, is {SCREENFUL_NEW_SECONDS} s)",
+            started.elapsed().as_secs_f64()
+        );
+        close(thumbnailer);
+
+        // Everything else, in the background.
+        let started = Instant::now();
+        let thumbnailer = open_thumbnailer(
+            &scratch,
+            &library,
+            options(workers).with_video_helper(helper.clone()),
+        )?;
+        thumbnailer.wait_until_idle();
+        let seconds = started.elapsed().as_secs_f64();
+        let ready = thumbnailer
+            .request(&ids, &[], None)
+            .map_err(|error| error.to_string())?
+            .iter()
+            .filter(|tile| tile.state == ThumbState::Ready)
+            .count();
+        check(
+            &mut passed,
+            ready == photos,
+            format!("{ready} of {photos} got a thumbnail"),
+        );
+        let per_second = (photos - SCREENFUL) as f64 / seconds;
+        println!(
+            "  {} in the background in {seconds:.1} s: {per_second:.0} per second (the plan's target, set for JPEG photos, is {PER_SECOND} a second); at that rate 10,000 take {:.1} minutes",
+            photos - SCREENFUL,
+            10_000.0 / per_second / 60.0
+        );
+        close(thumbnailer);
+    }
+    report_memory();
+    println!(
+        "  (That is this program's own memory. Each iPhone photo is opened by a helper program of its own, which needs about 100 MB for a moment for a photo of this size.)"
+    );
     Ok(passed)
 }
 

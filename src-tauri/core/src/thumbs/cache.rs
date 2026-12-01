@@ -76,6 +76,12 @@ const LAYOUT: &[&str] = &[
     ALTER TABLE thumbs ADD COLUMN animated INTEGER NOT NULL DEFAULT 0;
     DELETE FROM thumbs WHERE ok = 0;
     ",
+    // Version 3. This version opens many more kinds of picture, and the
+    // videos of newer phones that hold finer shades of colour, so what
+    // could not be read before is forgotten once more and tried again.
+    "
+    DELETE FROM thumbs WHERE ok = 0;
+    ",
 ];
 
 /// What the cache knows about one item's thumbnail.
@@ -615,38 +621,43 @@ mod tests {
     fn a_cache_from_before_keeps_its_thumbnails_and_forgets_what_could_not_be_read() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("thumbs.db");
-        // The cache as the versions before this one laid it out.
-        let before = Index::open_with(&path, &LAYOUT[..1], "test-writer").unwrap();
-        before
-            .write(|transaction| {
-                transaction.execute_batch(
-                    "INSERT INTO about (key, value) VALUES ('index_id', 'this-index');
-                     INSERT INTO thumbs (item_id, size, modified_ns, made_at_ms, ok)
-                         VALUES (7, 1000, 2000, 3000, 1), (8, 10, 20, 30, 0);
-                     INSERT INTO pictures (item_id, jpeg) VALUES (7, x'010203');",
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        drop(before);
+        // The cache as each version before this one laid it out.
+        for version in 1..LAYOUT.len() {
+            let _ = std::fs::remove_file(&path);
+            let before = Index::open_with(&path, &LAYOUT[..version], "test-writer").unwrap();
+            before
+                .write(|transaction| {
+                    transaction.execute_batch(
+                        "INSERT INTO about (key, value) VALUES ('index_id', 'this-index');
+                         INSERT INTO thumbs (item_id, size, modified_ns, made_at_ms, ok)
+                             VALUES (7, 1000, 2000, 3000, 1), (8, 10, 20, 30, 0);
+                         INSERT INTO pictures (item_id, jpeg) VALUES (7, x'010203');",
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            drop(before);
 
-        let cache = ThumbCache::open(&path, "this-index").unwrap();
+            let cache = ThumbCache::open(&path, "this-index").unwrap();
 
-        let found = cache.lookup(&[7, 8]).unwrap();
-        assert_eq!(
-            found[0],
-            Some(Made {
-                size: 1_000,
-                modified_ns: 2_000,
-                made_at_ms: 3_000,
-                ok: true,
-                too_large_bytes: 0,
-                animated: false
-            })
-        );
-        assert_eq!(cache.picture(7).unwrap(), Some(vec![1, 2, 3]));
-        // Tried again: this version can open more than earlier ones could.
-        assert_eq!(found[1], None);
+            let found = cache.lookup(&[7, 8]).unwrap();
+            assert_eq!(
+                found[0],
+                Some(Made {
+                    size: 1_000,
+                    modified_ns: 2_000,
+                    made_at_ms: 3_000,
+                    ok: true,
+                    too_large_bytes: 0,
+                    animated: false
+                }),
+                "version {version}"
+            );
+            assert_eq!(cache.picture(7).unwrap(), Some(vec![1, 2, 3]));
+            // Tried again: this version can open more than earlier ones
+            // could.
+            assert_eq!(found[1], None, "version {version}");
+        }
     }
 
     #[test]
