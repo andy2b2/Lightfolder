@@ -39,7 +39,7 @@ export interface FakeCore {
    */
   lengthOf: (item: FakeItem) => number | null;
   /** Set to make opening a video fail, with this as the reason. */
-  openVideoProblem: string | null;
+  openOriginalProblem: string | null;
   /**
    * What "Save image as…" comes to: where the copy was saved, `null` if the
    * save dialog was closed, or a sentence saying why it failed. To begin
@@ -139,7 +139,7 @@ export function fakeCore(library: Library): FakeCore {
     addFolderResult: { outcome: "cancelled" },
     thumbStateOf: (item) => (item.kind === "photo" ? "ready" : "unsupported"),
     lengthOf: () => null,
-    openVideoProblem: null,
+    openOriginalProblem: null,
     saveCopyOutcome: (item) => ({
       outcome: "saved",
       name: item.name,
@@ -276,8 +276,8 @@ export function fakeCore(library: Library): FakeCore {
           const item = currentItems()[id - 1];
           return item ? core.propertiesOf(item) : null;
         }
-        case "open_video":
-          if (core.openVideoProblem !== null) throw core.openVideoProblem;
+        case "open_original":
+          if (core.openOriginalProblem !== null) throw core.openOriginalProblem;
           return null;
         case "open_web_page":
           return null;

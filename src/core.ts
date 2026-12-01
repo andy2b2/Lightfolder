@@ -272,12 +272,13 @@ export function getItemProperties(id: number): Promise<ItemProperties | null> {
 }
 
 /**
- * Opens a video in the computer's default video player. Lightfolder does
- * not play video itself. Fails, with a sentence to show, if the video has
- * gone or no player could be started.
+ * Opens a photo or video, the original file, in the program the computer
+ * uses for that kind of file: what double-clicking it in Explorer or
+ * Finder does. Fails, with a sentence to show, if the file has gone or no
+ * program could be started.
  */
-export function openVideo(id: number): Promise<void> {
-  return invoke<void>("open_video", { id });
+export function openOriginal(id: number): Promise<void> {
+  return invoke<void>("open_original", { id });
 }
 
 /** What came of "Save image as…". */

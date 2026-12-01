@@ -412,6 +412,66 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       }
       Write-Note 'Save image as, under a name that is taken, answering "Yes" to Windows''s question: the file that was there is untouched and nothing else was written'
 
+      # Double-clicking the tile must open the original file in the program
+      # Windows uses for that kind of file, as double-clicking it in
+      # Explorer does. Told by the programs that start: one of them must be
+      # handed the file. The same file is then opened the way Explorer
+      # opens it, to see that the same program answers.
+      function Find-ProgramsShowing($file, $runningBefore) {
+        $found = @{}
+        foreach ($wait in 1..60) {
+          $now = @(Get-CimInstance Win32_Process | Where-Object {
+            $runningBefore -notcontains $_.ProcessId -and $_.CommandLine -and
+              $_.CommandLine.IndexOf($file.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0
+          })
+          foreach ($one in $now) { $found[$one.ProcessId] = $one }
+          # One program may start another to do the showing: a little
+          # longer is waited after the first, for the rest.
+          if ($found.Count -gt 0 -and $wait -ge 8) { break }
+          Start-Sleep -Milliseconds 500
+        }
+        return @($found.Values)
+      }
+      function Get-NewPrograms($runningBefore) {
+        (Get-CimInstance Win32_Process | Where-Object { $runningBefore -notcontains $_.ProcessId } |
+          ForEach-Object { "$($_.Name) [$($_.CommandLine)]" }) -join '; '
+      }
+      function Close-Programs($programs) {
+        foreach ($one in $programs) { Stop-Process -Id $one.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+      }
+      $runningBefore = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
+      [void][Lightfolder.Desktop]::SetCursorPos($px, $py)
+      Start-Sleep -Milliseconds 150
+      foreach ($press in 1..2) {
+        [Lightfolder.Desktop]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [Lightfolder.Desktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+      }
+      $fromLightfolder = @(Find-ProgramsShowing $original $runningBefore)
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS 'double-click-1-opened-from-lightfolder.png')
+      if ($fromLightfolder.Count -eq 0) {
+        $saidSoFar = if (Test-Path $said) { (Get-Content $said -Raw) } else { '' }
+        throw "Double-clicking the tile of $($original.FullName) started no program that was handed that file. Programs started since: $(Get-NewPrograms $runningBefore). Lightfolder said: [$saidSoFar]"
+      }
+      if ($app.HasExited) { throw 'Lightfolder closed by itself when a tile was double-clicked.' }
+      Close-Programs $fromLightfolder
+
+      $runningBefore = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
+      $shell.NameSpace($original.DirectoryName).ParseName($original.Name).InvokeVerb()
+      $fromExplorer = @(Find-ProgramsShowing $original $runningBefore)
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS 'double-click-2-opened-the-way-explorer-does.png')
+      if ($fromExplorer.Count -eq 0) {
+        throw "Opening $($original.FullName) the way Explorer does started no program that was handed that file. Programs started since: $(Get-NewPrograms $runningBefore)"
+      }
+      Close-Programs $fromExplorer
+      $ours = @($fromLightfolder | ForEach-Object { $_.Name } | Sort-Object -Unique)
+      $theirs = @($fromExplorer | ForEach-Object { $_.Name } | Sort-Object -Unique)
+      if (-not ($ours | Where-Object { $theirs -contains $_ })) {
+        throw "Double-clicking $($original.Name) in Lightfolder started $($ours -join ', '), but Explorer's way of opening it starts $($theirs -join ', ')."
+      }
+      Write-Note "Double-clicking the tile of $($original.Name) started $($ours -join ', ') with the original file ($($original.FullName)), the same program that opening the file from Explorer starts"
+
       # What a web browser would do with these: reload, print, find, view
       # source, zoom, and a menu on a right-click away from the tiles. The
       # picture taken afterwards must show the grid where it was, and

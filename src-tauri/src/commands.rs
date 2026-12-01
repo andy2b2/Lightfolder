@@ -262,24 +262,34 @@ pub fn get_item_properties(
         .map_err(|error| error.to_string())
 }
 
-/// Opens a video in the computer's default video player. Lightfolder does
-/// not play video itself (v1 plan, section 8). Only videos can be opened
+/// Opens a photo or video, the original file, in the program this
+/// computer uses for that kind of file: what double-clicking it in the
+/// file manager does. Only photos and videos of the library can be opened
 /// this way, and only by their item number: the window never names a file.
+///
+/// Lightfolder reads nothing of the file for this; it hands the file's
+/// name to the system. If the file is online only, the program that opens
+/// it has the system fetch it, as it would when opened from the file
+/// manager: opening it is the user's own doing.
 #[tauri::command(async)]
-pub fn open_video(state: State<'_, AppState>, id: u32) -> Result<(), String> {
+pub fn open_original(state: State<'_, AppState>, id: u32) -> Result<(), String> {
     let file = library(&state)?
         .item_file(id)
         .map_err(|error| error.to_string())?;
-    let Some((MediaKind::Video, path)) = file else {
-        return Err("That video is no longer in the library.".into());
+    let Some((kind, path)) = file else {
+        return Err("It is no longer in the library.".into());
     };
+    // Asks the disk about the file, which opens and downloads nothing.
     if !path.is_file() {
         return Err(format!("{} is no longer there.", path.display()));
     }
-    open::that_detached(&path).map_err(|error| {
+    reveal::open_with_its_program(&path).map_err(|error| {
         eprintln!("could not open {}: {error}", path.display());
-        "No program on this computer could be started to play it. Check that one is set to open this kind of video."
-            .to_owned()
+        match kind {
+            MediaKind::Video => "No program on this computer could be started to play it. Check that one is set to open this kind of video.",
+            MediaKind::Photo => "No program on this computer could be started to show it. Check that one is set to open this kind of picture.",
+        }
+        .to_owned()
     })
 }
 

@@ -1088,20 +1088,44 @@ test("a video that no picture could be had from shows a strip of film and says i
   expect(video.querySelector(".tile-video")).toHaveTextContent("0:42");
 });
 
-test("double-clicking a video opens it in the video player, and a photo does nothing", async () => {
+test("double-clicking a tile, photo or video, opens the original file in the computer's program for it", async () => {
   const core = await openSkiing();
 
   fireEvent.doubleClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
-  fireEvent.doubleClick(videoTile().querySelector(".tile-picture")!);
+  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(1));
+  expect(callsTo(core, "open_original")[0][1]).toEqual({ id: 9 });
 
-  await waitFor(() => expect(callsTo(core, "open_video")).toHaveLength(1));
-  expect(callsTo(core, "open_video")[0][1]).toEqual({ id: 10 });
+  fireEvent.doubleClick(videoTile().querySelector(".tile-picture")!);
+  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(2));
+  expect(callsTo(core, "open_original")[1][1]).toEqual({ id: 10 });
   expect(screen.queryByText(/could not be opened/)).toBeNull();
+});
+
+test("double-clicking between the tiles opens nothing", async () => {
+  const core = await openSkiing();
+
+  fireEvent.doubleClick(screen.getByRole("listbox"));
+  fireEvent.doubleClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+
+  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(1));
+  expect(callsTo(core, "open_original")[0][1]).toEqual({ id: 9 });
+});
+
+test("a photo or video that is online only, or that Lightfolder could not read, is opened all the same", async () => {
+  const core = await openSkiing((core) => {
+    core.thumbStateOf = (item) => (item.kind === "video" ? "failed" : "cloud");
+  });
+
+  fireEvent.doubleClick(await screen.findByRole("option", { name: /^IMG_0009\.jpg/ }));
+  fireEvent.doubleClick(await screen.findByRole("option", { name: /^MOV_0010\.mp4/ }));
+
+  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(2));
+  expect(callsTo(core, "open_original").map((call) => call[1])).toEqual([{ id: 9 }, { id: 10 }]);
 });
 
 test("a video that cannot be opened says why", async () => {
   await openSkiing((core) => {
-    core.openVideoProblem = "C:\\Pictures\\MOV_0010.mp4 is no longer there.";
+    core.openOriginalProblem = "C:\\Pictures\\MOV_0010.mp4 is no longer there.";
   });
 
   fireEvent.doubleClick(videoTile());
@@ -1109,6 +1133,20 @@ test("a video that cannot be opened says why", async () => {
   expect(
     await screen.findByText(
       "The video could not be opened. C:\\Pictures\\MOV_0010.mp4 is no longer there.",
+    ),
+  ).toBeInTheDocument();
+});
+
+test("a photo that cannot be opened says why", async () => {
+  await openSkiing((core) => {
+    core.openOriginalProblem = "C:\\Pictures\\IMG_0009.jpg is no longer there.";
+  });
+
+  fireEvent.doubleClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+
+  expect(
+    await screen.findByText(
+      "The photo could not be opened. C:\\Pictures\\IMG_0009.jpg is no longer there.",
     ),
   ).toBeInTheDocument();
 });
