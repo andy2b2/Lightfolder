@@ -1249,14 +1249,22 @@ test("a copy that could not be saved says why, in the core's words", async () =>
   expect(await screen.findByText(why)).toBeInTheDocument();
 });
 
-test("the window says when a copy starts being written", async () => {
+test("the window says how far a copy has got", async () => {
   await openSkiing();
 
-  await act(() => emit("saving-copy", "MOV_0010.mp4"));
+  await act(() =>
+    emit("save-progress", {
+      name: "MOV_0010.mp4",
+      index: 1,
+      count: 1,
+      done: 10,
+      total: 100,
+    }),
+  );
 
-  expect(
-    await screen.findByText("Saving a copy of MOV_0010.mp4…"),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Saving 1 of 1: MOV_0010.mp4")).toBeInTheDocument();
+  expect(screen.getByRole("progressbar")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
 });
 
 test("showing an item in its folder asks the core for that item", async () => {
