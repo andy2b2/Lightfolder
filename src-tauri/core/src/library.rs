@@ -254,7 +254,9 @@ impl Library {
                     "SELECT id, path, watch, offline FROM library_folders
                      ORDER BY path COLLATE NOCASE",
                 )?
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
                 .collect::<rusqlite::Result<_>>()?;
             let folder_rows = connection
                 .prepare(
@@ -380,9 +382,9 @@ impl Library {
             Err(error) => return Err(error),
         };
         let mut scans = self.scans.lock().unwrap();
-        let already = scans.get(&library_folder_id).is_some_and(|scan| {
-            matches!(*scan.outcome.lock().unwrap(), ScanOutcome::Running)
-        });
+        let already = scans
+            .get(&library_folder_id)
+            .is_some_and(|scan| matches!(*scan.outcome.lock().unwrap(), ScanOutcome::Running));
         if !already {
             self.start_scan(&mut scans, library_folder_id, PathBuf::from(path));
         }
@@ -686,7 +688,10 @@ fn apply_reconcile(
     for (id, rel_path, _) in &folders {
         folder_of.insert(rel_path.clone(), *id);
     }
-    let checked: HashSet<&str> = listed.iter().map(|folder| folder.rel_path.as_str()).collect();
+    let checked: HashSet<&str> = listed
+        .iter()
+        .map(|folder| folder.rel_path.as_str())
+        .collect();
 
     let mut seen_at: HashMap<(String, String), &SeenFile> = HashMap::new();
     for folder in seen {
@@ -738,8 +743,7 @@ fn apply_reconcile(
 
     let mut claimed: HashSet<i64> = HashSet::new();
     for folder in seen {
-        if listing_failed(&folder.rel_path, failed) || !checked.contains(folder.rel_path.as_str())
-        {
+        if listing_failed(&folder.rel_path, failed) || !checked.contains(folder.rel_path.as_str()) {
             continue;
         }
         let Some(&dest) = folder_of.get(&folder.rel_path) else {
@@ -747,9 +751,9 @@ fn apply_reconcile(
         };
         for file in &folder.files {
             let found = file.file_id.and_then(|file_id| {
-                missing_by_file_id.get(&file_id).and_then(|ids| {
-                    ids.iter().copied().find(|id| !claimed.contains(id))
-                })
+                missing_by_file_id
+                    .get(&file_id)
+                    .and_then(|ids| ids.iter().copied().find(|id| !claimed.contains(id)))
             });
             let found = found.or_else(|| {
                 if file.file_id.is_some() {
@@ -821,9 +825,8 @@ fn folder_rows(
     transaction: &rusqlite::Transaction<'_>,
     library_folder_id: i64,
 ) -> rusqlite::Result<Vec<(i64, String, Option<i64>)>> {
-    let mut query = transaction.prepare(
-        "SELECT id, rel_path, file_id FROM folders WHERE library_folder_id = ?1",
-    )?;
+    let mut query = transaction
+        .prepare("SELECT id, rel_path, file_id FROM folders WHERE library_folder_id = ?1")?;
     let rows = query
         .query_map([library_folder_id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))

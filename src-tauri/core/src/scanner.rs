@@ -176,10 +176,12 @@ fn worker(root: &Path, cancel: &AtomicBool, walk: &Walk, found: SyncSender<Scann
 
         let mut queue = walk.queue.lock().unwrap();
         queue.unfinished = queue.unfinished.saturating_sub(1) + subfolders.len();
-        queue.waiting.extend(subfolders.into_iter().map(|folder| Pending {
-            rel_path: format!("{rel_path}/{}", folder.name),
-            file_id: folder.file_id,
-        }));
+        queue
+            .waiting
+            .extend(subfolders.into_iter().map(|folder| Pending {
+                rel_path: format!("{rel_path}/{}", folder.name),
+                file_id: folder.file_id,
+            }));
         walk.work_available.notify_all();
     }
 }
@@ -244,7 +246,12 @@ mod tests {
         assert_eq!(summary.unreadable_folders, 0);
         assert!(!summary.cancelled);
         assert!(summary.failed.is_empty());
-        assert!(summary.listed.iter().any(|folder| folder.rel_path == "2019/Lisbon"));
+        assert!(
+            summary
+                .listed
+                .iter()
+                .any(|folder| folder.rel_path == "2019/Lisbon")
+        );
     }
 
     #[test]

@@ -135,7 +135,12 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Empty", "Lisbon"]
         );
-        assert!(listing.subfolders.iter().all(|folder| folder.file_id.is_some()));
+        assert!(
+            listing
+                .subfolders
+                .iter()
+                .all(|folder| folder.file_id.is_some())
+        );
     }
 
     #[test]
