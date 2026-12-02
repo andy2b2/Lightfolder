@@ -174,10 +174,10 @@ try_the_menu() {
     down=$(awk -v step="$step" 'BEGIN { print 0.34 + 0.035 * step }')
     "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700
     picture 1-right-click-on-a-tile.png
-    # "Show in Finder" is the last item. The End key goes to it wherever
-    # the menu's highlight was, which the pointer resting on the menu can
-    # have moved.
-    "$work/input" key end wait 300
+    # "Show in Finder" is the fourth item. Home lands on the first wherever
+    # the pointer left the highlight, then three downs reach show. End is
+    # Undo, which must not run.
+    "$work/input" key home wait 200 key down wait 100 key down wait 100 key down wait 100
     picture 1-show-in-finder-chosen.png
     "$work/input" key return
     for _ in $(seq 1 20); do
@@ -217,8 +217,8 @@ try_the_menu() {
   open "$app"
   sleep 2
 
-  # "Save image as…" is the first item. It opens the system's save dialog.
-  "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700 key home wait 300 key return wait 2500
+  # "Save image as…" is the third item. It opens the system's save dialog.
+  "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700 key home wait 200 key down wait 100 key down wait 100 key return wait 2500
   picture 3-save-dialog.png
   if [ "$(count_windows lightfolder)" -gt 1 ]; then
     # "Go to folder", then the place and a name without its ending. They
