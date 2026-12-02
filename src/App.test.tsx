@@ -287,3 +287,32 @@ test("the About box names the versions of FFmpeg and dav1d that the build script
   const dav1d = /^DAV1D_VERSION=(.+)$/m.exec(buildScript)?.[1];
   expect(dav1d).toBe(DAV1D_VERSION);
 });
+
+test("find duplicates lists a set and will not remove every copy", async () => {
+  const core = fakeCore(scannedLibrary);
+  render(<App />);
+  await screen.findByTitle("C:\\Users\\me\\Pictures\\2019\\Lisbon");
+
+  fireEvent.click(screen.getByRole("button", { name: "Find duplicates" }));
+  expect(await screen.findByRole("heading", { name: "Duplicates" })).toBeInTheDocument();
+  expect(screen.getByText("Found 1 set of identical files.")).toBeInTheDocument();
+  const set = screen.getByRole("list", { name: "Set 2" });
+  expect(within(set).getByText("Keep")).toBeInTheDocument();
+  expect(within(set).getByText("Starred")).toBeInTheDocument();
+
+  const remove = screen.getByRole("button", { name: "Move ticked to Recycle Bin or Trash" });
+  expect(remove).toBeDisabled();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Remove a.jpg" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Remove b.jpg" }));
+  expect(remove).toBeDisabled();
+  expect(screen.getByText("One copy in each set has to stay.")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "Remove b.jpg" }));
+  expect(remove).toBeEnabled();
+  fireEvent.click(remove);
+  expect(await screen.findByText("Moved 1 file to the Recycle Bin or Trash.")).toBeInTheDocument();
+  expect(callsTo(core, "remove_duplicate_copies")).toEqual([
+    ["remove_duplicate_copies", { sets: [[1, 2]], ticked: [1] }],
+  ]);
+});

@@ -161,6 +161,19 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE items ADD COLUMN orientation_kept INTEGER NOT NULL DEFAULT 0;
     ",
+    // Version 11: fingerprints of file contents, for finding duplicates.
+    // A row is reused only while `size` and `modified_ns` still match the
+    // item. `sample` is a hash of a piece from the start and the end.
+    // `whole` is a hash of the entire file, empty until that step has run.
+    "
+    CREATE TABLE fingerprints (
+        item_id INTEGER PRIMARY KEY REFERENCES items (id) ON DELETE CASCADE,
+        size INTEGER NOT NULL,
+        modified_ns INTEGER NOT NULL,
+        sample BLOB NOT NULL,
+        whole BLOB
+    );
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;

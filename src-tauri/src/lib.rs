@@ -46,6 +46,8 @@ pub struct AppState {
     /// Set when Cancel is pressed during Save as. Cleared at the start of
     /// each save.
     save_cancel: Arc<AtomicBool>,
+    /// Set when Cancel is pressed during a duplicate search.
+    find_cancel: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -57,6 +59,16 @@ impl AppState {
 
     pub fn cancel_save(&self) {
         self.save_cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Ready for one duplicate search. Returns the flag Cancel sets.
+    pub fn begin_find(&self) -> Arc<AtomicBool> {
+        self.find_cancel.store(false, Ordering::Relaxed);
+        Arc::clone(&self.find_cancel)
+    }
+
+    pub fn cancel_find(&self) {
+        self.find_cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -98,6 +110,9 @@ pub fn run() {
             commands::commit_rename,
             commands::preview_delete,
             commands::commit_delete,
+            commands::find_duplicates,
+            commands::cancel_find_duplicates,
+            commands::remove_duplicate_copies,
             commands::preview_batch_rename,
             commands::commit_batch_rename,
             commands::preview_rotate,
@@ -132,6 +147,7 @@ pub fn run() {
         thumbnailer,
         metadata,
         save_cancel: Arc::new(AtomicBool::new(false)),
+        find_cancel: Arc::new(AtomicBool::new(false)),
     });
 
     app.run(|_app, _event| {});
