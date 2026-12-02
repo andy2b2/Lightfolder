@@ -12,6 +12,10 @@
   --danger: #b3261e;
   --placeholder: #e3e7ec;
   --selected: #d7e5fb;
+  --button-top: #ffffff;
+  --button-bottom: #e4e9ee;
+  --button-edge: #c5ccd4;
+  --button-shine: rgb(255 255 255 / 90%);
 
   font-family:
     system-ui,
@@ -37,6 +41,10 @@
     --danger: #f2b8b5;
     --placeholder: #2a2f36;
     --selected: #1f3a5f;
+    --button-top: #2c333b;
+    --button-bottom: #1a1f25;
+    --button-edge: #3d4651;
+    --button-shine: rgb(255 255 255 / 16%);
   }
 }
 
@@ -63,14 +71,22 @@ button {
   font: inherit;
   color: inherit;
   padding: 5px 12px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--button-edge);
   border-radius: 6px;
-  background: var(--surface);
+  background: linear-gradient(to bottom, var(--button-top), var(--button-bottom));
+  box-shadow:
+    inset 0 1px 0 var(--button-shine),
+    0 1px 1px rgb(0 0 0 / 12%);
   cursor: default;
 }
 
 button:hover:not(:disabled) {
-  background: var(--hover);
+  background: linear-gradient(to bottom, var(--button-top), var(--hover));
+}
+
+button:active:not(:disabled) {
+  background: linear-gradient(to bottom, var(--button-bottom), var(--button-top));
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 28%);
 }
 
 button:disabled {
@@ -79,14 +95,20 @@ button:disabled {
 
 button.primary {
   border-color: var(--accent);
-  background: var(--accent);
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--accent) 72%, white),
+    var(--accent)
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 40%),
+    0 1px 1px rgb(0 0 0 / 16%);
   color: var(--accent-text);
   font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  background: var(--accent);
-  filter: brightness(1.1);
+  filter: brightness(1.08);
 }
 
 .toolbar {
@@ -209,7 +231,14 @@ input[type="range"] {
   border: 0;
   border-radius: 0;
   background: none;
+  box-shadow: none;
   text-align: left;
+}
+
+.folder:hover:not(:disabled),
+.folder:active:not(:disabled) {
+  background: var(--hover);
+  box-shadow: none;
 }
 
 .folder.all-photos {
@@ -315,9 +344,16 @@ input[type="range"] {
   padding: 0 6px;
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--text-muted);
   font-size: 16px;
   line-height: 20px;
+}
+
+.icon-button:hover:not(:disabled),
+.icon-button:active:not(:disabled) {
+  background: var(--hover);
+  box-shadow: none;
 }
 
 .scan-line {
@@ -331,9 +367,16 @@ input[type="range"] {
   padding: 0 6px;
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--text-muted);
   font-size: 12px;
   font-weight: 400;
+}
+
+.folder-setting:hover:not(:disabled),
+.folder-setting:active:not(:disabled) {
+  background: var(--hover);
+  box-shadow: none;
 }
 
 .scan-failed {
@@ -412,7 +455,8 @@ input[type="range"] {
 
 button[aria-pressed="true"] {
   border-color: var(--accent);
-  background: var(--selected);
+  background: linear-gradient(to bottom, var(--selected), var(--button-top));
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 18%);
 }
 
 .notice {
@@ -675,6 +719,7 @@ button.link {
   padding: 0;
   border: 0;
   background: none;
+  box-shadow: none;
   color: var(--accent);
   font: inherit;
   text-align: left;
@@ -683,8 +728,10 @@ button.link {
   cursor: pointer;
 }
 
-button.link:hover:not(:disabled) {
+button.link:hover:not(:disabled),
+button.link:active:not(:disabled) {
   background: none;
+  box-shadow: none;
 }
 
 .dialog-backdrop {
@@ -832,12 +879,24 @@ button.link:hover:not(:disabled) {
 }
 
 .viewer button {
-  background: #2a2a2a;
+  background: linear-gradient(to bottom, #3a3a3a, #242424);
   color: inherit;
-  border: 1px solid #444;
+  border: 1px solid #555;
   border-radius: 6px;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 18%),
+    0 1px 1px rgb(0 0 0 / 45%);
   padding: 6px 12px;
   cursor: pointer;
+}
+
+.viewer button:hover:not(:disabled) {
+  background: linear-gradient(to bottom, #4a4a4a, #2e2e2e);
+}
+
+.viewer button:active:not(:disabled) {
+  background: linear-gradient(to bottom, #242424, #3a3a3a);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 50%);
 }
 
 .viewer button:disabled {

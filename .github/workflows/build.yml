@@ -227,6 +227,9 @@ jobs:
       # Windows machines are slowest at opening files that are brand new,
       # as the test library's are; most likely the virus scanner looking
       # at each one the first time it is opened, though that is a guess.
+      # One screenful can also sit for several seconds while the thumbnail
+      # cache is being written. The build leaves that one screenful out
+      # and judges the next, and the line still names the one left out.
       # Answering "what is on this screen" while the background is busy
       # has the plan's tenth of a second as its own target. On these
       # machines that answer has come back in about that, and once in
