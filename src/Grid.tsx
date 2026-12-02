@@ -106,6 +106,8 @@ interface GridProps {
   onBatchRename: (ids: number[]) => void;
   /** Ask before turning these photos. */
   onRotate: (ids: number[], turn: "right" | "left") => void;
+  /** Ask before writing smaller JPEG copies. */
+  onExport: (ids: number[]) => void;
 }
 
 /** The right-click menu that is open: where, and for which item. */
@@ -141,6 +143,7 @@ export default function Grid({
   onDelete,
   onBatchRename,
   onRotate,
+  onExport,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -351,6 +354,10 @@ export default function Grid({
       {
         label: "Rotate left",
         onChoose: () => onRotate(chosen, "left"),
+      },
+      {
+        label: "Export…",
+        onChoose: () => onExport(chosen),
       },
       {
         label: "Undo",

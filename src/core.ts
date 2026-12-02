@@ -367,6 +367,27 @@ export function previewRotate(ids: number[], turn: Turn): Promise<RotatePreview>
   return invoke<RotatePreview>("preview_rotate", { ids, turn });
 }
 
+/** What an export did. */
+export type ExportResult =
+  | { outcome: "cancelled" }
+  | {
+      outcome: "done";
+      folder: string;
+      saved: number;
+      skipped: number;
+      stopped: boolean;
+      sentence: string;
+    };
+
+/** Asks for a folder and writes a smaller JPEG of each selected photo. */
+export function exportPhotos(
+  ids: number[],
+  side: number,
+  quality: number,
+): Promise<ExportResult> {
+  return invoke<ExportResult>("export_photos", { ids, side, quality });
+}
+
 /** Turns the photos the preview described. */
 export function commitRotate(ids: number[], turn: Turn): Promise<MoveDone> {
   return invoke<MoveDone>("commit_rotate", { ids, turn });

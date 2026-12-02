@@ -102,6 +102,7 @@ pub fn run() {
             commands::commit_batch_rename,
             commands::preview_rotate,
             commands::commit_rotate,
+            commands::export_photos,
             commands::remove_library_folder,
             commands::get_view_items,
             commands::get_view_date_span,

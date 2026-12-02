@@ -371,6 +371,15 @@ export function fakeCore(library: Library): FakeCore {
           };
         case "commit_rotate":
           return { moved: 1, skipped: 0, sentence: "Turned 1 photo." };
+        case "export_photos":
+          return {
+            outcome: "done",
+            folder: "/home/me/Desktop",
+            saved: 1,
+            skipped: 0,
+            stopped: false,
+            sentence: "Exported 1 photo.",
+          };
         case "open_with":
           return null;
         case "preview_delete":
