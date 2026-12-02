@@ -304,8 +304,16 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         Start-Sleep -Milliseconds 1500
         return $dialog
       }
-      # Types a path into the save dialog's name box.
-      function Type-Path($path) { Press (($path -replace '([+^%~(){}\[\]])', '{$1}') + '{ENTER}') 1500 }
+      # Puts a path into the save dialog's name box and confirms it.
+      # The whole path is pasted, over whatever name the box was showing.
+      # Typing it letter by letter lets the box finish a name that is
+      # already in the folder: the t of "taken" is completed to taken.heic,
+      # and the letters that follow replace the rest, so the copy is saved
+      # as aken.heic and the file that was there is never the one replaced.
+      function Type-Path($path) {
+        Set-Clipboard -Value $path
+        Press '^a^v{ENTER}' 1500
+      }
 
       $width = $area.Right - $area.Left
       $height = $area.Bottom - $area.Top
