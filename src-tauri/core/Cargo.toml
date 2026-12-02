@@ -26,6 +26,11 @@ sha2 = "0.10.9"
 serde = { version = "1", features = ["derive"] }
 tiff = "0.11.3"
 trash = "5.4.0"
+# SVG drawings. The thumbnail maker tells it not to open any other file.
+resvg = "0.50.0"
+# PDF pages. The first page only, and a stream that names another file
+# is refused by the reader itself.
+hayro = "0.9.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

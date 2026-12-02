@@ -42,8 +42,9 @@ const COMMON_PHOTO_EXTENSIONS: &[&str] = &[
 /// The helper program opens them.
 const HEIF_EXTENSIONS: &[&str] = &["heic", "heif", "hif", "heics", "heifs", "avif", "avifs"];
 
-/// Kinds with a reader of their own in the core: JPEG XL and Photoshop.
-const OWN_READER_EXTENSIONS: &[&str] = &["jxl", "psd", "psb"];
+/// Kinds with a reader of their own in the core: JPEG XL, Photoshop,
+/// and drawings (SVG and the first page of a PDF).
+const OWN_READER_EXTENSIONS: &[&str] = &["jxl", "psd", "psb", "svg", "pdf"];
 
 /// Kinds only the helper program reads: JPEG 2000, and pictures from old
 /// paint programs, scanners, Macs, workstations, games and Kodak's Photo
@@ -128,6 +129,16 @@ pub(crate) fn is_targa(file_name: &str) -> bool {
     has_extension_in(file_name, TARGA_EXTENSIONS)
 }
 
+/// Says whether a file name is that of a PDF.
+pub(crate) fn is_pdf(file_name: &str) -> bool {
+    has_extension_in(file_name, &["pdf"])
+}
+
+/// Says whether a file name is that of an SVG drawing.
+pub(crate) fn is_svg(file_name: &str) -> bool {
+    has_extension_in(file_name, &["svg"])
+}
+
 /// Says whether a photo of this name is of a kind that only the helper
 /// program can open. (A file's contents have the last word on its kind;
 /// this is for knowing beforehand, without opening anything.)
@@ -149,6 +160,7 @@ mod tests {
             "a.heif", "a.HIF", "a.avif", "a.heics", "a.jxl", "a.psd", "a.PSB", "a.ico", "a.tga",
             "a.ppm", "a.jp2", "a.pcx", "a.jfif", "a.mpo", "a.exr", "a.pef", "a.srw", "a.x3f",
             "a.3fr", "a.iiq", "a.CRW", "a.nrw", "a.mrw", "a.kdc", "a.erf", "a.rwl", "a.fff",
+            "a.svg", "a.SVG", "a.pdf", "a.PDF",
         ] {
             assert_eq!(media_kind(name), Some(MediaKind::Photo), "{name}");
         }
@@ -179,6 +191,12 @@ mod tests {
         assert!(!needs_helper("a.jpg"));
         assert!(!needs_helper("a.cr2"));
         assert!(!needs_helper("a.psd"));
+        assert!(!needs_helper("a.svg"));
+        assert!(!needs_helper("a.pdf"));
+        assert!(is_pdf("notes.PDF"));
+        assert!(!is_pdf("a.svg"));
+        assert!(is_svg("icon.SVG"));
+        assert!(!is_svg("a.pdf"));
     }
 
     #[test]
@@ -194,6 +212,11 @@ mod tests {
             ".jpg",
             "archive.jpg.zip",
             "no extension",
+            // Illustrator and PostScript drawings stay out: only SVG and PDF
+            // have a reader that cannot be pointed at another file.
+            "logo.ai",
+            "logo.eps",
+            "logo.svgz",
         ] {
             assert_eq!(media_kind(name), None, "{name}");
         }

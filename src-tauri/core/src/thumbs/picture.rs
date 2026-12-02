@@ -12,6 +12,8 @@
 //! - Camera RAW files, by showing the picture the camera stored inside.
 //!   The sensor's record itself is never worked on.
 //! - Photoshop files and JPEG XL, by readers of their own.
+//! - SVG drawings and the first page of a PDF, by readers that are never
+//!   told where the file is and are not allowed to open any other file.
 //! - iPhone photos (HEIC), AVIF, JPEG 2000 and some older kinds, by the
 //!   helper program that also opens videos, which is handed the open
 //!   file and is never told where it is.
@@ -31,6 +33,8 @@ use jpeg_decoder::{CodingProcess, PixelFormat};
 
 use super::video::{Still, VideoError, VideoHelper};
 use super::{giant, quick_jpeg};
+
+mod drawings;
 use crate::stills::{self, Kind, heif, psd, raw};
 use crate::{media, memory};
 
@@ -237,6 +241,12 @@ impl Opened {
     }
 }
 
+/// A drawing already fitted to `side`. A remembered turn is applied later,
+/// the same way as for any other picture.
+fn opened_drawing(picture: RgbImage) -> Opened {
+    Opened::at_its_own_size(DynamicImage::ImageRgb8(picture), Orientation::NoTransforms)
+}
+
 /// Reads the picture in `file` and returns its thumbnail as JPEG bytes.
 /// The kind of picture is told from its contents. The name is asked only
 /// where the contents leave it open: most camera RAW files are laid out
@@ -349,6 +359,8 @@ fn make_small(
         Kind::Raw => open_raw(file, large, side)?,
         Kind::Photoshop => open_photoshop(file, &start[..read], side)?,
         Kind::JpegXl => open_jpeg_xl(file, large, side)?,
+        Kind::Pdf => opened_drawing(drawings::open_pdf(file, large, side)?),
+        Kind::Svg => opened_drawing(drawings::open_svg(file, large, side)?),
         // The helper hands back its picture small and upright already.
         Kind::Heif => {
             let file_orientation = if shown.is_some() {
