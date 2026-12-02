@@ -6,6 +6,11 @@ import {
   cancelSave,
   onSaveProgress,
   type SaveProgress,
+  findDuplicates,
+  cancelFindDuplicates,
+  onDuplicateProgress,
+  type DuplicateProgress,
+  type DuplicateReport,
   removeLibraryFolder,
   rescanLibraryFolder,
   undoMove,
@@ -22,6 +27,7 @@ import {
   type Turn,
 } from "./core";
 import DateSlider from "./DateSlider";
+import DuplicatesView from "./DuplicatesView";
 import FolderList from "./FolderList";
 import MoveDialog, { type PendingMove } from "./MoveDialog";
 import BatchDialog from "./BatchDialog";
@@ -111,6 +117,8 @@ function Window({ saved }: { saved: Settings }) {
   const thumbnailProgress = useThumbnailProgress();
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState<SaveProgress | null>(null);
+  const [duplicateProgress, setDuplicateProgress] = useState<DuplicateProgress | null>(null);
+  const [duplicates, setDuplicates] = useState<DuplicateReport | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
@@ -247,6 +255,7 @@ function Window({ saved }: { saved: Settings }) {
 
   // A copy of a large video takes a while: show how far it has got.
   useEffect(() => onSaveProgress(setSaving), []);
+  useEffect(() => onDuplicateProgress(setDuplicateProgress), []);
   const tell = useCallback((message: string) => {
     setSaving(null);
     setNotice(message);
@@ -322,6 +331,27 @@ function Window({ saved }: { saved: Settings }) {
           }}
         >
           Starred
+        </button>
+        <button
+          type="button"
+          disabled={libraryFolders.length === 0 || duplicateProgress !== null}
+          onClick={() => {
+            setDuplicates(null);
+            setDuplicateProgress({ done: 0, total: 1, name: "" });
+            const folderId = view.kind === "folder" ? view.folderId : null;
+            findDuplicates(folderId)
+              .then((report) => {
+                setDuplicateProgress(null);
+                if (report.cancelled) tell(report.sentence);
+                else setDuplicates(report);
+              })
+              .catch((error: unknown) => {
+                setDuplicateProgress(null);
+                tell(String(error));
+              });
+          }}
+        >
+          Find duplicates
         </button>
         <button
           type="button"
@@ -418,6 +448,21 @@ function Window({ saved }: { saved: Settings }) {
         </aside>
 
         <main className="content">
+          {duplicateProgress && (
+            <p className="notice" role="status">
+              <progress value={duplicateProgress.done} max={Math.max(duplicateProgress.total, 1)} />
+              <span>
+                Finding duplicates{" "}
+                {duplicateProgress.total === 0
+                  ? ""
+                  : `${duplicateProgress.done.toLocaleString("en-US")} of ${duplicateProgress.total.toLocaleString("en-US")}`}
+                {duplicateProgress.name ? `: ${duplicateProgress.name}` : ""}
+              </span>
+              <button type="button" onClick={() => void cancelFindDuplicates()}>
+                Cancel
+              </button>
+            </p>
+          )}
           {saving && (
             <p className="notice" role="status">
               <progress value={saving.done} max={Math.max(saving.total, 1)} />
@@ -461,6 +506,15 @@ function Window({ saved }: { saved: Settings }) {
               <h1>This view could not be shown</h1>
               <p>{viewError}</p>
             </div>
+          ) : duplicates ? (
+            <DuplicatesView
+              report={duplicates}
+              onClose={() => setDuplicates(null)}
+              onRemoved={(sentence) => {
+                setDuplicates(null);
+                tell(sentence);
+              }}
+            />
           ) : !loaded ? null : loaded.ids.length === 0 ? (
             <div className="empty-state">
               <h1>{scanning ? "Scanning…" : "No photos or videos here"}</h1>

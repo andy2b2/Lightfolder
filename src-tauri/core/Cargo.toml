@@ -22,6 +22,7 @@ nom-exif = { version = "3.8.0", default-features = false }
 # picture a strip at a time.
 png = "0.18.1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+sha2 = "0.10.9"
 serde = { version = "1", features = ["derive"] }
 tiff = "0.11.3"
 trash = "5.4.0"

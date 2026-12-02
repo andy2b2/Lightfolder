@@ -318,6 +318,38 @@ export function fakeCore(library: Library): FakeCore {
         }
         case "cancel_save":
           return null;
+        case "find_duplicates":
+          return {
+            sets: [
+              {
+                keepId: 2,
+                files: [
+                  {
+                    id: 1,
+                    name: "a.jpg",
+                    folder: "Lisbon",
+                    dateMs: Date.UTC(2019, 2, 12, 14),
+                    starred: false,
+                  },
+                  {
+                    id: 2,
+                    name: "b.jpg",
+                    folder: "Skiing",
+                    dateMs: Date.UTC(2018, 2, 12, 14),
+                    starred: true,
+                  },
+                ],
+              },
+            ],
+            lookedAt: 2,
+            skipped: 0,
+            cancelled: false,
+            sentence: "Found 1 set of identical files.",
+          };
+        case "cancel_find_duplicates":
+          return null;
+        case "remove_duplicate_copies":
+          return { deleted: 1, skipped: 0, sentence: "Moved 1 file to the Recycle Bin or Trash." };
         case "get_settings":
           if (core.settingsProblem !== null) throw core.settingsProblem;
           return { ...core.settings };

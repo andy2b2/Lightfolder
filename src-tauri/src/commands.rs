@@ -27,6 +27,7 @@ use crate::{AppState, reveal};
 /// Sent to the window as a copy is written, so a bar can show how far it
 /// has got.
 const SAVE_PROGRESS: &str = "save-progress";
+const DUPLICATE_PROGRESS: &str = "duplicate-progress";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -269,6 +270,60 @@ pub fn preview_delete(state: State<'_, AppState>, ids: Vec<u32>) -> Result<Delet
     let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
     library(&state)?
         .preview_delete(&ids)
+        .map_err(|error| error.to_string())
+}
+
+/// How far a duplicate search has got.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DuplicateProgress {
+    done: u32,
+    total: u32,
+    name: String,
+}
+
+/// Finds files with exactly the same contents. Nothing is removed.
+/// `folder_id` absent means the whole library.
+#[tauri::command(async)]
+pub fn find_duplicates(
+    window: Window,
+    state: State<'_, AppState>,
+    folder_id: Option<u32>,
+) -> Result<lightfolder_core::duplicates::DuplicateReport, String> {
+    let cancel = state.begin_find();
+    let folder = folder_id.map(i64::from);
+    library(&state)?
+        .find_duplicates(folder, &RealDisk, &cancel, |done, total, name| {
+            let _ = window.emit(
+                DUPLICATE_PROGRESS,
+                DuplicateProgress {
+                    done,
+                    total,
+                    name: name.to_owned(),
+                },
+            );
+        })
+        .map_err(|error| error.to_string())
+}
+
+/// Stops the duplicate search. Files already fingerprinted stay fingerprinted.
+#[tauri::command]
+pub fn cancel_find_duplicates(state: State<'_, AppState>) {
+    state.cancel_find();
+}
+
+/// Sends the ticked copies to the Recycle Bin or Trash.
+/// Refuses when every copy in a set is ticked.
+#[tauri::command]
+pub fn remove_duplicate_copies(
+    state: State<'_, AppState>,
+    sets: Vec<Vec<u32>>,
+    ticked: Vec<u32>,
+) -> Result<DeleteDone, String> {
+    let ids = lightfolder_core::duplicates::copies_to_remove(&sets, &ticked)?;
+    let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
+    library(&state)?
+        .commit_delete(&ids)
         .map_err(|error| error.to_string())
 }
 

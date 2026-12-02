@@ -843,6 +843,18 @@ impl Library {
         crate::delete::preview(&self.index, ids)
     }
 
+    /// Finds identical files in one folder, or in the whole library when
+    /// `folder_id` is `None`. Nothing is removed.
+    pub fn find_duplicates(
+        &self,
+        folder_id: Option<i64>,
+        disk: &dyn crate::disk::Disk,
+        cancel: &std::sync::atomic::AtomicBool,
+        on_progress: impl FnMut(u32, u32, &str),
+    ) -> Result<crate::duplicates::DuplicateReport> {
+        crate::duplicates::find(&self.index, folder_id, disk, cancel, on_progress)
+    }
+
     /// Sends the files to the Recycle Bin or Trash, then drops them from the index.
     /// A star in `.lightfolder.ini` is rewritten for the folders they left.
     pub fn commit_delete(&self, ids: &[i64]) -> Result<crate::delete::DeleteDone> {

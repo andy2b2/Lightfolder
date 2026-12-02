@@ -584,6 +584,70 @@ export function cancelSave(): Promise<void> {
   return invoke<void>("cancel_save");
 }
 
+/** One file in a set of identical copies. */
+export interface DuplicateFile {
+  id: number;
+  name: string;
+  folder: string;
+  dateMs: number | null;
+  starred: boolean;
+}
+
+/** Identical copies. `keepId` is the one marked keep. */
+export interface DuplicateSet {
+  keepId: number;
+  files: DuplicateFile[];
+}
+
+/** What a duplicate search found. Nothing has been removed. */
+export interface DuplicateReport {
+  sets: DuplicateSet[];
+  lookedAt: number;
+  skipped: number;
+  cancelled: boolean;
+  sentence: string;
+}
+
+/** How far a duplicate search has got. */
+export interface DuplicateProgress {
+  done: number;
+  total: number;
+  name: string;
+}
+
+/**
+ * Finds files with exactly the same contents, in one folder or, when
+ * `folderId` is null, in the whole library. Nothing is removed.
+ */
+export function findDuplicates(folderId: number | null): Promise<DuplicateReport> {
+  return invoke<DuplicateReport>("find_duplicates", { folderId });
+}
+
+/** Calls `onProgress` while a duplicate search is running. */
+export function onDuplicateProgress(
+  onProgress: (progress: DuplicateProgress) => void,
+): () => void {
+  const listening = listen<DuplicateProgress>("duplicate-progress", (event) =>
+    onProgress(event.payload),
+  );
+  return () => {
+    listening.then((stop) => stop()).catch(() => {});
+  };
+}
+
+/** Stops the duplicate search. Files already fingerprinted stay fingerprinted. */
+export function cancelFindDuplicates(): Promise<void> {
+  return invoke<void>("cancel_find_duplicates");
+}
+
+/**
+ * Sends the ticked copies to the Recycle Bin or Trash. Refuses when every
+ * copy in a set is ticked.
+ */
+export function removeDuplicateCopies(sets: number[][], ticked: number[]): Promise<DeleteDone> {
+  return invoke<DeleteDone>("remove_duplicate_copies", { sets, ticked });
+}
+
 /**
  * Opens the folder an item is in, in Explorer or Finder, with the file
  * selected. Fails with a sentence to show.
