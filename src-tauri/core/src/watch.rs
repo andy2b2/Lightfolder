@@ -352,7 +352,7 @@ fn mac_network(path: &Path) -> bool {
     };
     let mut stat = unsafe { std::mem::zeroed::<libc::statfs>() };
     let rc = unsafe { libc::statfs(path.as_ptr(), &mut stat) };
-    rc == 0 && stat.f_flags & libc::MNT_LOCAL == 0
+    rc == 0 && (stat.f_flags & libc::MNT_LOCAL as u32) == 0
 }
 
 #[cfg(windows)]
@@ -360,10 +360,10 @@ fn windows_network(path: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     wide.push(0);
-    unsafe {
-        windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr())
-            == windows_sys::Win32::Storage::FileSystem::DRIVE_REMOTE
-    }
+    // 4 is DRIVE_REMOTE: a network drive. The name is not in the windows-sys
+    // version this crate uses, so the number is written out.
+    const DRIVE_REMOTE: u32 = 4;
+    unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
 }
 
 #[cfg(test)]
