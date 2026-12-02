@@ -16,7 +16,7 @@ use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
 use lightfolder_core::rotate::{RotatePreview, Turn};
 use lightfolder_core::thumbs::{Film, ThumbInfo};
-use lightfolder_core::views::{DateSpan, Filter, ItemDetails, Sort, View};
+use lightfolder_core::views::{Filter, ItemDetails, Sort, View};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{Emitter, State, Window};
@@ -546,20 +546,6 @@ pub fn get_view_items(
         .items_in_view(view, sort, show_hidden, filter.unwrap_or_default())
         .map_err(|error| error.to_string())?;
     Ok(Response::new(item_numbers_as_bytes(&ids)))
-}
-
-/// The earliest and latest date in the view, so the date slider knows its ends.
-/// The slider's own range is not applied.
-#[tauri::command]
-pub fn get_view_date_span(
-    state: State<'_, AppState>,
-    view: View,
-    show_hidden: bool,
-    filter: Option<Filter>,
-) -> Result<Option<DateSpan>, String> {
-    library(&state)?
-        .view_date_span(view, show_hidden, filter.unwrap_or_default())
-        .map_err(|error| error.to_string())
 }
 
 /// What the tiles on screen show about their items.

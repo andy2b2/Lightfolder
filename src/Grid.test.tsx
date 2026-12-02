@@ -236,8 +236,9 @@ test("Photos, Videos, and Starred narrow what the grid asks for", async () => {
     };
     expect(last.filter.starredOnly).toBe(true);
   });
-  expect(screen.getByRole("slider", { name: "From" })).toBeInTheDocument();
-  expect(screen.getByRole("slider", { name: "Until" })).toBeInTheDocument();
+  expect(screen.queryByRole("slider", { name: "From" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("slider", { name: "Until" })).not.toBeInTheDocument();
+  expect(screen.getByRole("slider", { name: "Thumbnail size" })).toBeInTheDocument();
 });
 
 test("Show hidden asks for the hidden items", async () => {
