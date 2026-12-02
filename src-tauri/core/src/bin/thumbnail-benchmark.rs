@@ -172,9 +172,11 @@ fn main() -> ExitCode {
                 &scratch,
                 folder,
                 *expect_photos,
-                *max_plan_seconds,
-                *max_screenful_seconds,
-                *max_answer_seconds,
+                LibraryLimits {
+                    max_plan_seconds: *max_plan_seconds,
+                    max_screenful_seconds: *max_screenful_seconds,
+                    max_answer_seconds: *max_answer_seconds,
+                },
                 arguments.workers,
                 arguments.video_helper.as_deref(),
             ),
@@ -358,6 +360,13 @@ fn check(passed: &mut bool, ok: bool, text: String) {
 struct Limits {
     min_per_second: f64,
     max_screenful_seconds: f64,
+}
+
+/// What a library run fails on. The plan's targets unless loosened.
+struct LibraryLimits {
+    max_plan_seconds: f64,
+    max_screenful_seconds: f64,
+    max_answer_seconds: f64,
 }
 
 /// Says how a result stands against the plan's target when this run was
@@ -598,12 +607,15 @@ fn library(
     scratch: &Path,
     folder: &Path,
     expect_photos: Option<u64>,
-    max_plan_seconds: f64,
-    max_screenful_seconds: f64,
-    max_answer_seconds: f64,
+    limits: LibraryLimits,
     workers: Option<usize>,
     video_helper: Option<&Path>,
 ) -> Result<bool, String> {
+    let LibraryLimits {
+        max_plan_seconds,
+        max_screenful_seconds,
+        max_answer_seconds,
+    } = limits;
     println!(
         "Making thumbnails for {}{}",
         folder.display(),
