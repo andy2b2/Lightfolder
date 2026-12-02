@@ -363,6 +363,14 @@ export function fakeCore(library: Library): FakeCore {
           };
         case "commit_batch_rename":
           return { moved: 2, skipped: 0, sentence: "Renamed 2 files." };
+        case "preview_rotate":
+          return {
+            sentence: "Turn 1 photo a quarter turn to the right.",
+            blocked: null,
+            count: 1,
+          };
+        case "commit_rotate":
+          return { moved: 1, skipped: 0, sentence: "Turned 1 photo." };
         case "open_with":
           return null;
         case "preview_delete":

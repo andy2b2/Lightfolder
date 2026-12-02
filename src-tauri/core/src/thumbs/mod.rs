@@ -37,7 +37,7 @@ use crate::library::Library;
 use crate::media::{MediaKind, needs_helper};
 use crate::metadata::{Reader, Zone};
 use cache::{CacheLag, Made, ThumbCache};
-use picture::{LargePictures, MakeError, make_thumbnail};
+use picture::{LargePictures, MakeError, make_thumbnail_shown};
 use video::{VideoError, VideoHelper};
 
 /// The window is told about finished thumbnails in batches, this often at
@@ -246,7 +246,7 @@ type FilmKey = (u32, i64, i64);
 
 /// What the full-window view asked for: the item, the file's size and
 /// modified time, and the size of picture asked for.
-type WindowKey = (u32, i64, i64, u32);
+type WindowKey = (u32, i64, i64, u32, u8);
 
 struct KeptWindow {
     key: WindowKey,
@@ -499,6 +499,8 @@ struct ItemFile {
     /// How long a video lasts, if the index knows.
     length_ms: Option<u64>,
     path: PathBuf,
+    /// A turn Lightfolder remembers, when it did not change the file.
+    shown: Option<u8>,
 }
 
 /// Thumbnails made by versions before this one do not say whether their
@@ -772,7 +774,13 @@ impl Thumbnailer {
             return Ok(WindowView::Cloud);
         }
         let side = side.clamp(picture::THUMBNAIL_SIDE, picture::MOST_WINDOW_SIDE);
-        let key = (id, item.size, item.modified_ns, side);
+        let key = (
+            id,
+            item.size,
+            item.modified_ns,
+            side,
+            item.shown.unwrap_or(0),
+        );
         if let Some(kept) = self.kept_window(key) {
             return Ok(WindowView::Picture(kept));
         }
@@ -788,7 +796,7 @@ impl Thumbnailer {
             .as_deref()
             .filter(|helper| helper.works());
         let made = panic::catch_unwind(AssertUnwindSafe(|| {
-            window::open_for_the_window(file, &item.name, helper, &self.large, side)
+            window::open_for_the_window(file, &item.name, helper, &self.large, side, item.shown)
         }));
         match made {
             Ok(Ok(picture)) => {
@@ -899,6 +907,13 @@ impl Thumbnailer {
     /// Must be called whenever the library changes: folders added or
     /// removed, or a scan finding more files. The background work is drawn
     /// up again, and thumbnails of items that are gone are dropped.
+    /// Forgets these thumbnails so they are made again. A remembered turn
+    /// does not change the file, so this is what makes the new turn show.
+    pub fn drop_thumbnails(&self, ids: &[u32]) {
+        let _ = self.cache.forget(ids.to_vec());
+        self.library_changed();
+    }
+
     pub fn library_changed(&self) {
         let mut state = self.lock();
         state.library_version += 1;
@@ -1260,7 +1275,7 @@ impl Thumbnailer {
         let mut helper_missing = false;
         // A damaged file must not be able to take the app down with it.
         let made = panic::catch_unwind(AssertUnwindSafe(|| match video {
-            None => make_thumbnail(
+            None => make_thumbnail_shown(
                 file,
                 &item.name,
                 self.options
@@ -1268,6 +1283,7 @@ impl Thumbnailer {
                     .as_deref()
                     .filter(|helper| helper.works()),
                 &self.large,
+                item.shown,
             ),
             Some(helper) => {
                 // The length is usually in the index by now. When the
@@ -1366,7 +1382,8 @@ impl Thumbnailer {
             connection
                 .prepare_cached(
                     "SELECT items.name, items.kind, items.size, items.modified_ns,
-                            folders.rel_path, library_folders.path, items.duration_ms
+                            folders.rel_path, library_folders.path, items.duration_ms,
+                            items.orientation, items.orientation_kept
                      FROM items
                      JOIN folders ON folders.id = items.folder_id
                      JOIN library_folders ON library_folders.id = folders.library_folder_id
@@ -1387,6 +1404,13 @@ impl Thumbnailer {
                             .get::<_, Option<i64>>(6)?
                             .and_then(|length| u64::try_from(length).ok()),
                         path,
+                        shown: if row.get::<_, i64>(8)? == 0 {
+                            None
+                        } else {
+                            row.get::<_, Option<i64>>(7)?
+                                .and_then(|value| u8::try_from(value).ok())
+                                .filter(|value| (1..=8).contains(value))
+                        },
                     })
                 })
                 .optional()

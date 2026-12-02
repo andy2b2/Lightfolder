@@ -155,6 +155,12 @@ const MIGRATIONS: &[&str] = &[
         note TEXT
     );
     ",
+    // Version 10: a turn Lightfolder remembers when it does not change the
+    // file. 1 means `orientation` is that turn, and a later reading of the
+    // file must not replace it.
+    "
+    ALTER TABLE items ADD COLUMN orientation_kept INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;

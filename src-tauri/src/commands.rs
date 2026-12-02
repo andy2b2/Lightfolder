@@ -13,6 +13,7 @@ use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
+use lightfolder_core::rotate::{RotatePreview, Turn};
 use lightfolder_core::thumbs::{Film, ThumbInfo};
 use lightfolder_core::views::{DateSpan, Filter, ItemDetails, Sort, View};
 use serde::{Deserialize, Serialize};
@@ -224,9 +225,16 @@ pub fn commit_move(state: State<'_, AppState>, ask: MoveAsk) -> Result<MoveDone,
 /// Puts the latest move back. Nothing happens when there is none.
 #[tauri::command]
 pub fn undo_move(state: State<'_, AppState>) -> Result<Option<MoveDone>, String> {
-    library(&state)?
+    let done = library(&state)?
         .undo_move()
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    if done.is_some()
+        && let Ok(thumbnailer) = &state.thumbnailer
+        && let Ok(ids) = library(&state)?.remembered_turns()
+    {
+        thumbnailer.drop_thumbnails(&ids);
+    }
+    Ok(done)
 }
 
 /// The sentence shown before one file is renamed. Nothing is changed.
@@ -283,6 +291,42 @@ pub fn preview_batch_rename(
     library(&state)?
         .preview_batch(&ids, &pieces)
         .map_err(|error| error.to_string())
+}
+
+/// The sentence for turning photos. Nothing is changed.
+#[tauri::command]
+pub fn preview_rotate(
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+    turn: Turn,
+) -> Result<RotatePreview, String> {
+    let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
+    library(&state)?
+        .preview_rotate(&ids, turn)
+        .map_err(|error| error.to_string())
+}
+
+/// Turns the photos the preview described, and asks for new thumbnails.
+#[tauri::command]
+pub fn commit_rotate(
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+    turn: Turn,
+) -> Result<MoveDone, String> {
+    let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
+    let done = library(&state)?
+        .commit_rotate(&ids, turn)
+        .map_err(|error| error.to_string())?;
+    if done.moved > 0
+        && let Ok(thumbnailer) = &state.thumbnailer
+    {
+        let thumbs: Vec<u32> = ids
+            .iter()
+            .filter_map(|id| u32::try_from(*id).ok())
+            .collect();
+        thumbnailer.drop_thumbnails(&thumbs);
+    }
+    Ok(done)
 }
 
 /// Renames the files the table described.

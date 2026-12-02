@@ -352,6 +352,26 @@ export function commitBatchRename(
   return invoke<MoveDone>("commit_batch_rename", { ids, pieces });
 }
 
+/** Which way a photo turns. Right is clockwise. */
+export type Turn = "right" | "left";
+
+/** What the dialog shows before a turn. */
+export interface RotatePreview {
+  sentence: string;
+  blocked: string | null;
+  count: number;
+}
+
+/** The sentence for turning photos. Nothing is changed. */
+export function previewRotate(ids: number[], turn: Turn): Promise<RotatePreview> {
+  return invoke<RotatePreview>("preview_rotate", { ids, turn });
+}
+
+/** Turns the photos the preview described. */
+export function commitRotate(ids: number[], turn: Turn): Promise<MoveDone> {
+  return invoke<MoveDone>("commit_rotate", { ids, turn });
+}
+
 /** The sentence for deleting files. Nothing is deleted. */
 export function previewDelete(ids: number[]): Promise<DeletePreview> {
   return invoke<DeletePreview>("preview_delete", { ids });

@@ -1287,6 +1287,8 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
     "Save image as…",
     "Show in folder",
     "Delete",
+    "Rotate right",
+    "Rotate left",
     "Undo",
   ]);
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
@@ -1338,6 +1340,19 @@ test("batch rename shows the old and new names and waits for a yes", async () =>
   fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
   expect(await screen.findByText("Renamed 2 files.")).toBeInTheDocument();
   expect(callsTo(core, "commit_batch_rename")).toHaveLength(1);
+});
+
+test("rotate asks before a photo is turned", async () => {
+  const core = await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Rotate right"));
+
+  const dialog = await screen.findByRole("dialog", { name: "Turn right?" });
+  expect(dialog).toHaveTextContent("Nothing is changed until you choose Turn.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Turn" }));
+  expect(await screen.findByText("Turned 1 photo.")).toBeInTheDocument();
+  expect(callsTo(core, "commit_rotate")).toHaveLength(1);
 });
 
 test("F2 asks before renaming and the ending is not edited", async () => {

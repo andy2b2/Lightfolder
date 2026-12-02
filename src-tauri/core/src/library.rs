@@ -750,25 +750,40 @@ impl Library {
         let Some((root, rel_path, folder_hidden)) = found else {
             return Ok(());
         };
-        let files: Vec<(String, bool, bool)> = self.index.read(|connection| {
+        struct MarksInIndex {
+            files: Vec<(String, bool, bool)>,
+            turns: Vec<(String, u8)>,
+        }
+        let listed = self.index.read(|connection| {
             let mut find = connection.prepare(
-                "SELECT name, starred, hidden FROM items
-                 WHERE folder_id = ?1 AND (starred = 1 OR hidden = 1)
-                 ORDER BY name COLLATE NOCASE",
+                "SELECT name, starred, hidden, orientation, orientation_kept FROM items
+                     WHERE folder_id = ?1 AND (starred = 1 OR hidden = 1 OR orientation_kept = 1)
+                     ORDER BY name COLLATE NOCASE",
             )?;
-            let rows = find.query_map([folder_id], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get::<_, i64>(1)? != 0,
-                    row.get::<_, i64>(2)? != 0,
-                ))
-            })?;
-            rows.collect::<rusqlite::Result<_>>()
+            let mut files = Vec::new();
+            let mut turns = Vec::new();
+            let mut rows = find.query([folder_id])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(0)?;
+                let starred = row.get::<_, i64>(1)? != 0;
+                let hidden = row.get::<_, i64>(2)? != 0;
+                if starred || hidden {
+                    files.push((name.clone(), starred, hidden));
+                }
+                if row.get::<_, i64>(4)? != 0
+                    && let Some(turn) = row.get::<_, Option<i64>>(3)?
+                    && (1..=8).contains(&turn)
+                {
+                    turns.push((name, turn as u8));
+                }
+            }
+            Ok(MarksInIndex { files, turns })
         })?;
         let directory = crate::marks::directory_of(Path::new(&root), &rel_path);
         let marks = crate::marks::FolderMarks {
             hidden: folder_hidden,
-            files,
+            files: listed.files,
+            turns: listed.turns,
         };
         let unwritten = if directory.is_dir() {
             i64::from(crate::marks::write_marks(&directory, &marks).is_err())
@@ -868,6 +883,43 @@ impl Library {
         Ok(done)
     }
 
+    /// The sentence for turning photos. Nothing is changed.
+    pub fn preview_rotate(
+        &self,
+        ids: &[i64],
+        turn: crate::rotate::Turn,
+    ) -> Result<crate::rotate::RotatePreview> {
+        crate::rotate::preview(&self.index, ids, turn)
+    }
+
+    /// Turns the photos, then rewrites the folder files that remember a turn.
+    pub fn commit_rotate(
+        &self,
+        ids: &[i64],
+        turn: crate::rotate::Turn,
+    ) -> Result<crate::moves::MoveDone> {
+        let mut folders = self.folders_of_items(ids)?;
+        let done = crate::rotate::commit(&self.index, ids, turn)?;
+        if done.moved > 0 {
+            folders.extend(self.folders_of_items(ids)?);
+            self.rewrite_these(&folders)?;
+            (self.on_change)();
+        }
+        Ok(done)
+    }
+
+    /// Photos whose turn is remembered, so a thumbnail can be made again.
+    pub fn remembered_turns(&self) -> Result<Vec<u32>> {
+        self.index.read(|connection| {
+            let mut query =
+                connection.prepare("SELECT id FROM items WHERE orientation_kept = 1")?;
+            let rows = query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
     /// Puts the latest move back, when there is one.
     pub fn undo_move(&self) -> Result<Option<crate::moves::MoveDone>> {
         let mut folders = self.marked_folder_ids()?;
@@ -912,8 +964,10 @@ impl Library {
 
     fn marked_folder_ids(&self) -> Result<Vec<i64>> {
         self.index.read(|connection| {
-            let mut query = connection
-                .prepare("SELECT DISTINCT folder_id FROM items WHERE starred = 1 OR hidden = 1")?;
+            let mut query = connection.prepare(
+                "SELECT DISTINCT folder_id FROM items
+                     WHERE starred = 1 OR hidden = 1 OR orientation_kept = 1",
+            )?;
             let rows = query
                 .query_map([], |row| row.get(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1145,6 +1199,9 @@ impl Library {
                      meta_state = CASE
                          WHEN size = excluded.size AND modified_ns = excluded.modified_ns
                          THEN meta_state ELSE 0 END,
+                     orientation_kept = CASE
+                         WHEN size = excluded.size AND modified_ns = excluded.modified_ns
+                         THEN orientation_kept ELSE 0 END,
                      duration_ms = CASE
                          WHEN size = excluded.size AND modified_ns = excluded.modified_ns
                          THEN duration_ms END",
@@ -1178,7 +1235,7 @@ impl Library {
                 }
                 for file in &folder.files {
                     let from_file = marks.file(&file.name);
-                    let item_existed = if from_file.is_some() {
+                    let item_existed = if from_file.is_some() || marks.turn(&file.name).is_some() {
                         find_item
                             .query_row(params![folder_id, file.name], |row| row.get::<_, i64>(0))
                             .optional()?
@@ -1201,6 +1258,15 @@ impl Library {
                             "UPDATE items SET starred = ?1, hidden = ?2
                                  WHERE folder_id = ?3 AND name = ?4",
                             params![i64::from(starred), i64::from(hidden), folder_id, file.name],
+                        )?;
+                    }
+                    if let Some(turn) = marks.turn(&file.name)
+                        && !item_existed
+                    {
+                        transaction.execute(
+                            "UPDATE items SET orientation = ?1, orientation_kept = 1
+                                 WHERE folder_id = ?2 AND name = ?3",
+                            params![i64::from(turn), folder_id, file.name],
                         )?;
                     }
                 }
@@ -1456,6 +1522,8 @@ fn apply_reconcile(
                      file_id = COALESCE(?5, file_id),
                      meta_state = CASE
                          WHEN size = ?3 AND modified_ns = ?4 THEN meta_state ELSE 0 END,
+                     orientation_kept = CASE
+                         WHEN size = ?3 AND modified_ns = ?4 THEN orientation_kept ELSE 0 END,
                      duration_ms = CASE
                          WHEN size = ?3 AND modified_ns = ?4 THEN duration_ms END
                  WHERE id = ?6",

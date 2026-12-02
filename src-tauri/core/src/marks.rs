@@ -12,11 +12,20 @@ pub struct FolderMarks {
     pub hidden: bool,
     /// File name to (starred, hidden). Only names with a mark are listed.
     pub files: Vec<(String, bool, bool)>,
+    /// A turn Lightfolder remembers, 1 to 8, for a file it did not change.
+    pub turns: Vec<(String, u8)>,
 }
 
 impl FolderMarks {
     pub fn is_empty(&self) -> bool {
-        !self.hidden && self.files.is_empty()
+        !self.hidden && self.files.is_empty() && self.turns.is_empty()
+    }
+
+    pub fn turn(&self, name: &str) -> Option<u8> {
+        self.turns
+            .iter()
+            .find(|(file, _)| file == name)
+            .map(|(_, turn)| *turn)
     }
 
     pub fn file(&self, name: &str) -> Option<(bool, bool)> {
@@ -72,19 +81,27 @@ fn parse(text: &str) -> Option<FolderMarks> {
     let mut section: Option<String> = None;
     let mut starred = false;
     let mut hidden = false;
+    let mut turn: Option<u8> = None;
     let finish = |section: &mut Option<String>,
                   starred: &mut bool,
                   hidden: &mut bool,
+                  turn: &mut Option<u8>,
                   marks: &mut FolderMarks| {
         if let Some(name) = section.take() {
             if name == "Lightfolder" {
                 marks.hidden = *hidden;
-            } else if *starred || *hidden {
-                marks.files.push((name, *starred, *hidden));
+            } else {
+                if *starred || *hidden {
+                    marks.files.push((name.clone(), *starred, *hidden));
+                }
+                if let Some(turn) = *turn {
+                    marks.turns.push((name, turn));
+                }
             }
         }
         *starred = false;
         *hidden = false;
+        *turn = None;
     };
     for line in text.lines() {
         let line = line.trim();
@@ -95,7 +112,13 @@ fn parse(text: &str) -> Option<FolderMarks> {
             .strip_prefix('[')
             .and_then(|rest| rest.strip_suffix(']'))
         {
-            finish(&mut section, &mut starred, &mut hidden, &mut marks);
+            finish(
+                &mut section,
+                &mut starred,
+                &mut hidden,
+                &mut turn,
+                &mut marks,
+            );
             section = Some(decode_name(name)?);
             continue;
         }
@@ -105,12 +128,24 @@ fn parse(text: &str) -> Option<FolderMarks> {
         match key.trim() {
             "star" => starred = on,
             "hidden" => hidden = on,
-            // A rotation, or anything a later version writes, is left for
-            // that version. It is not a reason to ignore the stars.
+            "rotate" => {
+                turn = value
+                    .trim()
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|turn| (1..=8).contains(turn));
+            }
+            // Anything a later version writes is not a reason to ignore the rest.
             _ => {}
         }
     }
-    finish(&mut section, &mut starred, &mut hidden, &mut marks);
+    finish(
+        &mut section,
+        &mut starred,
+        &mut hidden,
+        &mut turn,
+        &mut marks,
+    );
     Some(marks)
 }
 
@@ -119,15 +154,28 @@ fn render(marks: &FolderMarks) -> String {
     if marks.hidden {
         text.push_str("[Lightfolder]\nhidden=yes\n");
     }
-    for (name, starred, hidden) in &marks.files {
+    let mut names: Vec<&str> = marks
+        .files
+        .iter()
+        .map(|(name, _, _)| name.as_str())
+        .chain(marks.turns.iter().map(|(name, _)| name.as_str()))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
         text.push('[');
         text.push_str(&encode_name(name));
         text.push_str("]\n");
-        if *starred {
-            text.push_str("star=yes\n");
+        if let Some((_, starred, hidden)) = marks.files.iter().find(|(file, _, _)| file == name) {
+            if *starred {
+                text.push_str("star=yes\n");
+            }
+            if *hidden {
+                text.push_str("hidden=yes\n");
+            }
         }
-        if *hidden {
-            text.push_str("hidden=yes\n");
+        if let Some(turn) = marks.turn(name) {
+            text.push_str(&format!("rotate={turn}\n"));
         }
     }
     text
@@ -195,6 +243,7 @@ mod tests {
         let marks = FolderMarks {
             hidden: true,
             files: vec![("a.jpg".into(), true, false), ("b.jpg".into(), false, true)],
+            turns: vec![("a.jpg".into(), 6)],
         };
         write_marks(directory.path(), &marks).unwrap();
         assert_eq!(read_marks(directory.path()), marks);
@@ -211,6 +260,7 @@ mod tests {
         let marks = FolderMarks {
             hidden: false,
             files: vec![("a]b.jpg".into(), true, false)],
+            turns: Vec::new(),
         };
         let text = render(&marks);
         assert_eq!(parse(&text).unwrap(), marks);

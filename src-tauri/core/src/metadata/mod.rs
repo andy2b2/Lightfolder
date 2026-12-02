@@ -697,7 +697,8 @@ impl MetadataReader {
         self.library.index.write(move |transaction| {
             let mut save = transaction.prepare_cached(
                 "UPDATE items SET meta_state = 1, date_ms = ?4, date_source = ?5, width = ?6,
-                     height = ?7, orientation = ?8,
+                     height = ?7,
+                     orientation = CASE WHEN orientation_kept = 1 THEN orientation ELSE ?8 END,
                      -- A length the video helper found (see `thumbs::video`) stays
                      -- when the file's own details give none.
                      duration_ms = COALESCE(?9, duration_ms), camera_make = ?10,

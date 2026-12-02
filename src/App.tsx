@@ -19,11 +19,13 @@ import {
   type DateSpan,
   type MediaChoice,
   type ViewFilter,
+  type Turn,
 } from "./core";
 import DateSlider from "./DateSlider";
 import FolderList from "./FolderList";
 import MoveDialog, { type PendingMove } from "./MoveDialog";
 import BatchDialog from "./BatchDialog";
+import RotateDialog from "./RotateDialog";
 import DeleteDialog from "./DeleteDialog";
 import RenameDialog from "./RenameDialog";
 import { countOf } from "./format";
@@ -114,6 +116,7 @@ function Window({ saved }: { saved: Settings }) {
   const [pendingRename, setPendingRename] = useState<{ id: number; name: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<number[] | null>(null);
   const [pendingBatch, setPendingBatch] = useState<number[] | null>(null);
+  const [pendingRotate, setPendingRotate] = useState<{ ids: number[]; turn: Turn } | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
   const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
   const [sortKey, setSortKey] = useState(() =>
@@ -493,6 +496,7 @@ function Window({ saved }: { saved: Settings }) {
               onRename={(id, name) => setPendingRename({ id, name })}
               onDelete={(ids) => setPendingDelete(ids)}
               onBatchRename={(ids) => setPendingBatch(ids)}
+              onRotate={(ids, turn) => setPendingRotate({ ids, turn })}
             />
           )}
         </main>
@@ -588,6 +592,17 @@ function Window({ saved }: { saved: Settings }) {
           onCancel={() => setPendingBatch(null)}
           onDone={(sentence) => {
             setPendingBatch(null);
+            tell(sentence);
+          }}
+        />
+      )}
+      {pendingRotate && (
+        <RotateDialog
+          ids={pendingRotate.ids}
+          turn={pendingRotate.turn}
+          onCancel={() => setPendingRotate(null)}
+          onDone={(sentence) => {
+            setPendingRotate(null);
             tell(sentence);
           }}
         />
