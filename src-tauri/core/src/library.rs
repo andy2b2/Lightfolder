@@ -4,11 +4,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::params;
+#[path = "watch.rs"]
+mod watch;
+
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::index::Index;
@@ -31,6 +35,27 @@ pub struct Library {
     /// the app started.
     scans: Mutex<HashMap<i64, Arc<Scan>>>,
     scan_finished: Condvar,
+    /// Tells the live-watching thread which folders to follow.
+    watch_tx: Mutex<Option<Sender<watch::Command>>>,
+    /// How many times a notice was followed by a check of just the folders
+    /// it named. The full scan at the start does not count.
+    partial_checks: AtomicU64,
+}
+
+/// What a live check found.
+pub(super) enum Checked {
+    /// A full scan of this folder is already running.
+    Busy,
+    /// The named folders were checked. `again` still had a file being written.
+    Done { again: Vec<String> },
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        if let Some(sender) = self.watch_tx.lock().unwrap().take() {
+            let _ = sender.send(watch::Command::Shutdown);
+        }
+    }
 }
 
 struct Scan {
@@ -77,6 +102,9 @@ pub struct LibraryFolderSnapshot {
     pub watch: bool,
     /// The folder could not be listed. Nothing was removed.
     pub offline: bool,
+    /// "live" while the app is open, or "timed" (every 15 minutes) on a
+    /// network share. The window uses this only when the folder is watched.
+    pub pace: String,
     pub scan: ScanSnapshot,
     /// The folders at or below this one that have photos or videos directly
     /// inside, in path order.
@@ -117,11 +145,14 @@ impl Library {
     /// Opens the index at `index_path` and carries on with any first scan
     /// that was cut short the last time the app ran.
     pub fn open(index_path: &Path, on_change: ChangeListener) -> Result<Arc<Library>> {
+        let (watch_tx, watch_rx) = mpsc::channel();
         let library = Arc::new(Library {
             index: Index::open(index_path)?,
             on_change,
             scans: Mutex::new(HashMap::new()),
             scan_finished: Condvar::new(),
+            watch_tx: Mutex::new(Some(watch_tx.clone())),
+            partial_checks: AtomicU64::new(0),
         });
 
         // A folder that never finished its first scan is always continued.
@@ -137,11 +168,27 @@ impl Library {
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect()
         })?;
+        let watched: Vec<(i64, String)> = library.index.read(|connection| {
+            connection
+                .prepare("SELECT id, path FROM library_folders WHERE watch = 1")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })?;
         let mut scans = library.scans.lock().unwrap();
         for (id, path) in unfinished {
             library.start_scan(&mut scans, id, PathBuf::from(path));
         }
         drop(scans);
+
+        // Watching starts before the catch-up check, so a change made while
+        // that check runs is not missed. Notices wait until the check ends.
+        watch::spawn(Arc::downgrade(&library), watch_rx);
+        for (id, path) in watched {
+            let _ = watch_tx.send(watch::Command::Watch {
+                id,
+                path: PathBuf::from(path),
+            });
+        }
 
         Ok(library)
     }
@@ -193,6 +240,7 @@ impl Library {
             .filter(|(_, existing)| Path::new(existing).starts_with(&folder))
             .map(|(id, _)| *id)
             .collect();
+        let forgotten = swallowed.clone();
         for id in &swallowed {
             if let Some(scan) = scans.remove(id) {
                 scan.cancel.store(true, Ordering::Relaxed);
@@ -212,8 +260,12 @@ impl Library {
             Ok(transaction.last_insert_rowid())
         })?;
 
-        self.start_scan(&mut scans, id, folder);
+        self.start_scan(&mut scans, id, folder.clone());
         drop(scans);
+        for id in forgotten {
+            self.tell_watch(watch::Command::Unwatch { id });
+        }
+        self.tell_watch(watch::Command::Watch { id, path: folder });
         (self.on_change)();
         Ok(AddOutcome::Added {
             library_folder_id: id,
@@ -235,6 +287,9 @@ impl Library {
         })?;
         drop(scans);
         self.scan_finished.notify_all();
+        self.tell_watch(watch::Command::Unwatch {
+            id: library_folder_id,
+        });
         if removed == 0 {
             return Err(Error::UnknownLibraryFolder(library_folder_id));
         }
@@ -315,10 +370,11 @@ impl Library {
                 LibraryFolderSnapshot {
                     id,
                     name: display_name(&path),
-                    path,
+                    path: path.clone(),
                     item_count: folders.iter().map(|folder| folder.item_count).sum(),
                     watch: watch != 0,
                     offline: offline != 0,
+                    pace: watch::pace_for(Path::new(&path)).to_owned(),
                     scan,
                     folders,
                 }
@@ -362,8 +418,218 @@ impl Library {
         if changed == 0 {
             return Err(Error::UnknownLibraryFolder(library_folder_id));
         }
+        if watch {
+            if let Ok(path) = self.folder_path(library_folder_id) {
+                self.tell_watch(watch::Command::Watch {
+                    id: library_folder_id,
+                    path: PathBuf::from(path),
+                });
+            }
+        } else {
+            self.tell_watch(watch::Command::Unwatch {
+                id: library_folder_id,
+            });
+        }
         (self.on_change)();
         Ok(())
+    }
+
+    fn tell_watch(&self, command: watch::Command) {
+        if let Some(sender) = self.watch_tx.lock().unwrap().as_ref() {
+            let _ = sender.send(command);
+        }
+    }
+
+    fn folder_path(&self, library_folder_id: i64) -> Result<String> {
+        match self.index.read(|connection| {
+            connection.query_row(
+                "SELECT path FROM library_folders WHERE id = ?1",
+                [library_folder_id],
+                |row| row.get(0),
+            )
+        }) {
+            Ok(path) => Ok(path),
+            Err(Error::Index(rusqlite::Error::QueryReturnedNoRows)) => {
+                Err(Error::UnknownLibraryFolder(library_folder_id))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn scan_is_running(&self, library_folder_id: i64) -> bool {
+        self.scans
+            .lock()
+            .unwrap()
+            .get(&library_folder_id)
+            .is_some_and(|scan| matches!(*scan.outcome.lock().unwrap(), ScanOutcome::Running))
+    }
+
+    /// Starts a full check when one is not already running.
+    /// A running check is left to finish; the caller tries again.
+    pub(super) fn rescan_when_idle(self: &Arc<Self>, library_folder_id: i64) -> bool {
+        if self.scan_is_running(library_folder_id) {
+            return false;
+        }
+        self.rescan(library_folder_id).is_ok()
+    }
+
+    /// The watched folder is not on disk. Nothing is removed.
+    pub(super) fn mark_root_offline(&self, library_folder_id: i64) {
+        if self.mark_offline(library_folder_id).is_ok() {
+            (self.on_change)();
+        }
+    }
+
+    /// Lists the named folders, and only those, and brings the index into line.
+    /// A file still being written is named in `again` so it is checked once more.
+    pub(super) fn check_changed(
+        self: &Arc<Self>,
+        library_folder_id: i64,
+        paths: &[String],
+    ) -> Checked {
+        if self.scan_is_running(library_folder_id) {
+            return Checked::Busy;
+        }
+        let watched: Option<(String, i64)> = self
+            .index
+            .read(|connection| {
+                connection
+                    .query_row(
+                        "SELECT path, watch FROM library_folders WHERE id = ?1",
+                        [library_folder_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+            })
+            .ok()
+            .flatten();
+        let Some((root, watch)) = watched else {
+            return Checked::Done { again: Vec::new() };
+        };
+        if watch == 0 {
+            return Checked::Done { again: Vec::new() };
+        }
+        let root = PathBuf::from(root);
+        if !root.is_dir() {
+            self.mark_root_offline(library_folder_id);
+            return Checked::Done { again: Vec::new() };
+        }
+        let _ = self.index.write(move |transaction| {
+            transaction.execute(
+                "UPDATE library_folders SET offline = 0 WHERE id = ?1",
+                [library_folder_id],
+            )?;
+            Ok(())
+        });
+
+        let known = self.known_rel_paths(library_folder_id);
+        let mut scope: HashSet<String> = paths.iter().cloned().collect();
+        let mut queue: Vec<String> = paths.to_vec();
+        let mut listed: Vec<ListedFolder> = Vec::new();
+        let mut failed: Vec<String> = Vec::new();
+        let mut seen: Vec<SeenFolder> = Vec::new();
+        let mut batch: Vec<ScannedFolder> = Vec::new();
+        let mut again: Vec<String> = Vec::new();
+        let now_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos() as i64);
+
+        while let Some(rel) = queue.pop() {
+            let abs = scanner::absolute(&root, &rel);
+            if !abs.exists() {
+                continue;
+            }
+            match crate::listing::list_folder(&abs) {
+                Ok(listing) => {
+                    listed.push(ListedFolder {
+                        rel_path: rel.clone(),
+                        file_id: None,
+                    });
+                    for file in &listing.files {
+                        if file.modified_ns <= now_ns && now_ns - file.modified_ns < 2_000_000_000 {
+                            again.push(rel.clone());
+                        }
+                    }
+                    if !listing.files.is_empty() {
+                        batch.push(ScannedFolder {
+                            rel_path: rel.clone(),
+                            file_id: None,
+                            files: listing.files.clone(),
+                        });
+                    }
+                    seen.push(SeenFolder {
+                        rel_path: rel.clone(),
+                        files: listing
+                            .files
+                            .iter()
+                            .map(|file| SeenFile {
+                                name: file.name.clone(),
+                                size: file.size as i64,
+                                modified_ns: file.modified_ns,
+                                file_id: file.file_id.map(|id| id as i64),
+                            })
+                            .collect(),
+                    });
+                    for child in listing.subfolders {
+                        let child_rel = if rel.is_empty() {
+                            child.name
+                        } else {
+                            format!("{rel}/{}", child.name)
+                        };
+                        listed.push(ListedFolder {
+                            rel_path: child_rel.clone(),
+                            file_id: child.file_id,
+                        });
+                        if !known.contains(&child_rel) && scope.insert(child_rel.clone()) {
+                            queue.push(child_rel);
+                        }
+                    }
+                }
+                Err(_) => failed.push(rel),
+            }
+        }
+
+        if self.save_batch(library_folder_id, batch).is_err() {
+            return Checked::Done { again: Vec::new() };
+        }
+        let listed_for_write = listed.clone();
+        let failed_for_write = failed.clone();
+        let seen_for_write = seen.clone();
+        let scope_for_write = scope.clone();
+        if self
+            .index
+            .write(move |transaction| {
+                apply_reconcile(
+                    transaction,
+                    library_folder_id,
+                    &listed_for_write,
+                    &failed_for_write,
+                    &seen_for_write,
+                    Some(&scope_for_write),
+                )
+            })
+            .is_err()
+        {
+            return Checked::Done { again: Vec::new() };
+        }
+        again.sort();
+        again.dedup();
+        self.partial_checks.fetch_add(1, Ordering::Relaxed);
+        (self.on_change)();
+        Checked::Done { again }
+    }
+
+    fn known_rel_paths(&self, library_folder_id: i64) -> HashSet<String> {
+        self.index
+            .read(|connection| {
+                let mut query = connection
+                    .prepare("SELECT rel_path FROM folders WHERE library_folder_id = ?1")?;
+                let rows = query
+                    .query_map([library_folder_id], |row| row.get(0))?
+                    .collect::<rusqlite::Result<HashSet<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap_or_default()
     }
 
     /// Lists this folder again now.
@@ -587,7 +853,14 @@ impl Library {
         let failed = failed.to_vec();
         let seen = seen.to_vec();
         self.index.write(move |transaction| {
-            apply_reconcile(transaction, library_folder_id, &listed, &failed, &seen)
+            apply_reconcile(
+                transaction,
+                library_folder_id,
+                &listed,
+                &failed,
+                &seen,
+                None,
+            )
         })
     }
 }
@@ -606,6 +879,13 @@ struct SeenFolder {
     files: Vec<SeenFile>,
 }
 
+fn parent_rel(rel_path: &str) -> &str {
+    match rel_path.rfind('/') {
+        Some(index) => &rel_path[..index],
+        None => "",
+    }
+}
+
 fn listing_failed(rel_path: &str, failed: &[String]) -> bool {
     failed
         .iter()
@@ -618,6 +898,8 @@ fn apply_reconcile(
     listed: &[ListedFolder],
     failed: &[String],
     seen: &[SeenFolder],
+    // None checks the whole library folder. Some leaves every other folder alone.
+    scope: Option<&HashSet<String>>,
 ) -> rusqlite::Result<()> {
     let mut remember_folder = transaction.prepare(
         "INSERT INTO folders (library_folder_id, rel_path, item_count, file_id)
@@ -655,11 +937,11 @@ fn apply_reconcile(
             .iter()
             .find(|(_, rel_path)| rel_path == &folder.rel_path)
             .map(|(id, _)| *id);
-        let old_id = group
+        let old = group
             .iter()
             .find(|(_, rel_path)| rel_path != &folder.rel_path)
-            .map(|(id, _)| *id);
-        let Some(old_id) = old_id else {
+            .map(|(id, rel_path)| (*id, rel_path.clone()));
+        let Some((old_id, old_path)) = old else {
             continue;
         };
         if let Some(new_id) = at_new {
@@ -681,6 +963,33 @@ fn apply_reconcile(
             "UPDATE folders SET rel_path = ?1, file_id = ?2 WHERE id = ?3",
             params![folder.rel_path, file_id as i64, old_id],
         )?;
+        // A renamed folder keeps the folders inside it. A full check lists
+        // those too and matches them on its own; a check of only the parent
+        // has to carry their paths along.
+        if !old_path.is_empty() {
+            let prefix = format!("{old_path}/");
+            let descendants = folder_rows(transaction, library_folder_id)?;
+            let taken: HashSet<String> = descendants
+                .iter()
+                .map(|(_, path, _)| path.clone())
+                .collect();
+            for (id, path, _) in descendants {
+                let Some(rest) = path.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let updated = format!("{}/{rest}", folder.rel_path);
+                // A full check has already listed the folder under its new
+                // path, and matches it by file id. Carrying the old path
+                // forward is only for a check that did not list inside.
+                if taken.contains(&updated) {
+                    continue;
+                }
+                transaction.execute(
+                    "UPDATE folders SET rel_path = ?1 WHERE id = ?2",
+                    params![updated, id],
+                )?;
+            }
+        }
     }
 
     let folders = folder_rows(transaction, library_folder_id)?;
@@ -691,6 +1000,7 @@ fn apply_reconcile(
     let checked: HashSet<&str> = listed
         .iter()
         .map(|folder| folder.rel_path.as_str())
+        .filter(|rel_path| scope.is_none_or(|scope| scope.contains(*rel_path)))
         .collect();
 
     let mut seen_at: HashMap<(String, String), &SeenFile> = HashMap::new();
@@ -797,10 +1107,41 @@ fn apply_reconcile(
     }
 
     let folders = folder_rows(transaction, library_folder_id)?;
-    for (id, rel_path, _) in &folders {
-        if checked.contains(rel_path.as_str()) || listing_failed(rel_path, failed) {
-            continue;
+    let present: HashSet<&str> = listed
+        .iter()
+        .map(|folder| folder.rel_path.as_str())
+        .collect();
+    let mut remove = Vec::new();
+    if let Some(scope) = scope {
+        let mut gone_paths = Vec::new();
+        for (_, rel_path, _) in &folders {
+            if present.contains(rel_path.as_str()) || listing_failed(rel_path, failed) {
+                continue;
+            }
+            let parent = parent_rel(rel_path);
+            let parent_checked = scope.contains(parent) && checked.contains(parent);
+            let itself_gone = !rel_path.is_empty() && scope.contains(rel_path);
+            if parent_checked || itself_gone {
+                gone_paths.push(rel_path.clone());
+            }
         }
+        for (id, rel_path, _) in &folders {
+            if gone_paths
+                .iter()
+                .any(|gone| rel_path == gone || rel_path.starts_with(&format!("{gone}/")))
+            {
+                remove.push(*id);
+            }
+        }
+    } else {
+        for (id, rel_path, _) in &folders {
+            if present.contains(rel_path.as_str()) || listing_failed(rel_path, failed) {
+                continue;
+            }
+            remove.push(*id);
+        }
+    }
+    for id in remove {
         transaction.execute("DELETE FROM folders WHERE id = ?1", [id])?;
     }
     transaction.execute(
@@ -1413,6 +1754,7 @@ mod tests {
                 item_count: 3,
                 watch: true,
                 offline: false,
+                pace: "live".into(),
                 scan: ScanSnapshot::Scanning { files_found: 2 },
                 folders: vec![FolderSnapshot {
                     id: 7,
@@ -1436,6 +1778,7 @@ mod tests {
                     "itemCount": 3,
                     "watch": true,
                     "offline": false,
+                    "pace": "live",
                     "scan": { "state": "scanning", "filesFound": 2 },
                     "folders": [{
                         "id": 7,
@@ -1457,5 +1800,125 @@ mod tests {
             serde_json::to_value(ScanSnapshot::Done).unwrap(),
             serde_json::json!({ "state": "done" })
         );
+    }
+
+    fn wait_until(ready: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !ready() {
+            if start.elapsed() > Duration::from_secs(12) {
+                panic!("the watched folder did not catch up");
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_file_added_or_removed_outside_the_app_shows_up_on_its_own() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        fs::write(fixture.photos.join("2019/Lisbon/new.jpg"), b"new").unwrap();
+        wait_until(|| item_ids(&library).iter().any(|item| item.1 == "new.jpg"));
+        fs::remove_file(fixture.photos.join("2019/Lisbon/b.jpg")).unwrap();
+        wait_until(|| item_ids(&library).iter().all(|item| item.1 != "b.jpg"));
+        let _ = id;
+        assert!(library.partial_checks.load(Ordering::Relaxed) >= 1);
+    }
+
+    #[test]
+    fn renaming_a_file_outside_the_app_keeps_its_id() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let photo = item_ids(&library)
+            .into_iter()
+            .find(|item| item.1 == "a.jpg")
+            .unwrap()
+            .2;
+        fs::rename(
+            fixture.photos.join("2019/Lisbon/a.jpg"),
+            fixture.photos.join("2019/Lisbon/z.jpg"),
+        )
+        .unwrap();
+        wait_until(|| {
+            item_ids(&library)
+                .iter()
+                .any(|item| item.1 == "z.jpg" && item.2 == photo)
+        });
+    }
+
+    #[test]
+    fn renaming_a_folder_outside_the_app_keeps_the_ids_inside_it() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let before = item_ids(&library);
+        fs::rename(fixture.photos.join("2019"), fixture.photos.join("archive")).unwrap();
+        wait_until(|| {
+            let after = item_ids(&library);
+            before.iter().all(|(path, name, item_id)| {
+                let expected = path.replacen("2019", "archive", 1);
+                after.contains(&(expected, name.clone(), *item_id))
+            })
+        });
+    }
+
+    #[test]
+    fn a_burst_of_new_files_is_one_check() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        for number in 0..40 {
+            fs::write(
+                fixture.photos.join(format!("2019/Lisbon/n{number}.jpg")),
+                b"x",
+            )
+            .unwrap();
+        }
+        wait_until(|| {
+            item_ids(&library)
+                .iter()
+                .filter(|item| item.1.starts_with('n'))
+                .count()
+                == 40
+        });
+        assert!(library.partial_checks.load(Ordering::Relaxed) <= 5);
+    }
+
+    #[test]
+    fn scan_once_is_not_watched() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        library.set_watch(id, false).unwrap();
+        fs::write(fixture.photos.join("top-later.jpg"), b"later").unwrap();
+        thread::sleep(Duration::from_secs(2));
+        assert!(
+            item_ids(&library)
+                .iter()
+                .all(|item| item.1 != "top-later.jpg")
+        );
+    }
+
+    #[test]
+    fn a_folder_that_goes_away_and_comes_back_is_kept() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let before = library.snapshot().unwrap().total_items;
+        let unplugged = fixture.photos.with_file_name("photos-unplugged");
+        fs::rename(&fixture.photos, &unplugged).unwrap();
+        wait_until(|| library.snapshot().unwrap().library_folders[0].offline);
+        assert_eq!(library.snapshot().unwrap().total_items, before);
+        fs::rename(&unplugged, &fixture.photos).unwrap();
+        wait_until(|| !library.snapshot().unwrap().library_folders[0].offline);
+        assert_eq!(library.snapshot().unwrap().total_items, before);
+        let _ = id;
     }
 }

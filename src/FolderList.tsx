@@ -511,7 +511,25 @@ function ScanLine({ libraryFolder }: { libraryFolder: LibraryFolder }) {
     );
   }
   if (libraryFolder.itemCount === 0) {
-    return <p className="scan-line">No photos or videos found.</p>;
+    return (
+      <>
+        <p className="scan-line">No photos or videos found.</p>
+        {paceNote(libraryFolder)}
+      </>
+    );
+  }
+  return paceNote(libraryFolder);
+}
+
+function paceNote(libraryFolder: LibraryFolder) {
+  if (libraryFolder.watch === false || libraryFolder.offline) {
+    return null;
+  }
+  if (libraryFolder.pace === "timed") {
+    return <p className="scan-line">Checking every 15 minutes.</p>;
+  }
+  if (libraryFolder.pace === "live") {
+    return <p className="scan-line">Watching live.</p>;
   }
   return null;
 }
