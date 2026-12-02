@@ -300,6 +300,30 @@ export function commitRename(id: number, name: string): Promise<MoveDone> {
   return invoke<MoveDone>("commit_rename", { id, name });
 }
 
+/** What the dialog shows before anything is deleted. */
+export interface DeletePreview {
+  sentence: string;
+  count: number;
+  blocked: string | null;
+}
+
+/** What a confirmed delete did. */
+export interface DeleteDone {
+  deleted: number;
+  skipped: number;
+  sentence: string;
+}
+
+/** The sentence for deleting files. Nothing is deleted. */
+export function previewDelete(ids: number[]): Promise<DeletePreview> {
+  return invoke<DeletePreview>("preview_delete", { ids });
+}
+
+/** Sends the files the preview described to the Recycle Bin or Trash. */
+export function commitDelete(ids: number[]): Promise<DeleteDone> {
+  return invoke<DeleteDone>("commit_delete", { ids });
+}
+
 /** Makes the app forget a library folder. Nothing on disk is touched. */
 export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("remove_library_folder", { libraryFolderId });

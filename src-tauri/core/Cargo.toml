@@ -24,6 +24,7 @@ png = "0.18.1"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 tiff = "0.11.3"
+trash = "5.4.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

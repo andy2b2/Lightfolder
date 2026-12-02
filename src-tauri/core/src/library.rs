@@ -146,6 +146,12 @@ pub enum ScanSnapshot {
     },
 }
 
+/// A file on a disk in this computer can go to the Recycle Bin or Trash.
+/// A network share usually has neither, and deleting there would be permanent.
+pub(crate) fn drive_keeps_a_bin(path: &Path) -> bool {
+    !watch::is_network(path)
+}
+
 impl Library {
     /// Opens the index at `index_path` and carries on with any first scan
     /// that was cut short the last time the app ran.
@@ -812,6 +818,25 @@ impl Library {
         folders.extend(self.folders_of_items(&[id])?);
         self.rewrite_these(&folders)?;
         if done.moved > 0 {
+            (self.on_change)();
+        }
+        Ok(done)
+    }
+
+    /// The sentence for deleting files, before anything changes.
+    pub fn preview_delete(&self, ids: &[i64]) -> Result<crate::delete::DeletePreview> {
+        crate::delete::preview(&self.index, ids)
+    }
+
+    /// Sends the files to the Recycle Bin or Trash, then drops them from the index.
+    /// A star in `.lightfolder.ini` is rewritten for the folders they left.
+    pub fn commit_delete(&self, ids: &[i64]) -> Result<crate::delete::DeleteDone> {
+        let mut folders = self.marked_folder_ids()?;
+        folders.extend(self.folders_of_items(ids)?);
+        let done = crate::delete::commit(&self.index, ids)?;
+        if done.deleted > 0 {
+            folders.extend(self.marked_folder_ids()?);
+            self.rewrite_these(&folders)?;
             (self.on_change)();
         }
         Ok(done)

@@ -264,7 +264,7 @@ pub(super) fn pace_for(path: &Path) -> &'static str {
     if is_network(path) { "timed" } else { "live" }
 }
 
-fn is_network(path: &Path) -> bool {
+pub(super) fn is_network(path: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {

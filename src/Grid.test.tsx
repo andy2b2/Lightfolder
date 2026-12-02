@@ -1285,6 +1285,7 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
     "Split folder here",
     "Save image as…",
     "Show in folder",
+    "Delete",
     "Undo",
   ]);
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
@@ -1305,6 +1306,21 @@ test("moving to a new folder shows what will happen, and waits for a yes", async
 
   expect(await screen.findByText("Moved 1 file to Skiing 2.")).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("Delete asks before anything goes to the bin", async () => {
+  await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Delete" });
+
+  const dialog = await screen.findByRole("dialog", { name: "Delete?" });
+  expect(await within(dialog).findByText(/Recycle Bin or Trash/)).toBeInTheDocument();
+  expect(dialog).toHaveTextContent("Nothing is deleted until you choose Delete.");
+  expect(dialog).toHaveTextContent("Undo will not bring it back.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+  expect(
+    await screen.findByText("Deleted 1 file. It is in the Recycle Bin or Trash."),
+  ).toBeInTheDocument();
 });
 
 test("F2 asks before renaming and the ending is not edited", async () => {
