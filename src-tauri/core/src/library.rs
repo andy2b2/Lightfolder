@@ -117,6 +117,8 @@ pub struct FolderSnapshot {
     pub id: i64,
     pub rel_path: String,
     pub item_count: u64,
+    /// The folder is hidden, and so is everything inside it.
+    pub hidden: bool,
     /// The date the folder is listed under in the "By date" list, as
     /// wall-clock milliseconds: the date of its newest photo or video.
     /// Dates in the future, from a camera whose clock was set wrong, are
@@ -299,7 +301,7 @@ impl Library {
 
     /// Everything the window shows about the library right now.
     pub fn snapshot(&self) -> Result<LibrarySnapshot> {
-        type FolderRow = (i64, i64, String, i64);
+        type FolderRow = (i64, i64, String, i64, i64);
         type LibraryRow = (i64, String, i64, i64);
         type Rows = (Vec<LibraryRow>, Vec<FolderRow>, HashMap<i64, FolderDate>);
         let latest_believed = latest_believable_date();
@@ -315,11 +317,17 @@ impl Library {
                 .collect::<rusqlite::Result<_>>()?;
             let folder_rows = connection
                 .prepare(
-                    "SELECT library_folder_id, id, rel_path, item_count FROM folders
+                    "SELECT library_folder_id, id, rel_path, item_count, hidden FROM folders
                          WHERE item_count > 0 ORDER BY rel_path COLLATE NOCASE",
                 )?
                 .query_map([], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             // Every item's date, folder by folder. Two numbers per
@@ -340,7 +348,7 @@ impl Library {
         })?;
 
         let mut folders_by_library: HashMap<i64, Vec<FolderSnapshot>> = HashMap::new();
-        for (library_folder_id, id, rel_path, item_count) in folder_rows {
+        for (library_folder_id, id, rel_path, item_count, hidden) in folder_rows {
             folders_by_library
                 .entry(library_folder_id)
                 .or_default()
@@ -348,6 +356,7 @@ impl Library {
                     id,
                     rel_path,
                     item_count: item_count.max(0) as u64,
+                    hidden: hidden != 0,
                     date_ms: dates.get(&id).and_then(FolderDate::date),
                 });
         }
@@ -630,6 +639,43 @@ impl Library {
                 Ok(rows)
             })
             .unwrap_or_default()
+    }
+
+    /// Stars or unstars the given items. Files on disk are not touched.
+    pub fn set_starred(&self, ids: &[u32], starred: bool) -> Result<()> {
+        self.set_item_mark("starred", ids, starred)
+    }
+
+    /// Hides or shows the given items. Files on disk are not touched.
+    pub fn set_hidden(&self, ids: &[u32], hidden: bool) -> Result<()> {
+        self.set_item_mark("hidden", ids, hidden)
+    }
+
+    fn set_item_mark(&self, column: &str, ids: &[u32], on: bool) -> Result<()> {
+        let ids: Vec<i64> = ids.iter().map(|id| i64::from(*id)).collect();
+        let column = column.to_owned();
+        self.index.write(move |transaction| {
+            let sql = format!("UPDATE items SET {column} = ?1 WHERE id = ?2");
+            for id in ids {
+                transaction.execute(&sql, params![i64::from(on), id])?;
+            }
+            Ok(())
+        })?;
+        (self.on_change)();
+        Ok(())
+    }
+
+    /// Hides or shows a folder and everything inside it. Nothing on disk changes.
+    pub fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<()> {
+        self.index.write(move |transaction| {
+            transaction.execute(
+                "UPDATE folders SET hidden = ?1 WHERE id = ?2",
+                params![i64::from(hidden), folder_id],
+            )?;
+            Ok(())
+        })?;
+        (self.on_change)();
+        Ok(())
     }
 
     /// Lists this folder again now.
@@ -1760,6 +1806,7 @@ mod tests {
                     id: 7,
                     rel_path: "2019/Lisbon".into(),
                     item_count: 3,
+                    hidden: false,
                     date_ms: Some(1_552_399_509_000),
                 }],
             }],
@@ -1784,6 +1831,7 @@ mod tests {
                         "id": 7,
                         "relPath": "2019/Lisbon",
                         "itemCount": 3,
+                        "hidden": false,
                         "dateMs": 1_552_399_509_000i64,
                     }],
                 }],

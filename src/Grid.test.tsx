@@ -147,7 +147,7 @@ test("the Sort box reverses the order", async () => {
   ]);
   expect(callsTo(core, "get_view_items").at(-1)).toEqual([
     "get_view_items",
-    { view: { kind: "all" }, sort: { by: "name", descending: true } },
+    { view: { kind: "all" }, sort: { by: "name", descending: true }, showHidden: false },
   ]);
 });
 
@@ -202,6 +202,33 @@ test("a press on the scroll bar leaves the selection alone", async () => {
   fireEvent.mouseDown(grid, { clientX: 805, clientY: 300 });
 
   expect(screen.getByText("1 selected")).toBeInTheDocument();
+});
+
+test("S stars the selection and H hides it", async () => {
+  const { core, grid } = await openApp();
+  fireEvent.keyDown(grid, { key: "ArrowRight" });
+  fireEvent.keyDown(grid, { key: "s" });
+  const starred = callsTo(core, "set_starred").at(-1)![1] as {
+    ids: number[];
+    starred: boolean;
+  };
+  expect(starred.starred).toBe(true);
+  expect(starred.ids).toHaveLength(1);
+  fireEvent.keyDown(grid, { key: "h" });
+  expect(
+    (callsTo(core, "set_hidden").at(-1)![1] as { hidden: boolean }).hidden,
+  ).toBe(true);
+});
+
+test("Show hidden asks for the hidden items", async () => {
+  const { core } = await openApp();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Show hidden" }));
+  await waitFor(() => {
+    const last = callsTo(core, "get_view_items").at(-1)![1] as {
+      showHidden: boolean;
+    };
+    expect(last.showHidden).toBe(true);
+  });
 });
 
 test("the arrow keys move between tiles, and Shift extends the selection", async () => {
@@ -320,6 +347,7 @@ test("clicking a folder shows just that folder and starts a fresh selection", as
     {
       view: { kind: "folder", folderId: 11 },
       sort: { by: "date", descending: false },
+      showHidden: false,
     },
   ]);
 

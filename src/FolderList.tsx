@@ -55,6 +55,9 @@ interface FolderListProps {
   onRemove: (libraryFolder: LibraryFolder) => void;
   onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
   onRescan: (libraryFolder: LibraryFolder) => void;
+  /** Hidden folders stay in the list, dimmed, when this is on. */
+  showHidden: boolean;
+  onHideFolder: (folderId: number, hidden: boolean) => void;
 }
 
 /**
@@ -77,6 +80,8 @@ export default memo(function FolderList({
   onRemove,
   onSetWatch,
   onRescan,
+  showHidden,
+  onHideFolder,
 }: FolderListProps) {
   const [listing, setListing] = useState<Listing>(startListing ?? "date");
   // Rows of the tree that have been closed. Everything starts open, the
@@ -85,7 +90,8 @@ export default memo(function FolderList({
     () => new Set(startClosed),
   );
 
-  if (libraryFolders.length === 0) return null;
+  const listed = showHidden ? libraryFolders : visibleFolders(libraryFolders);
+  if (listed.length === 0) return null;
 
   const openFolderId = view.kind === "folder" ? view.folderId : null;
   const openFolder = (folder: Folder) =>
@@ -138,15 +144,16 @@ export default memo(function FolderList({
       </div>
       {listing === "date" ? (
         <FoldersByDate
-          libraryFolders={libraryFolders}
+          libraryFolders={listed}
           openFolderId={openFolderId}
           onOpen={openFolder}
           onRemove={onRemove}
           onSetWatch={onSetWatch}
           onRescan={onRescan}
+          onHideFolder={onHideFolder}
         />
       ) : (
-        libraryFolders.map((libraryFolder) => (
+        listed.map((libraryFolder) => (
           <section key={libraryFolder.id} aria-label={libraryFolder.name}>
             <LibraryFolderHeader
               libraryFolder={libraryFolder}
@@ -160,6 +167,7 @@ export default memo(function FolderList({
               closed={closed}
               onOpen={openFolder}
               onToggle={toggle}
+              onHideFolder={onHideFolder}
             />
           </section>
         ))
@@ -175,6 +183,7 @@ interface FoldersByDateProps {
   onRemove: (libraryFolder: LibraryFolder) => void;
   onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
   onRescan: (libraryFolder: LibraryFolder) => void;
+  onHideFolder: (folderId: number, hidden: boolean) => void;
 }
 
 function FoldersByDate({
@@ -184,6 +193,7 @@ function FoldersByDate({
   onRemove,
   onSetWatch,
   onRescan,
+  onHideFolder,
 }: FoldersByDateProps) {
   const groups = useMemo(() => foldersByDate(libraryFolders), [libraryFolders]);
   return (
@@ -213,6 +223,7 @@ function FoldersByDate({
                   listed={listed}
                   open={listed.folder.id === openFolderId}
                   onOpen={onOpen}
+                  onHide={onHideFolder}
                 />
               )}
             </Rows>
@@ -229,6 +240,7 @@ interface FolderTreeProps {
   closed: ReadonlySet<string>;
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
+  onHideFolder: (folderId: number, hidden: boolean) => void;
 }
 
 function FolderTree({
@@ -237,6 +249,7 @@ function FolderTree({
   closed,
   onOpen,
   onToggle,
+  onHideFolder,
 }: FolderTreeProps) {
   const nodes = useMemo(() => folderTree(libraryFolder), [libraryFolder]);
   const rows = useMemo(() => treeRows(nodes, closed), [nodes, closed]);
@@ -254,6 +267,7 @@ function FolderTree({
           open={row.node.folder?.id === openFolderId}
           onOpen={onOpen}
           onToggle={onToggle}
+          onHideFolder={onHideFolder}
         />
       )}
     </Rows>
@@ -268,6 +282,7 @@ interface TreeRowContentProps {
   open: boolean;
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
+  onHideFolder: (folderId: number, hidden: boolean) => void;
 }
 
 function TreeRowContent({
@@ -276,6 +291,7 @@ function TreeRowContent({
   open,
   onOpen,
   onToggle,
+  onHideFolder,
 }: TreeRowContentProps) {
   const indent = { paddingLeft: 8 + depth * TREE_INDENT };
   const arrow = expanded ? "▾" : "▸";
@@ -317,6 +333,7 @@ function TreeRowContent({
         listed={{ folder: node.folder, name: node.name, path: node.path }}
         open={open}
         onOpen={onOpen}
+        onHide={onHideFolder}
       />
     </div>
   );
@@ -409,23 +426,38 @@ interface FolderButtonProps {
   /** Whether the grid is showing this folder. */
   open: boolean;
   onOpen: (folder: Folder) => void;
+  onHide: (folderId: number, hidden: boolean) => void;
 }
 
-function FolderButton({ listed, open, onOpen }: FolderButtonProps) {
+function FolderButton({ listed, open, onOpen, onHide }: FolderButtonProps) {
+  const hidden = listed.folder.hidden === true;
   return (
-    <button
-      type="button"
-      className="folder"
-      aria-current={open ? "true" : undefined}
-      onClick={() => onOpen(listed.folder)}
-    >
-      <span className="folder-name" title={listed.path}>
-        {listed.name}
-      </span>
-      <span className="folder-count">
-        {formatCount(listed.folder.itemCount)}
-      </span>
-    </button>
+    <div className={hidden ? "folder-row hidden" : "folder-row"}>
+      <button
+        type="button"
+        className="folder"
+        aria-current={open ? "true" : undefined}
+        onClick={() => onOpen(listed.folder)}
+      >
+        <span className="folder-name" title={listed.path}>
+          {listed.name}
+        </span>
+        <span className="folder-count">
+          {formatCount(listed.folder.itemCount)}
+        </span>
+      </button>
+      <button
+        type="button"
+        className="folder-hide"
+        aria-label={hidden ? "Show folder" : "Hide folder"}
+        title={listed.name}
+        onClick={() => onHide(listed.folder.id, !hidden)}
+      >
+        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+          <path d="M4 7h16v2H4zm0 4h16v2H4zm0 4h16v2H4z" fill="currentColor" />
+        </svg>
+      </button>
+    </div>
   );
 }
 
@@ -532,4 +564,25 @@ function paceNote(libraryFolder: LibraryFolder) {
     return <p className="scan-line">Watching live.</p>;
   }
   return null;
+}
+
+/** A hidden folder, and everything inside it, leaves the list until shown. */
+function visibleFolders(libraryFolders: LibraryFolder[]): LibraryFolder[] {
+  return libraryFolders.map((libraryFolder) => ({
+    ...libraryFolder,
+    folders: libraryFolder.folders.filter(
+      (folder) => !folderIsHidden(folder, libraryFolder.folders),
+    ),
+  }));
+}
+
+function folderIsHidden(folder: Folder, folders: Folder[]): boolean {
+  if (folder.hidden === true) return true;
+  return folders.some(
+    (other) =>
+      other.hidden === true &&
+      other.relPath !== folder.relPath &&
+      (other.relPath === "" ||
+        folder.relPath.startsWith(`${other.relPath}/`)),
+  );
 }

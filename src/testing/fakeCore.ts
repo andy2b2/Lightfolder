@@ -309,6 +309,9 @@ export function fakeCore(library: Library): FakeCore {
         }
         case "set_library_folder_watch":
         case "rescan_library_folder":
+        case "set_starred":
+        case "set_hidden":
+        case "set_folder_hidden":
           return null;
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;

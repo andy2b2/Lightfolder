@@ -44,15 +44,16 @@ export function useView(
   sort: Sort,
   libraryChanges: number | null,
   refresh = 0,
+  showHidden = false,
 ): ViewState {
   const [state, setState] = useState<ViewState>({ loaded: null, error: null });
-  const key = viewKey(view, sort);
+  const key = `${viewKey(view, sort)}:${showHidden ? "hidden" : "shown"}`;
   const folderId = view.kind === "folder" ? view.folderId : null;
 
   useEffect(() => {
     if (libraryChanges === null) return;
     let stale = false;
-    getViewItems(view, sort)
+    getViewItems(view, sort, showHidden)
       .then((ids) => {
         if (stale) return;
         setState((previous) =>
@@ -69,7 +70,7 @@ export function useView(
     };
     // `key` stands in for `view` and `sort`, which are new objects each time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, libraryChanges, refresh]);
+  }, [key, libraryChanges, refresh, showHidden]);
 
   return state;
 }

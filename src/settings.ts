@@ -17,6 +17,8 @@ export interface Settings {
   closedFolders: string[];
   /** Whether the Properties panel was showing. */
   propertiesShown: boolean | null;
+  /** Hidden photos and folders stay in the view, dimmed. */
+  showHidden: boolean;
 }
 
 export const NOTHING_REMEMBERED: Settings = {
@@ -25,6 +27,7 @@ export const NOTHING_REMEMBERED: Settings = {
   folderList: null,
   closedFolders: [],
   propertiesShown: null,
+  showHidden: false,
 };
 
 /** A change is written this long after the last one, not on every step. */
@@ -46,6 +49,7 @@ export function readSettings(saved: Record<string, string>): Settings {
   const folderList = read("folderList");
   const closedFolders = read("closedFolders");
   const propertiesShown = read("propertiesShown");
+  const showHidden = read("showHidden");
   return {
     tileSize:
       typeof tileSize === "number" && Number.isFinite(tileSize)
@@ -59,6 +63,7 @@ export function readSettings(saved: Record<string, string>): Settings {
       : [],
     propertiesShown:
       typeof propertiesShown === "boolean" ? propertiesShown : null,
+    showHidden: showHidden === true,
   };
 }
 

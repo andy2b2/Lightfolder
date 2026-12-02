@@ -116,6 +116,17 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE library_folders ADD COLUMN offline INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE folders ADD COLUMN file_id INTEGER;
     ",
+    // Version 7: a star and a hidden mark. Hiding a folder hides everything
+    // inside it. The folder file that keeps these marks is a later milestone.
+    "
+    ALTER TABLE items ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE folders ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    -- Empty unless something is hidden, so asking whether anything is hidden
+    -- does not read the whole library.
+    CREATE INDEX items_marked_hidden ON items (id) WHERE hidden = 1;
+    CREATE INDEX folders_marked_hidden ON folders (id) WHERE hidden = 1;
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;

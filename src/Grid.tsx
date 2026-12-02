@@ -16,6 +16,8 @@ import {
   openOriginal,
   saveCopy,
   saveSelected,
+  setHidden,
+  setStarred,
   showInFolder,
   thumbnailUrl,
   type ThumbState,
@@ -294,6 +296,21 @@ export default function Grid({
       return;
     }
     if (
+      (event.key === "s" || event.key === "h") &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      selection.ids.size > 0
+    ) {
+      event.preventDefault();
+      const ids = [...selection.ids];
+      const mark = event.key === "s" ? "starred" : "hidden";
+      const on = ids.some((id) => !detailsOf(id)?.[mark]);
+      const command = event.key === "s" ? setStarred(ids, on) : setHidden(ids, on);
+      command.catch((error: unknown) => onNotice(String(error)));
+      return;
+    }
+    if (
       (event.key === "Enter" || event.key === " ") &&
       !event.ctrlKey &&
       !event.metaKey &&
@@ -342,6 +359,8 @@ export default function Grid({
         name={details?.name}
         video={details?.kind === "video"}
         lengthMs={details?.durationMs ?? null}
+        starred={details?.starred === true}
+        hidden={details?.hidden === true}
         thumbState={thumb?.state}
         thumbVersion={thumb?.version ?? 0}
         // A moving picture plays only while its tile is in the window,
@@ -450,6 +469,8 @@ interface TileProps {
   video: boolean;
   /** A video's length, or `null` if it is not known. */
   lengthMs: number | null;
+  starred: boolean;
+  hidden: boolean;
   /** Missing until the core has said what the tile should show. */
   thumbState: ThumbState | undefined;
   thumbVersion: number;
@@ -482,6 +503,8 @@ const Tile = memo(function Tile({
   name,
   video,
   lengthMs,
+  starred,
+  hidden,
   thumbState,
   thumbVersion,
   mayPlay,
@@ -507,6 +530,7 @@ const Tile = memo(function Tile({
   let className = "tile";
   if (selected) className += " selected";
   if (cursor) className += " cursor";
+  if (hidden) className += " hidden";
   let pictureClass = "tile-picture";
   if (src !== null && shown === src) pictureClass += " has-image";
   const length = video && lengthMs !== null ? formatDuration(lengthMs) : null;
@@ -516,6 +540,7 @@ const Tile = memo(function Tile({
   if (cloud || wentOnline) label += ", online only";
   if (tooLarge) label += ", too large to open on this computer";
   else if (unreadable) label += ", could not be read";
+  if (starred) label += ", starred";
   const unreadableNote = tooLarge
     ? TOO_LARGE_NOTE
     : video
@@ -566,6 +591,11 @@ const Tile = memo(function Tile({
             version={thumbVersion}
             side={pictureSide}
           />
+        )}
+        {starred && (
+          <span className="tile-star" aria-hidden="true">
+            ★
+          </span>
         )}
         {cloud && (
           <svg className="tile-mark" viewBox="0 0 24 24" aria-hidden="true">
