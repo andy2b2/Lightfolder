@@ -33,6 +33,8 @@ pub enum Recovery {
 pub struct MoveRequest {
     pub from: PathBuf,
     pub to_directory: PathBuf,
+    /// A new file name in `to_directory`. When unset, the file keeps its name.
+    pub to_name: Option<String>,
     /// The size and modified time the index has. A file that no longer
     /// matches is left where it is.
     pub size: u64,
@@ -180,11 +182,14 @@ fn plan(index: &Index, files: &[MoveRequest]) -> Result<i64> {
     let rows: Vec<(String, String, i64, i64)> = files
         .iter()
         .map(|file| {
-            let name = file
-                .from
-                .file_name()
-                .map(|name| name.to_os_string())
-                .unwrap_or_default();
+            let name = match &file.to_name {
+                Some(name) => name.clone().into(),
+                None => file
+                    .from
+                    .file_name()
+                    .map(|name| name.to_os_string())
+                    .unwrap_or_default(),
+            };
             (
                 file.from.display().to_string(),
                 file.to_directory.join(name).display().to_string(),
@@ -795,6 +800,7 @@ mod tests {
         MoveRequest {
             from: path.to_path_buf(),
             to_directory: to_directory.to_path_buf(),
+            to_name: None,
             size,
             modified_ns,
         }

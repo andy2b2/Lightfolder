@@ -24,6 +24,62 @@ pub fn open_with_its_program(path: &Path) -> io::Result<()> {
     open::that_detached(path)
 }
 
+/// Opens the system's own list of programs, then opens the file in the one
+/// that was picked. `Ok(false)` means the person closed the list.
+pub fn open_with_a_chosen_program(path: &Path) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        let plain = plain_windows_path(&path.to_string_lossy());
+        let rundll = std::env::var_os("SystemRoot")
+            .map(|windows| Path::new(&windows).join("System32").join("rundll32.exe"))
+            .filter(|rundll| rundll.is_file())
+            .unwrap_or_else(|| "rundll32.exe".into());
+        std::process::Command::new(rundll)
+            .args(open_as_arguments(&plain))
+            .spawn()
+            .map(|_| true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let chosen = std::process::Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg("POSIX path of (choose application with prompt \"Open with\")")
+            .output()?;
+        if !chosen.status.success() {
+            return Ok(false);
+        }
+        let app = String::from_utf8_lossy(&chosen.stdout);
+        let app = app.trim();
+        if app.is_empty() {
+            return Ok(false);
+        }
+        let status = std::process::Command::new("/usr/bin/open")
+            .arg("-a")
+            .arg(app)
+            .arg(path)
+            .status()?;
+        if status.success() {
+            Ok(true)
+        } else {
+            Err(io::Error::other(format!("open -a ended with {status}")))
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        open::that_detached(path)?;
+        Ok(true)
+    }
+}
+
+/// What Windows is told to show its Open With list for this path.
+#[cfg(any(windows, test))]
+fn open_as_arguments(path: &str) -> [String; 2] {
+    [
+        "shell32.dll,OpenAs_RunDLL".to_owned(),
+        plain_windows_path(path),
+    ]
+}
+
 /// Shows the file in the file manager: opens the folder it is in, with
 /// the file selected.
 #[cfg(windows)]
@@ -224,6 +280,17 @@ mod tests {
         assert_eq!(
             plain_windows_path(r"\\nas\photos\IMG.jpg"),
             r"\\nas\photos\IMG.jpg"
+        );
+    }
+
+    #[test]
+    fn windows_is_asked_for_its_own_open_with_list() {
+        assert_eq!(
+            open_as_arguments(r"\\?\C:\Photos\IMG 1.jpg"),
+            [
+                "shell32.dll,OpenAs_RunDLL".to_owned(),
+                r"C:\Photos\IMG 1.jpg".to_owned(),
+            ]
         );
     }
 

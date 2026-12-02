@@ -343,6 +343,17 @@ export function fakeCore(library: Library): FakeCore {
           return { moved: 1, skipped: 0, sentence: "Moved 1 file to Skiing 2." };
         case "undo_move":
           return null;
+        case "preview_rename":
+          return {
+            sentence: "Rename IMG_0009.jpg to trip.jpg.",
+            count: 1,
+            renamed: 0,
+            blocked: null,
+          };
+        case "commit_rename":
+          return { moved: 1, skipped: 0, sentence: "Renamed IMG_0009.jpg to trip.jpg." };
+        case "open_with":
+          return null;
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
           return null;

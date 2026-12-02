@@ -15,6 +15,7 @@ import { usePlaying } from "./animations";
 import Film from "./Film";
 import {
   openOriginal,
+  openWith,
   saveCopy,
   saveSelected,
   setHidden,
@@ -98,6 +99,8 @@ interface GridProps {
   onSplitHere: (ids: number[]) => void;
   /** Put the latest move back. */
   onUndo: () => void;
+  /** Ask before renaming this one file. `name` is its name now. */
+  onRename: (id: number, name: string) => void;
 }
 
 /** The right-click menu that is open: where, and for which item. */
@@ -109,7 +112,7 @@ interface OpenMenu {
   several: boolean;
 }
 
-const SHOW_ONE_AT_A_TIME = "Show in folder works on one item at a time.";
+const ONE_AT_A_TIME = "Open, rename, and show in folder work on one item at a time.";
 
 /**
  * The thumbnail grid. Only the tiles in and near the window are ever built,
@@ -129,6 +132,7 @@ export default function Grid({
   onNewFolder,
   onSplitHere,
   onUndo,
+  onRename,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -261,6 +265,25 @@ export default function Grid({
     const fromHere = start < 0 ? [id] : Array.from(ids.subarray(start));
     return [
       {
+        label: "Open",
+        disabled: several,
+        onChoose: () => {
+          openOriginal(id).catch((error) => onNotice(String(error)));
+        },
+      },
+      {
+        label: "Open with…",
+        disabled: several,
+        onChoose: () => {
+          openWith(id).catch((error) => onNotice(String(error)));
+        },
+      },
+      {
+        label: "Rename…",
+        disabled: several,
+        onChoose: () => onRename(id, detailsOf(id)?.name ?? ""),
+      },
+      {
         label: "Move to new folder…",
         onChoose: () => onNewFolder(chosen),
       },
@@ -305,7 +328,7 @@ export default function Grid({
         },
       },
       {
-        label: "Undo move",
+        label: "Undo",
         onChoose: () => onUndo(),
       },
     ];
@@ -334,6 +357,11 @@ export default function Grid({
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
       event.preventDefault();
       onSelectionChange(selectAll(selection, ids));
+      return;
+    }
+    if (event.key === "F2" && menu === null && selection.ids.size === 1 && selection.cursor !== null) {
+      event.preventDefault();
+      onRename(selection.cursor, detailsOf(selection.cursor)?.name ?? "");
       return;
     }
     if (event.key === "Escape") {
@@ -474,7 +502,7 @@ export default function Grid({
           y={menu.y}
           items={menuItems(menu.id, menu.several)}
           unavailable={null}
-          note={menu.several ? SHOW_ONE_AT_A_TIME : null}
+          note={menu.several ? ONE_AT_A_TIME : null}
           onClose={closeMenu}
         />
       )}

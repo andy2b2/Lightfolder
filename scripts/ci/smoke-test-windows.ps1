@@ -320,10 +320,10 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         Click-At $px $py -Right
         Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '1-right-click-on-a-tile.png')
 
-        # "Show in Explorer" is the fourth item: move, split, save, then
-        # show. Home lands on the first wherever the pointer left the
-        # highlight, then three downs reach show.
-        Press '{HOME}{DOWN}{DOWN}{DOWN}{ENTER}'
+        # "Show in Explorer" follows open, open with, rename, move, split,
+        # and save. Home lands on the first wherever the pointer left the
+        # highlight, then six downs reach show.
+        Press '{HOME}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'
         $explorer = $null
         foreach ($wait in 1..20) {
           $explorer = Find-ExplorerWindow
@@ -351,7 +351,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         # dialog, where a name is typed without its ending.
         Click-At $px $py
         Click-At $px $py -Right
-        Press '{HOME}{DOWN}{DOWN}{ENTER}'
+        Press '{HOME}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'
         $dialog = Wait-ForSaveDialog
         if ($dialog -eq [IntPtr]::Zero) {
           # An online-only photo: the window says so and no dialog opens.
@@ -399,7 +399,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       Set-Content -LiteralPath $taken -Value 'This file was here first.' -NoNewline
       Click-At $px $py
       Click-At $px $py -Right
-      Press '{HOME}{DOWN}{DOWN}{ENTER}'
+      Press '{HOME}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'
       if ((Wait-ForSaveDialog) -eq [IntPtr]::Zero) { throw 'The save dialog did not open a second time.' }
       Type-Path (Join-Path $saveInto 'taken')
       Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '5-windows-asks-whether-to-replace.png')
