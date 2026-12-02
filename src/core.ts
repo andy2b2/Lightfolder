@@ -253,6 +253,43 @@ export function setFolderHidden(folderId: number, hidden: boolean): Promise<void
   return invoke<void>("set_folder_hidden", { folderId, hidden });
 }
 
+/** A move, split, or merge the window is about to ask for. */
+export type MoveAsk =
+  | { kind: "intoFolder"; ids: number[]; folderId: number }
+  | { kind: "newFolder"; ids: number[]; name: string }
+  | { kind: "merge"; sourceFolderId: number; destFolderId: number };
+
+/** What the dialog shows before anything is moved. */
+export interface MovePreview {
+  sentence: string;
+  count: number;
+  renamed: number;
+  /** Set when the move must not start. `sentence` says why. */
+  blocked: string | null;
+}
+
+/** What a move, or an undo, did. */
+export interface MoveDone {
+  moved: number;
+  skipped: number;
+  sentence: string;
+}
+
+/** The sentence for a move. Nothing is changed. */
+export function previewMove(ask: MoveAsk): Promise<MovePreview> {
+  return invoke<MovePreview>("preview_move", { ask });
+}
+
+/** Moves the files the preview described. */
+export function commitMove(ask: MoveAsk): Promise<MoveDone> {
+  return invoke<MoveDone>("commit_move", { ask });
+}
+
+/** Puts the latest move back, or `null` when there is nothing to undo. */
+export function undoMove(): Promise<MoveDone | null> {
+  return invoke<MoveDone | null>("undo_move");
+}
+
 /** Makes the app forget a library folder. Nothing on disk is touched. */
 export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("remove_library_folder", { libraryFolderId });

@@ -14,6 +14,7 @@ pub mod marks;
 pub mod media;
 pub mod memory;
 pub mod metadata;
+pub mod moves;
 pub mod scanner;
 pub mod settings;
 mod stills;

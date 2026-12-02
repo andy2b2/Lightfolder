@@ -778,6 +778,27 @@ impl Library {
         })
     }
 
+    /// The sentence for a move, split, or merge, before anything changes.
+    pub fn preview_move(&self, ask: &crate::moves::Ask) -> Result<crate::moves::MovePreview> {
+        crate::moves::preview(&self.index, ask)
+    }
+
+    /// Moves the files, then tells the window the library changed.
+    pub fn commit_move(&self, ask: &crate::moves::Ask) -> Result<crate::moves::MoveDone> {
+        let done = crate::moves::commit(&self.index, ask)?;
+        (self.on_change)();
+        Ok(done)
+    }
+
+    /// Puts the latest move back, when there is one.
+    pub fn undo_move(&self) -> Result<Option<crate::moves::MoveDone>> {
+        let done = crate::moves::undo(&self.index)?;
+        if done.is_some() {
+            (self.on_change)();
+        }
+        Ok(done)
+    }
+
     /// Lists this folder again now.
     pub fn rescan(self: &Arc<Self>, library_folder_id: i64) -> Result<()> {
         let path: String = match self.index.read(|connection| {

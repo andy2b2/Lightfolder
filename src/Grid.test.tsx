@@ -1277,9 +1277,31 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
     within(menu)
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
-  ).toEqual(["Save image as…", "Show in folder"]);
+  ).toEqual([
+    "Move to new folder…",
+    "Split folder here",
+    "Save image as…",
+    "Show in folder",
+    "Undo move",
+  ]);
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
   expect(menu).toHaveFocus();
+});
+
+test("moving to a new folder shows what will happen, and waits for a yes", async () => {
+  await openSkiing();
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Move to new folder…"));
+
+  const dialog = await screen.findByRole("dialog", { name: "Move files?" });
+  expect(
+    await within(dialog).findByText(/Move 1 file from Skiing into a new folder named Skiing 2/),
+  ).toBeInTheDocument();
+  expect(dialog).toHaveTextContent("Nothing is changed until you choose Move.");
+  fireEvent.click(screen.getByRole("button", { name: "Move" }));
+
+  expect(await screen.findByText("Moved 1 file to Skiing 2.")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
 test("a video's menu says video", async () => {
@@ -1439,6 +1461,9 @@ test("the menu works from the keyboard and closes on Escape", async () => {
   rightClick(photoTile());
   const menu = screen.getByRole("menu");
 
+  // Down the menu to Show in folder: move, split, save, then show.
+  fireEvent.keyDown(menu, { key: "ArrowDown" });
+  fireEvent.keyDown(menu, { key: "ArrowDown" });
   fireEvent.keyDown(menu, { key: "ArrowDown" });
   fireEvent.keyDown(menu, { key: "ArrowDown" });
   fireEvent.keyDown(menu, { key: "Enter" });
@@ -1462,15 +1487,16 @@ test("Home and End go to the menu's first and last item wherever the pointer lef
   fireEvent.mouseEnter(menuItem("Save image as…"));
   fireEvent.keyDown(menu, { key: "End" });
   fireEvent.keyDown(menu, { key: "Enter" });
-  await waitFor(() => expect(callsTo(core, "show_in_folder")).toHaveLength(1));
+  await waitFor(() => expect(callsTo(core, "undo_move")).toHaveLength(1));
   expect(callsTo(core, "save_copy")).toHaveLength(0);
 
   rightClick(photoTile());
   fireEvent.mouseEnter(menuItem(/^Show in/));
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Home" });
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Enter" });
-  await waitFor(() => expect(callsTo(core, "save_copy")).toHaveLength(1));
-  expect(callsTo(core, "show_in_folder")).toHaveLength(1);
+  expect(await screen.findByRole("dialog", { name: "Move files?" })).toBeInTheDocument();
+  expect(callsTo(core, "save_copy")).toHaveLength(0);
+  expect(callsTo(core, "undo_move")).toHaveLength(1);
 });
 
 test("the keyboard's menu key opens the menu for the item the keyboard is on", async () => {

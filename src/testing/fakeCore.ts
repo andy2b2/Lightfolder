@@ -332,6 +332,17 @@ export function fakeCore(library: Library): FakeCore {
         case "set_hidden":
         case "set_folder_hidden":
           return null;
+        case "preview_move":
+          return {
+            sentence: "Move 1 file from Skiing into a new folder named Skiing 2, next to Skiing.",
+            count: 1,
+            renamed: 0,
+            blocked: null,
+          };
+        case "commit_move":
+          return { moved: 1, skipped: 0, sentence: "Moved 1 file to Skiing 2." };
+        case "undo_move":
+          return null;
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
           return null;

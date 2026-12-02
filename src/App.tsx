@@ -8,6 +8,7 @@ import {
   type SaveProgress,
   removeLibraryFolder,
   rescanLibraryFolder,
+  undoMove,
   setFolderHidden,
   setLibraryFolderWatch,
   type AppInfo,
@@ -21,6 +22,7 @@ import {
 } from "./core";
 import DateSlider from "./DateSlider";
 import FolderList from "./FolderList";
+import MoveDialog, { type PendingMove } from "./MoveDialog";
 import { countOf } from "./format";
 import Grid from "./Grid";
 import Viewer from "./Viewer";
@@ -105,6 +107,7 @@ function Window({ saved }: { saved: Settings }) {
   const [saving, setSaving] = useState<SaveProgress | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
+  const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
   const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
   const [sortKey, setSortKey] = useState(() =>
@@ -394,6 +397,12 @@ function Window({ saved }: { saved: Settings }) {
                 tell(String(error)),
               );
             }}
+            onDropItems={(folderId, ids) =>
+              setPendingMove({ kind: "intoFolder", ids, folderId })
+            }
+            onMergeFolder={(sourceFolderId, destFolderId) =>
+              setPendingMove({ kind: "merge", sourceFolderId, destFolderId })
+            }
           />
         </aside>
 
@@ -456,6 +465,25 @@ function Window({ saved }: { saved: Settings }) {
               onNotice={tell}
               hold={viewId !== null}
               onOpen={setViewId}
+              onNewFolder={(ids) =>
+                setPendingMove({
+                  kind: "newFolder",
+                  ids,
+                  suggested: `${folderLabel(libraryFolders, loaded.folderId)} 2`,
+                })
+              }
+              onSplitHere={(ids) =>
+                setPendingMove({
+                  kind: "newFolder",
+                  ids,
+                  suggested: `${folderLabel(libraryFolders, loaded.folderId)} 2`,
+                })
+              }
+              onUndo={() => {
+                undoMove()
+                  .then((done) => tell(done?.sentence ?? "There is nothing to undo."))
+                  .catch((error: unknown) => tell(String(error)));
+              }}
             />
           )}
         </main>
@@ -525,6 +553,16 @@ function Window({ saved }: { saved: Settings }) {
         </button>
       </footer>
 
+      {pendingMove && (
+        <MoveDialog
+          pending={pendingMove}
+          onCancel={() => setPendingMove(null)}
+          onDone={(sentence) => {
+            setPendingMove(null);
+            tell(sentence);
+          }}
+        />
+      )}
       {removing && (
         <RemoveFolderDialog
           libraryFolder={removing}
@@ -535,6 +573,17 @@ function Window({ saved }: { saved: Settings }) {
       {aboutShown && <AboutDialog appInfo={appInfo} onClose={onCloseAbout} />}
     </div>
   );
+}
+
+function folderLabel(libraryFolders: LibraryFolder[], folderId: number | null): string {
+  if (folderId === null) return "New folder";
+  for (const libraryFolder of libraryFolders) {
+    const folder = libraryFolder.folders.find((item) => item.id === folderId);
+    if (!folder) continue;
+    if (folder.relPath === "") return libraryFolder.name;
+    return folder.relPath.split("/").pop() || libraryFolder.name;
+  }
+  return "New folder";
 }
 
 function useAppInfo(): AppInfo | null {

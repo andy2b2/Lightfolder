@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent,
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
@@ -22,6 +23,7 @@ import {
   thumbnailUrl,
   type ThumbState,
 } from "./core";
+import { ITEM_DRAG } from "./dragging";
 import { fileManagerName, formatDuration } from "./format";
 import {
   cellPosition,
@@ -90,6 +92,12 @@ interface GridProps {
   hold: boolean;
   /** Enter or Space on the selected tile. */
   onOpen: (id: number) => void;
+  /** Move these items into a new folder next to the open one. */
+  onNewFolder: (ids: number[]) => void;
+  /** Move this item and everything after it, in the current order. */
+  onSplitHere: (ids: number[]) => void;
+  /** Put the latest move back. */
+  onUndo: () => void;
 }
 
 /** The right-click menu that is open: where, and for which item. */
@@ -118,6 +126,9 @@ export default function Grid({
   onNotice,
   hold,
   onOpen,
+  onNewFolder,
+  onSplitHere,
+  onUndo,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -246,7 +257,18 @@ export default function Grid({
     const chosen = several
       ? Array.from(ids).filter((item) => selection.ids.has(item))
       : [id];
+    const start = ids.indexOf(id);
+    const fromHere = start < 0 ? [id] : Array.from(ids.subarray(start));
     return [
+      {
+        label: "Move to new folder…",
+        onChoose: () => onNewFolder(chosen),
+      },
+      {
+        label: "Split folder here",
+        disabled: folderId === null || fromHere.length === 0,
+        onChoose: () => onSplitHere(fromHere),
+      },
       {
         label: several ? "Save the selected as…" : video ? "Save video as…" : "Save image as…",
         onChoose: () => {
@@ -282,10 +304,33 @@ export default function Grid({
           showInFolder(id).catch((error) => onNotice(String(error)));
         },
       },
+      {
+        label: "Undo move",
+        onChoose: () => onUndo(),
+      },
     ];
   }
 
+  function onDragStart(event: DragEvent<HTMLDivElement>) {
+    const tile = (event.target as Element).closest<HTMLElement>("[data-index]");
+    if (!tile) return;
+    const index = Number(tile.dataset.index);
+    const id = ids[index];
+    const chosen = selection.ids.has(id)
+      ? Array.from(ids).filter((item) => selection.ids.has(item))
+      : [id];
+    const payload = chosen.join(",");
+    event.dataTransfer.setData(ITEM_DRAG, payload);
+    event.dataTransfer.setData("text/plain", `items:${payload}`);
+    event.dataTransfer.effectAllowed = "move";
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z" && !event.shiftKey) {
+      event.preventDefault();
+      onUndo();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
       event.preventDefault();
       onSelectionChange(selectAll(selection, ids));
@@ -403,6 +448,7 @@ export default function Grid({
         onMouseDown={onMouseDown}
         onDoubleClick={onDoubleClick}
         onContextMenu={onContextMenu}
+        onDragStart={onDragStart}
         onKeyDown={onKeyDown}
         style={
           {
@@ -558,6 +604,7 @@ const Tile = memo(function Tile({
       aria-setsize={count}
       data-index={index}
       data-thumb={unreadable && !tooLarge ? "failed" : thumbState}
+      draggable
       style={{ transform: `translate(${x}px, ${y}px)` }}
     >
       <div
@@ -578,7 +625,6 @@ const Tile = memo(function Tile({
             className="tile-image"
             src={src}
             alt=""
-            draggable={false}
             decoding="async"
             onLoad={() => setShown(src)}
             onError={() => setBroken(src)}

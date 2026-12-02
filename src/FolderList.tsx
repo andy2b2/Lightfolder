@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type ReactNode,
 } from "react";
 import type { Folder, LibraryFolder, View } from "./core";
@@ -17,6 +18,7 @@ import {
   type RowRange,
   type TreeRow,
 } from "./folderViews";
+import { droppedFolder, droppedIds, FOLDER_DRAG, isOurDrag } from "./dragging";
 import { countOf, formatCount } from "./format";
 import { remember } from "./settings";
 
@@ -58,6 +60,10 @@ interface FolderListProps {
   /** Hidden folders stay in the list, dimmed, when this is on. */
   showHidden: boolean;
   onHideFolder: (folderId: number, hidden: boolean) => void;
+  /** Photos were dropped on a folder. */
+  onDropItems?: (folderId: number, ids: number[]) => void;
+  /** One folder was dropped on another, to merge them. */
+  onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
 
 /**
@@ -82,6 +88,8 @@ export default memo(function FolderList({
   onRescan,
   showHidden,
   onHideFolder,
+  onDropItems,
+  onMergeFolder,
 }: FolderListProps) {
   const [listing, setListing] = useState<Listing>(startListing ?? "date");
   // Rows of the tree that have been closed. Everything starts open, the
@@ -151,6 +159,8 @@ export default memo(function FolderList({
           onSetWatch={onSetWatch}
           onRescan={onRescan}
           onHideFolder={onHideFolder}
+          onDropItems={onDropItems}
+          onMergeFolder={onMergeFolder}
         />
       ) : (
         listed.map((libraryFolder) => (
@@ -168,6 +178,8 @@ export default memo(function FolderList({
               onOpen={openFolder}
               onToggle={toggle}
               onHideFolder={onHideFolder}
+              onDropItems={onDropItems}
+              onMergeFolder={onMergeFolder}
             />
           </section>
         ))
@@ -184,6 +196,8 @@ interface FoldersByDateProps {
   onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
   onRescan: (libraryFolder: LibraryFolder) => void;
   onHideFolder: (folderId: number, hidden: boolean) => void;
+  onDropItems?: (folderId: number, ids: number[]) => void;
+  onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
 
 function FoldersByDate({
@@ -194,6 +208,8 @@ function FoldersByDate({
   onSetWatch,
   onRescan,
   onHideFolder,
+  onDropItems,
+  onMergeFolder,
 }: FoldersByDateProps) {
   const groups = useMemo(() => foldersByDate(libraryFolders), [libraryFolders]);
   return (
@@ -224,6 +240,8 @@ function FoldersByDate({
                   open={listed.folder.id === openFolderId}
                   onOpen={onOpen}
                   onHide={onHideFolder}
+                  onDropItems={onDropItems}
+                  onMergeFolder={onMergeFolder}
                 />
               )}
             </Rows>
@@ -241,6 +259,8 @@ interface FolderTreeProps {
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
   onHideFolder: (folderId: number, hidden: boolean) => void;
+  onDropItems?: (folderId: number, ids: number[]) => void;
+  onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
 
 function FolderTree({
@@ -250,6 +270,8 @@ function FolderTree({
   onOpen,
   onToggle,
   onHideFolder,
+  onDropItems,
+  onMergeFolder,
 }: FolderTreeProps) {
   const nodes = useMemo(() => folderTree(libraryFolder), [libraryFolder]);
   const rows = useMemo(() => treeRows(nodes, closed), [nodes, closed]);
@@ -268,6 +290,8 @@ function FolderTree({
           onOpen={onOpen}
           onToggle={onToggle}
           onHideFolder={onHideFolder}
+          onDropItems={onDropItems}
+          onMergeFolder={onMergeFolder}
         />
       )}
     </Rows>
@@ -283,6 +307,8 @@ interface TreeRowContentProps {
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
   onHideFolder: (folderId: number, hidden: boolean) => void;
+  onDropItems?: (folderId: number, ids: number[]) => void;
+  onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
 
 function TreeRowContent({
@@ -292,6 +318,8 @@ function TreeRowContent({
   onOpen,
   onToggle,
   onHideFolder,
+  onDropItems,
+  onMergeFolder,
 }: TreeRowContentProps) {
   const indent = { paddingLeft: 8 + depth * TREE_INDENT };
   const arrow = expanded ? "▾" : "▸";
@@ -334,6 +362,8 @@ function TreeRowContent({
         open={open}
         onOpen={onOpen}
         onHide={onHideFolder}
+        onDropItems={onDropItems}
+        onMergeFolder={onMergeFolder}
       />
     </div>
   );
@@ -427,17 +457,61 @@ interface FolderButtonProps {
   open: boolean;
   onOpen: (folder: Folder) => void;
   onHide: (folderId: number, hidden: boolean) => void;
+  onDropItems?: (folderId: number, ids: number[]) => void;
+  onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
 
-function FolderButton({ listed, open, onOpen, onHide }: FolderButtonProps) {
+function FolderButton({
+  listed,
+  open,
+  onOpen,
+  onHide,
+  onDropItems,
+  onMergeFolder,
+}: FolderButtonProps) {
   const hidden = listed.folder.hidden === true;
+  const [over, setOver] = useState(false);
+  function onDragStart(event: DragEvent<HTMLButtonElement>) {
+    event.dataTransfer.setData(FOLDER_DRAG, String(listed.folder.id));
+    event.dataTransfer.setData("text/plain", `folder:${listed.folder.id}`);
+    event.dataTransfer.effectAllowed = "move";
+  }
+  function onDragOver(event: DragEvent<HTMLDivElement>) {
+    if (!isOurDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setOver(true);
+  }
+  function onDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setOver(false);
+    const ids = droppedIds(event.dataTransfer);
+    if (ids) {
+      onDropItems?.(listed.folder.id, ids);
+      return;
+    }
+    const source = droppedFolder(event.dataTransfer);
+    if (source !== null && source !== listed.folder.id) {
+      onMergeFolder?.(source, listed.folder.id);
+    }
+  }
+  let className = "folder-row";
+  if (hidden) className += " hidden";
+  if (over) className += " drop-target";
   return (
-    <div className={hidden ? "folder-row hidden" : "folder-row"}>
+    <div
+      className={className}
+      onDragOver={onDragOver}
+      onDragLeave={() => setOver(false)}
+      onDrop={onDrop}
+    >
       <button
         type="button"
         className="folder"
+        draggable
         aria-current={open ? "true" : undefined}
         onClick={() => onOpen(listed.folder)}
+        onDragStart={onDragStart}
       >
         <span className="folder-name" title={listed.path}>
           {listed.name}
