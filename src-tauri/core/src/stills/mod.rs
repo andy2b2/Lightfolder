@@ -32,6 +32,10 @@ pub(crate) enum Kind {
     Photoshop,
     /// A camera RAW file: the picture the camera stored inside is shown.
     Raw,
+    /// A PDF. The first page is drawn.
+    Pdf,
+    /// An SVG drawing.
+    Svg,
     /// Anything else. The helper program knows many more kinds of
     /// picture than are named here, and is asked.
     Other,
@@ -72,6 +76,15 @@ pub(crate) fn kind_of(start: &[u8], name: &str) -> Kind {
     if raw_by_contents {
         return Kind::Raw;
     }
+    // A drawing is recognised from its opening, and from its name when
+    // the opening is a long note that pushes the real start past the
+    // bytes looked at here.
+    if is_pdf_start(start) {
+        return Kind::Pdf;
+    }
+    if is_svg_start(start) {
+        return Kind::Svg;
+    }
     match image::guess_format(start) {
         // Most RAW files open with the same bytes as a TIFF.
         Ok(ImageFormat::Tiff) if raw_by_name => Kind::Raw,
@@ -79,8 +92,31 @@ pub(crate) fn kind_of(start: &[u8], name: &str) -> Kind {
         _ if raw_by_name => Kind::Raw,
         // A TGA file has nothing to be known by but its name.
         _ if media::is_targa(name) => Kind::Library(ImageFormat::Tga),
+        _ if media::is_pdf(name) => Kind::Pdf,
+        _ if media::is_svg(name) => Kind::Svg,
         _ => Kind::Other,
     }
+}
+
+/// Whether these opening bytes are a PDF. The marker is usually the first
+/// bytes, and is allowed a little way in.
+fn is_pdf_start(start: &[u8]) -> bool {
+    start.windows(5).any(|window| window == b"%PDF-")
+}
+
+/// Whether these opening bytes are an SVG drawing: an `<svg` tag, or a
+/// doctype that names one, after a byte-order mark and any space.
+fn is_svg_start(start: &[u8]) -> bool {
+    let start = start.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(start);
+    let Ok(text) = std::str::from_utf8(start) else {
+        return false;
+    };
+    let trimmed = text.trim_start();
+    let head = |prefix: &[u8]| {
+        trimmed.len() >= prefix.len()
+            && trimmed.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix)
+    };
+    head(b"<svg") || head(b"<!DOCTYPE svg")
 }
 
 /// A picture's size as its file gives it.
@@ -465,6 +501,28 @@ mod tests {
             (&b"nothing anyone knows"[..], "a.jpg", Kind::Other),
             (&b"nothing anyone knows"[..], "a.nef", Kind::Raw),
             (&b""[..], "a.jpg", Kind::Other),
+            (&b"%PDF-1.4 a document"[..], "a.pdf", Kind::Pdf),
+            // Named as a photo: the contents win.
+            (&b"%PDF-1.4 a document"[..], "a.jpg", Kind::Pdf),
+            (&b"  \n%PDF-1.7 later"[..], "notes.pdf", Kind::Pdf),
+            (
+                &b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\">"[..],
+                "a.svg",
+                Kind::Svg,
+            ),
+            (
+                &b"\xEF\xBB\xBF<svg xmlns=\"http://www.w3.org/2000/svg\">"[..],
+                "a.png",
+                Kind::Svg,
+            ),
+            // The tag is past the opening that is looked at. The name says.
+            (
+                &b"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n"[..],
+                "a.svg",
+                Kind::Svg,
+            ),
+            (&b"<?xml version=\"1.0\"?>"[..], "a.jpg", Kind::Other),
+            (&b"%PDF-1.4 a document"[..], "a.tga", Kind::Pdf),
         ] {
             assert_eq!(kind_of(start, name), kind, "{name}: {start:?}");
         }

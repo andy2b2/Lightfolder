@@ -573,6 +573,9 @@ fn picture_size(
             Some(plain((header.width, header.height)))
         }
         Kind::JpegXl => stills::jpeg_xl_size(&mut reader, length),
+        // A drawing's size is in its own units, not in pixels, and is not
+        // asked for here. The thumbnail is the picture that is shown.
+        Kind::Pdf | Kind::Svg => None,
         Kind::Other => stills::jpeg_2000_size(&mut reader, length)
             .or_else(|| stills::size_in_heading(&mut reader, start, name))
             .map(plain),
