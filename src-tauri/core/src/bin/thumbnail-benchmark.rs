@@ -5,7 +5,8 @@
 //!                                [--max-screenful-seconds 1] [--workers N]
 //!     thumbnail-benchmark library <folder> [--expect-photos 39000]
 //!                                [--max-plan-seconds 2]
-//!                                [--max-screenful-seconds 1] [--workers N]
+//!                                [--max-screenful-seconds 1]
+//!                                [--max-answer-seconds 0.1] [--workers N]
 //!                                [--video-helper <program>]
 //!     thumbnail-benchmark videos [--videos 200] [--video-helper <program>]
 //!     thumbnail-benchmark stills [--photos 300] [--video-helper <program>]
@@ -95,6 +96,9 @@ enum Mode {
         expect_photos: Option<u64>,
         max_plan_seconds: f64,
         max_screenful_seconds: f64,
+        /// How long an answer about a screenful may take while the
+        /// background is busy. The plan's own target is a tenth of a second.
+        max_answer_seconds: f64,
     },
     Videos {
         videos: usize,
@@ -123,7 +127,7 @@ fn main() -> ExitCode {
                 "usage: thumbnail-benchmark camera [--photos 600] [--megapixels 12] [--min-per-second 100] [--max-screenful-seconds 1] [--workers N]"
             );
             eprintln!(
-                "       thumbnail-benchmark library <folder> [--expect-photos N] [--max-plan-seconds 2] [--max-screenful-seconds 1] [--workers N] [--video-helper <program>]"
+                "       thumbnail-benchmark library <folder> [--expect-photos N] [--max-plan-seconds 2] [--max-screenful-seconds 1] [--max-answer-seconds 0.1] [--workers N] [--video-helper <program>]"
             );
             eprintln!(
                 "       thumbnail-benchmark videos [--videos 200] [--video-helper <program>]"
@@ -163,12 +167,14 @@ fn main() -> ExitCode {
                 expect_photos,
                 max_plan_seconds,
                 max_screenful_seconds,
+                max_answer_seconds,
             } => library(
                 &scratch,
                 folder,
                 *expect_photos,
                 *max_plan_seconds,
                 *max_screenful_seconds,
+                *max_answer_seconds,
                 arguments.workers,
                 arguments.video_helper.as_deref(),
             ),
@@ -209,6 +215,7 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
     let mut folder: Option<PathBuf> = None;
     let mut expect_photos: Option<u64> = None;
     let mut max_plan_seconds = 2.0f64;
+    let mut max_answer_seconds = SCREENFUL_CACHED_SECONDS;
     let mut workers: Option<usize> = None;
     let mut videos = 200usize;
     let mut video_helper: Option<PathBuf> = None;
@@ -229,6 +236,7 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
             }
             "--expect-photos" => expect_photos = Some(number("--expect-photos")? as u64),
             "--max-plan-seconds" => max_plan_seconds = number("--max-plan-seconds")?,
+            "--max-answer-seconds" => max_answer_seconds = number("--max-answer-seconds")?,
             "--workers" => workers = Some(number("--workers")? as usize),
             "--videos" => videos = number("--videos")? as usize,
             "--video-helper" => {
@@ -257,6 +265,7 @@ fn parse(arguments: Vec<String>) -> Result<Arguments, String> {
             expect_photos,
             max_plan_seconds,
             max_screenful_seconds,
+            max_answer_seconds,
         },
         ("library", None) => return Err("say which folder holds the library".into()),
         ("videos", None) => Mode::Videos {
@@ -591,6 +600,7 @@ fn library(
     expect_photos: Option<u64>,
     max_plan_seconds: f64,
     max_screenful_seconds: f64,
+    max_answer_seconds: f64,
     workers: Option<usize>,
     video_helper: Option<&Path>,
 ) -> Result<bool, String> {
@@ -720,11 +730,16 @@ fn library(
     }
     check(
         &mut passed,
-        slowest_answer.as_secs_f64() <= SCREENFUL_CACHED_SECONDS,
+        slowest_answer.as_secs_f64() <= max_answer_seconds,
         format!(
-            "while busy, the slowest answer about a screenful took {:.1} ms against a target of {:.0} ms",
+            "while busy, the slowest answer about a screenful took {:.1} ms {}",
             slowest_answer.as_secs_f64() * 1000.0,
-            SCREENFUL_CACHED_SECONDS * 1000.0
+            against_the_plan(
+                max_answer_seconds * 1000.0,
+                SCREENFUL_CACHED_SECONDS * 1000.0,
+                slowest_answer.as_secs_f64() <= SCREENFUL_CACHED_SECONDS,
+                "100 ms",
+            )
         ),
     );
     timings.sort_by_key(|screenful| std::cmp::Reverse(screenful.took));
