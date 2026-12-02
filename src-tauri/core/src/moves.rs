@@ -325,7 +325,11 @@ fn with_the_same_ending(old_name: &str, requested: &str) -> Option<String> {
     })
 }
 
-fn companion_new_name(old_name: &str, new_name: &str, companion: &Path) -> Option<String> {
+pub(crate) fn companion_new_name(
+    old_name: &str,
+    new_name: &str,
+    companion: &Path,
+) -> Option<String> {
     let companion_name = companion.file_name()?.to_string_lossy();
     let old_stem = Path::new(old_name)
         .file_stem()
@@ -356,7 +360,7 @@ fn companion_new_name(old_name: &str, new_name: &str, companion: &Path) -> Optio
     None
 }
 
-fn occupied(path: &Path) -> bool {
+pub(crate) fn occupied(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
@@ -687,7 +691,7 @@ fn spare_name(name: &str, number: u32) -> String {
     }
 }
 
-fn companion_files(path: &Path) -> Vec<PathBuf> {
+pub(crate) fn companion_files(path: &Path) -> Vec<PathBuf> {
     let Some(directory) = path.parent() else {
         return Vec::new();
     };
@@ -746,7 +750,7 @@ fn file_key(path: &Path) -> Option<String> {
         .map(|name| format!("name:{}", name.to_string_lossy().to_lowercase()))
 }
 
-fn folder_name_ok(name: &str) -> bool {
+pub(crate) fn folder_name_ok(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -809,7 +813,7 @@ fn parent_rel_of_new(rel_path: &str) -> &str {
     }
 }
 
-fn under(root: &str, rel: &str) -> PathBuf {
+pub(crate) fn under(root: &str, rel: &str) -> PathBuf {
     let mut path = PathBuf::from(root);
     if !rel.is_empty() {
         for part in rel.split('/') {

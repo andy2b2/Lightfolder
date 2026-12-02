@@ -4,6 +4,7 @@
 //! Nothing here knows about the window, so all of it can be tested and
 //! measured from the command line.
 
+pub mod batch;
 pub mod changer;
 pub mod copy;
 pub mod delete;

@@ -352,6 +352,17 @@ export function fakeCore(library: Library): FakeCore {
           };
         case "commit_rename":
           return { moved: 1, skipped: 0, sentence: "Renamed IMG_0009.jpg to trip.jpg." };
+        case "preview_batch_rename":
+          return {
+            rows: [
+              { id: 9, oldName: "IMG_0009.jpg", newName: "Lisbon_2019-03-12_001.jpg", problem: null },
+              { id: 10, oldName: "IMG_0010.mp4", newName: "Lisbon_2019-03-12_002.mp4", problem: null },
+            ],
+            sentence: "Rename 2 files.",
+            blocked: null,
+          };
+        case "commit_batch_rename":
+          return { moved: 2, skipped: 0, sentence: "Renamed 2 files." };
         case "open_with":
           return null;
         case "preview_delete":

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use lightfolder_core::batch::{BatchPreview, NamePiece};
 use lightfolder_core::copy::{self, CopyJob, SaveError};
 use lightfolder_core::delete::{DeleteDone, DeletePreview};
 use lightfolder_core::disk::{Disk, RealDisk};
@@ -268,6 +269,32 @@ pub fn commit_delete(state: State<'_, AppState>, ids: Vec<u32>) -> Result<Delete
     let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
     library(&state)?
         .commit_delete(&ids)
+        .map_err(|error| error.to_string())
+}
+
+/// The table shown before several files are renamed. Nothing is changed.
+#[tauri::command]
+pub fn preview_batch_rename(
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+    pieces: Vec<NamePiece>,
+) -> Result<BatchPreview, String> {
+    let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
+    library(&state)?
+        .preview_batch(&ids, &pieces)
+        .map_err(|error| error.to_string())
+}
+
+/// Renames the files the table described.
+#[tauri::command]
+pub fn commit_batch_rename(
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+    pieces: Vec<NamePiece>,
+) -> Result<MoveDone, String> {
+    let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
+    library(&state)?
+        .commit_batch(&ids, &pieces)
         .map_err(|error| error.to_string())
 }
 

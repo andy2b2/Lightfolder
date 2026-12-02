@@ -842,6 +842,32 @@ impl Library {
         Ok(done)
     }
 
+    /// The table for renaming several files. Nothing is changed.
+    pub fn preview_batch(
+        &self,
+        ids: &[i64],
+        pieces: &[crate::batch::NamePiece],
+    ) -> Result<crate::batch::BatchPreview> {
+        crate::batch::preview(&self.index, ids, pieces)
+    }
+
+    /// Renames the files the table described, then rewrites their folder files.
+    pub fn commit_batch(
+        &self,
+        ids: &[i64],
+        pieces: &[crate::batch::NamePiece],
+    ) -> Result<crate::moves::MoveDone> {
+        let mut folders = self.marked_folder_ids()?;
+        folders.extend(self.folders_of_items(ids)?);
+        let done = crate::batch::commit(&self.index, ids, pieces)?;
+        if done.moved > 0 {
+            folders.extend(self.marked_folder_ids()?);
+            self.rewrite_these(&folders)?;
+            (self.on_change)();
+        }
+        Ok(done)
+    }
+
     /// Puts the latest move back, when there is one.
     pub fn undo_move(&self) -> Result<Option<crate::moves::MoveDone>> {
         let mut folders = self.marked_folder_ids()?;

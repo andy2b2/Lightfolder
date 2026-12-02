@@ -174,11 +174,9 @@ try_the_menu() {
     down=$(awk -v step="$step" 'BEGIN { print 0.34 + 0.035 * step }')
     "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700
     picture 1-right-click-on-a-tile.png
-    # "Show in Finder" follows open, open with, rename, move, split, and
-    # save. Delete is the next item, so these six downs still land on show.
-    # Home lands on the first wherever the pointer left the highlight.
-    # End is Undo.
-    "$work/input" key home wait 200 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80
+    # "Show in Finder" follows open, open with, rename, batch rename, move,
+    # split, and save. These seven downs land on show. End is Undo.
+    "$work/input" key home wait 200 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80
     picture 1-show-in-finder-chosen.png
     "$work/input" key return
     for _ in $(seq 1 20); do
@@ -218,8 +216,8 @@ try_the_menu() {
   open "$app"
   sleep 2
 
-  # "Save image as…" follows open, open with, rename, move, and split.
-  "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700 key home wait 200 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key return wait 2500
+  # "Save image as…" follows open, open with, rename, batch rename, move, and split.
+  "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700 key home wait 200 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key return wait 2500
   picture 3-save-dialog.png
   if [ "$(count_windows lightfolder)" -gt 1 ]; then
     # "Go to folder", then the place and a name without its ending. They
