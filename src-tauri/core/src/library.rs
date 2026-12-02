@@ -778,6 +778,90 @@ impl Library {
         })
     }
 
+    /// The sentence for a move, split, or merge, before anything changes.
+    pub fn preview_move(&self, ask: &crate::moves::Ask) -> Result<crate::moves::MovePreview> {
+        crate::moves::preview(&self.index, ask)
+    }
+
+    /// Moves the files, then tells the window the library changed.
+    /// A star or a hide in `.lightfolder.ini` is rewritten for the folders
+    /// the files left and the folders they arrived in.
+    pub fn commit_move(&self, ask: &crate::moves::Ask) -> Result<crate::moves::MoveDone> {
+        let mut folders = self.marked_folder_ids()?;
+        folders.extend(self.folders_of_ask(ask)?);
+        let done = crate::moves::commit(&self.index, ask)?;
+        folders.extend(self.marked_folder_ids()?);
+        folders.extend(self.folders_of_ask(ask)?);
+        self.rewrite_these(&folders)?;
+        (self.on_change)();
+        Ok(done)
+    }
+
+    /// Puts the latest move back, when there is one.
+    pub fn undo_move(&self) -> Result<Option<crate::moves::MoveDone>> {
+        let mut folders = self.marked_folder_ids()?;
+        let done = crate::moves::undo(&self.index)?;
+        if done.is_some() {
+            folders.extend(self.marked_folder_ids()?);
+            self.rewrite_these(&folders)?;
+            (self.on_change)();
+        }
+        Ok(done)
+    }
+
+    /// Folders a move will read or write, so their folder files can be rewritten.
+    fn folders_of_ask(&self, ask: &crate::moves::Ask) -> Result<Vec<i64>> {
+        match ask {
+            crate::moves::Ask::Items { ids, dest_folder } => {
+                let mut folders = self.folders_of_items(ids)?;
+                folders.push(*dest_folder);
+                Ok(folders)
+            }
+            crate::moves::Ask::NewFolder { ids, .. } => self.folders_of_items(ids),
+            crate::moves::Ask::Merge { source, dest } => Ok(vec![*source, *dest]),
+        }
+    }
+
+    fn folders_of_items(&self, ids: &[i64]) -> Result<Vec<i64>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = ids.to_vec();
+        self.index.read(move |connection| {
+            let mut query = connection.prepare("SELECT folder_id FROM items WHERE id = ?1")?;
+            let mut folders = Vec::new();
+            for id in ids {
+                if let Some(folder_id) = query.query_row([id], |row| row.get(0)).optional()? {
+                    folders.push(folder_id);
+                }
+            }
+            Ok(folders)
+        })
+    }
+
+    fn marked_folder_ids(&self) -> Result<Vec<i64>> {
+        self.index.read(|connection| {
+            let mut query = connection
+                .prepare("SELECT DISTINCT folder_id FROM items WHERE starred = 1 OR hidden = 1")?;
+            let rows = query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+    }
+
+    fn rewrite_these(&self, folder_ids: &[i64]) -> Result<()> {
+        let mut seen = Vec::new();
+        for id in folder_ids {
+            if seen.contains(id) {
+                continue;
+            }
+            seen.push(*id);
+            self.rewrite_folder_file(*id)?;
+        }
+        Ok(())
+    }
+
     /// Lists this folder again now.
     pub fn rescan(self: &Arc<Self>, library_folder_id: i64) -> Result<()> {
         let path: String = match self.index.read(|connection| {
@@ -2139,5 +2223,57 @@ mod tests {
         wait_until(|| !library.snapshot().unwrap().library_folders[0].offline);
         assert_eq!(library.snapshot().unwrap().total_items, before);
         let _ = id;
+    }
+
+    #[test]
+    fn a_star_is_written_into_the_folder_the_file_moves_to() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        library.add_folder(&fixture.photos).unwrap();
+        library.wait_for_scans();
+        let (lisbon, skiing, item): (i64, i64, i64) = library
+            .index
+            .read(|connection| {
+                Ok((
+                    connection.query_row(
+                        "SELECT id FROM folders WHERE rel_path = '2019/Lisbon'",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                    connection.query_row(
+                        "SELECT id FROM folders WHERE rel_path = '2018/Skiing'",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                    connection.query_row(
+                        "SELECT items.id FROM items JOIN folders ON folders.id = items.folder_id
+                         WHERE folders.rel_path = '2019/Lisbon' AND items.name = 'a.jpg'",
+                        [],
+                        |row| row.get(0),
+                    )?,
+                ))
+            })
+            .unwrap();
+        library.set_starred(&[item as u32], true).unwrap();
+        library
+            .commit_move(&crate::moves::Ask::Items {
+                ids: vec![item],
+                dest_folder: skiing,
+            })
+            .unwrap();
+        let left = fixture.photos.join("2019/Lisbon/.lightfolder.ini");
+        let arrived =
+            fs::read_to_string(fixture.photos.join("2018/Skiing/.lightfolder.ini")).unwrap();
+        assert!(
+            fs::read_to_string(&left)
+                .ok()
+                .is_none_or(|text| !text.contains("a.jpg")),
+            "the old folder still lists a.jpg"
+        );
+        assert!(arrived.contains("[a.jpg]"), "{arrived}");
+        assert!(arrived.contains("star=yes"), "{arrived}");
+        assert!(fixture.photos.join("2018/Skiing/a.jpg").is_file());
+        assert!(!fixture.photos.join("2019/Lisbon/a.jpg").exists());
+        let _ = lisbon;
     }
 }

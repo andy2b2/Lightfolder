@@ -10,6 +10,7 @@ use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
+use lightfolder_core::moves::{self, MoveDone, MovePreview};
 use lightfolder_core::thumbs::{Film, ThumbInfo};
 use lightfolder_core::views::{DateSpan, Filter, ItemDetails, Sort, View};
 use serde::{Deserialize, Serialize};
@@ -161,6 +162,68 @@ pub fn set_starred(state: State<'_, AppState>, ids: Vec<u32>, starred: bool) -> 
 pub fn set_hidden(state: State<'_, AppState>, ids: Vec<u32>, hidden: bool) -> Result<(), String> {
     library(&state)?
         .set_hidden(&ids, hidden)
+        .map_err(|error| error.to_string())
+}
+
+/// What the window wants moved. The preview and the move take the same shape.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MoveAsk {
+    IntoFolder {
+        ids: Vec<u32>,
+        folder_id: i64,
+    },
+    NewFolder {
+        ids: Vec<u32>,
+        name: String,
+    },
+    Merge {
+        source_folder_id: i64,
+        dest_folder_id: i64,
+    },
+}
+
+fn core_ask(ask: MoveAsk) -> moves::Ask {
+    match ask {
+        MoveAsk::IntoFolder { ids, folder_id } => moves::Ask::Items {
+            ids: ids.into_iter().map(i64::from).collect(),
+            dest_folder: folder_id,
+        },
+        MoveAsk::NewFolder { ids, name } => moves::Ask::NewFolder {
+            ids: ids.into_iter().map(i64::from).collect(),
+            name,
+        },
+        MoveAsk::Merge {
+            source_folder_id,
+            dest_folder_id,
+        } => moves::Ask::Merge {
+            source: source_folder_id,
+            dest: dest_folder_id,
+        },
+    }
+}
+
+/// The sentence shown before a move. Nothing is changed.
+#[tauri::command]
+pub fn preview_move(state: State<'_, AppState>, ask: MoveAsk) -> Result<MovePreview, String> {
+    library(&state)?
+        .preview_move(&core_ask(ask))
+        .map_err(|error| error.to_string())
+}
+
+/// Moves the files the preview described.
+#[tauri::command]
+pub fn commit_move(state: State<'_, AppState>, ask: MoveAsk) -> Result<MoveDone, String> {
+    library(&state)?
+        .commit_move(&core_ask(ask))
+        .map_err(|error| error.to_string())
+}
+
+/// Puts the latest move back. Nothing happens when there is none.
+#[tauri::command]
+pub fn undo_move(state: State<'_, AppState>) -> Result<Option<MoveDone>, String> {
+    library(&state)?
+        .undo_move()
         .map_err(|error| error.to_string())
 }
 

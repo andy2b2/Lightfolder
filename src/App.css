@@ -953,8 +953,12 @@ button.link:hover:not(:disabled) {
   text-shadow: 0 1px 2px #000;
 }
 
-.folder-row {
-  display: flex;
+.folder-row.drop-target {
+  outline: 2px solid var(--accent, #3b6ea5);
+  outline-offset: -2px;
+}
+
+.folder-row {  display: flex;
   align-items: center;
 }
 
