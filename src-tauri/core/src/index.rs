@@ -122,6 +122,10 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE items ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE folders ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+    -- Empty unless something is hidden, so asking whether anything is hidden
+    -- does not read the whole library.
+    CREATE INDEX items_marked_hidden ON items (id) WHERE hidden = 1;
+    CREATE INDEX folders_marked_hidden ON folders (id) WHERE hidden = 1;
     ",
 ];
 

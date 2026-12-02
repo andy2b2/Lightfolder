@@ -114,28 +114,42 @@ impl Library {
         T: rusqlite::types::FromSql,
     {
         let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
-        let hidden = if show_hidden {
-            String::new()
-        } else {
-            format!(" AND {NOT_HIDDEN}")
-        };
-        self.index.read(|connection| match view {
-            View::All => connection
-                .prepare_cached(&format!(
-                    "SELECT items.id, items.name, {sort_value}
-                     FROM items JOIN folders ON folders.id = items.folder_id
-                     WHERE 1 = 1{hidden}"
-                ))?
-                .query_map([], row)?
-                .collect(),
-            View::Folder { folder_id } => connection
-                .prepare_cached(&format!(
-                    "SELECT items.id, items.name, {sort_value}
-                     FROM items JOIN folders ON folders.id = items.folder_id
-                     WHERE items.folder_id = ?1{hidden}"
-                ))?
-                .query_map([folder_id], row)?
-                .collect(),
+        self.index.read(|connection| {
+            // A folder that is hidden is rare. The usual library has none,
+            // and then this is the same plain read as before, which is what
+            // keeps a large view inside its time.
+            let folder_hidden = !show_hidden
+                && connection
+                    .query_row("SELECT 1 FROM folders WHERE hidden = 1 LIMIT 1", [], |_| {
+                        Ok(1i64)
+                    })
+                    .optional()?
+                    .is_some();
+            let (from, hidden) = if show_hidden {
+                ("FROM items", String::new())
+            } else if folder_hidden {
+                (
+                    "FROM items JOIN folders ON folders.id = items.folder_id",
+                    format!(" AND {NOT_HIDDEN}"),
+                )
+            } else {
+                ("FROM items", " AND hidden = 0".to_owned())
+            };
+            match view {
+                View::All => connection
+                    .prepare_cached(&format!(
+                        "SELECT items.id, items.name, {sort_value} {from} WHERE 1 = 1{hidden}"
+                    ))?
+                    .query_map([], row)?
+                    .collect(),
+                View::Folder { folder_id } => connection
+                    .prepare_cached(&format!(
+                        "SELECT items.id, items.name, {sort_value} {from}
+                         WHERE items.folder_id = ?1{hidden}"
+                    ))?
+                    .query_map([folder_id], row)?
+                    .collect(),
+            }
         })
     }
 
