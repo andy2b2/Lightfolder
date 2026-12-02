@@ -310,9 +310,14 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       # already in the folder: the t of "taken" is completed to taken.heic,
       # and the letters that follow replace the rest, so the copy is saved
       # as aken.heic and the file that was there is never the one replaced.
+      # Ctrl+A and Ctrl+V go as two strings. The .NET 10 SendKeys parser
+      # rejects one string that holds both ("^a^v{ENTER}"), and accepts
+      # each of them on its own.
       function Type-Path($path) {
         Set-Clipboard -Value $path
-        Press '^a^v{ENTER}' 1500
+        Press '^a' 200
+        Press '^v' 200
+        Press '{ENTER}' 1500
       }
 
       $width = $area.Right - $area.Left
