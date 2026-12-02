@@ -227,6 +227,30 @@ pub fn undo_move(state: State<'_, AppState>) -> Result<Option<MoveDone>, String>
         .map_err(|error| error.to_string())
 }
 
+/// The sentence shown before one file is renamed. Nothing is changed.
+#[tauri::command]
+pub fn preview_rename(
+    state: State<'_, AppState>,
+    id: u32,
+    name: String,
+) -> Result<MovePreview, String> {
+    library(&state)?
+        .preview_rename(i64::from(id), &name)
+        .map_err(|error| error.to_string())
+}
+
+/// Renames the file the preview described.
+#[tauri::command]
+pub fn commit_rename(
+    state: State<'_, AppState>,
+    id: u32,
+    name: String,
+) -> Result<MoveDone, String> {
+    library(&state)?
+        .commit_rename(i64::from(id), &name)
+        .map_err(|error| error.to_string())
+}
+
 /// Hides or shows a folder and everything inside it. Nothing on disk is changed.
 #[tauri::command]
 pub fn set_folder_hidden(
@@ -425,12 +449,42 @@ pub fn open_original(state: State<'_, AppState>, id: u32) -> Result<(), String> 
     }
     reveal::open_with_its_program(&path).map_err(|error| {
         eprintln!("could not open {}: {error}", path.display());
-        match kind {
-            MediaKind::Video => "No program on this computer could be started to play it. Check that one is set to open this kind of video.",
-            MediaKind::Photo => "No program on this computer could be started to show it. Check that one is set to open this kind of picture.",
-        }
-        .to_owned()
+        could_not_open(kind)
     })
+}
+
+/// Opens the system's list of programs for this photo or video. Closing
+/// the list does nothing. The same narrow path as opening: the item is a
+/// number, and the system is the one that may fetch an online-only file,
+/// because this is the user's own doing.
+#[tauri::command(async)]
+pub fn open_with(state: State<'_, AppState>, id: u32) -> Result<(), String> {
+    let file = library(&state)?
+        .item_file(id)
+        .map_err(|error| error.to_string())?;
+    let Some((kind, path)) = file else {
+        return Err("It is no longer in the library.".into());
+    };
+    if !path.is_file() {
+        return Err(format!("{} is no longer there.", path.display()));
+    }
+    reveal::open_with_a_chosen_program(&path)
+        .map(|_| ())
+        .map_err(|error| {
+            eprintln!(
+                "could not open {} with a chosen program: {error}",
+                path.display()
+            );
+            could_not_open(kind)
+        })
+}
+
+fn could_not_open(kind: MediaKind) -> String {
+    match kind {
+        MediaKind::Video => "No program on this computer could be started to play it. Check that one is set to open this kind of video.",
+        MediaKind::Photo => "No program on this computer could be started to show it. Check that one is set to open this kind of picture.",
+    }
+    .to_owned()
 }
 
 /// What came of "Save image as…".

@@ -1278,11 +1278,14 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
   ).toEqual([
+    "Open",
+    "Open with…",
+    "Rename…",
     "Move to new folder…",
     "Split folder here",
     "Save image as…",
     "Show in folder",
-    "Undo move",
+    "Undo",
   ]);
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
   expect(menu).toHaveFocus();
@@ -1302,6 +1305,21 @@ test("moving to a new folder shows what will happen, and waits for a yes", async
 
   expect(await screen.findByText("Moved 1 file to Skiing 2.")).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("F2 asks before renaming and the ending is not edited", async () => {
+  await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "F2" });
+
+  const dialog = await screen.findByRole("dialog", { name: "Rename?" });
+  expect(await within(dialog).findByText(/Rename IMG_0009.jpg to trip.jpg/)).toBeInTheDocument();
+  expect(dialog).toHaveTextContent("Nothing is changed until you choose Rename.");
+  const field = within(dialog).getByLabelText("New file name");
+  expect(field).toHaveValue("IMG_0009");
+  expect(dialog).toHaveTextContent(".jpg");
+  fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+  expect(await screen.findByText("Renamed IMG_0009.jpg to trip.jpg.")).toBeInTheDocument();
 });
 
 test("a video's menu says video", async () => {
@@ -1433,8 +1451,10 @@ test("with several items selected the menu keeps the selection and its items are
   expect(selectedNames()).toHaveLength(2);
   expect(menuItem("Save the selected as…")).toHaveAttribute("aria-disabled", "false");
   expect(menuItem("Show in folder")).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem("Open")).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem("Rename…")).toHaveAttribute("aria-disabled", "true");
   expect(screen.getByRole("menu")).toHaveTextContent(
-    "Show in folder works on one item at a time",
+    "Open, rename, and show in folder work on one item at a time",
   );
   fireEvent.click(menuItem("Show in folder"));
   fireEvent.click(menuItem("Save the selected as…"));
@@ -1461,11 +1481,10 @@ test("the menu works from the keyboard and closes on Escape", async () => {
   rightClick(photoTile());
   const menu = screen.getByRole("menu");
 
-  // Down the menu to Show in folder: move, split, save, then show.
-  fireEvent.keyDown(menu, { key: "ArrowDown" });
-  fireEvent.keyDown(menu, { key: "ArrowDown" });
-  fireEvent.keyDown(menu, { key: "ArrowDown" });
-  fireEvent.keyDown(menu, { key: "ArrowDown" });
+  // Down the menu to Show in folder: open, open with, rename, move, split, save, then show.
+  for (let step = 0; step < 7; step += 1) {
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+  }
   fireEvent.keyDown(menu, { key: "Enter" });
 
   await waitFor(() => expect(callsTo(core, "show_in_folder")).toHaveLength(1));
@@ -1494,7 +1513,7 @@ test("Home and End go to the menu's first and last item wherever the pointer lef
   fireEvent.mouseEnter(menuItem(/^Show in/));
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Home" });
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Enter" });
-  expect(await screen.findByRole("dialog", { name: "Move files?" })).toBeInTheDocument();
+  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(1));
   expect(callsTo(core, "save_copy")).toHaveLength(0);
   expect(callsTo(core, "undo_move")).toHaveLength(1);
 });

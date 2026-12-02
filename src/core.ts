@@ -290,6 +290,16 @@ export function undoMove(): Promise<MoveDone | null> {
   return invoke<MoveDone | null>("undo_move");
 }
 
+/** The sentence for renaming one file. Nothing is changed. */
+export function previewRename(id: number, name: string): Promise<MovePreview> {
+  return invoke<MovePreview>("preview_rename", { id, name });
+}
+
+/** Renames the file the preview described. */
+export function commitRename(id: number, name: string): Promise<MoveDone> {
+  return invoke<MoveDone>("commit_rename", { id, name });
+}
+
 /** Makes the app forget a library folder. Nothing on disk is touched. */
 export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("remove_library_folder", { libraryFolderId });
@@ -404,6 +414,11 @@ export function getItemProperties(id: number): Promise<ItemProperties | null> {
  */
 export function openOriginal(id: number): Promise<void> {
   return invoke<void>("open_original", { id });
+}
+
+/** Opens the system's list of programs for this photo or video. */
+export function openWith(id: number): Promise<void> {
+  return invoke<void>("open_with", { id });
 }
 
 /** What came of "Save image as…". */

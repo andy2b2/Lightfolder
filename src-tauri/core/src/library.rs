@@ -797,6 +797,26 @@ impl Library {
         Ok(done)
     }
 
+    /// The sentence for renaming one file, before anything changes.
+    pub fn preview_rename(&self, id: i64, name: &str) -> Result<crate::moves::MovePreview> {
+        crate::moves::preview_rename(&self.index, id, name)
+    }
+
+    /// Renames one file, then tells the window the library changed.
+    /// A star in `.lightfolder.ini` is rewritten for that file's folder.
+    pub fn commit_rename(&self, id: i64, name: &str) -> Result<crate::moves::MoveDone> {
+        let mut folders = self.marked_folder_ids()?;
+        folders.extend(self.folders_of_items(&[id])?);
+        let done = crate::moves::commit_rename(&self.index, id, name)?;
+        folders.extend(self.marked_folder_ids()?);
+        folders.extend(self.folders_of_items(&[id])?);
+        self.rewrite_these(&folders)?;
+        if done.moved > 0 {
+            (self.on_change)();
+        }
+        Ok(done)
+    }
+
     /// Puts the latest move back, when there is one.
     pub fn undo_move(&self) -> Result<Option<crate::moves::MoveDone>> {
         let mut folders = self.marked_folder_ids()?;

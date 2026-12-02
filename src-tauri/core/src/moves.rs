@@ -136,6 +136,231 @@ pub fn undo(index: &Index) -> Result<Option<MoveDone>> {
     }))
 }
 
+/// The sentence for renaming one file. Nothing is changed.
+pub fn preview_rename(index: &Index, id: i64, requested: &str) -> Result<MovePreview> {
+    let plan = plan_rename(index, id, requested)?;
+    Ok(preview_of_rename(&plan))
+}
+
+/// Renames the file the preview described, and any companion file with it.
+pub fn commit_rename(index: &Index, id: i64, requested: &str) -> Result<MoveDone> {
+    let plan = plan_rename(index, id, requested)?;
+    let shown = preview_of_rename(&plan);
+    if shown.blocked.is_some() || plan.requests.is_empty() {
+        return Ok(MoveDone {
+            moved: 0,
+            skipped: 0,
+            sentence: shown.sentence,
+        });
+    }
+    let report = changer::move_files(index, &plan.requests, false)?;
+    let moved = report.moved.len() as u32;
+    let skipped = report.skipped.len() as u32;
+    let mut sentence = if moved == 0 {
+        "Nothing was renamed.".to_owned()
+    } else {
+        format!("Renamed {} to {}.", plan.old_name, plan.new_name)
+    };
+    if moved > 0 && plan.companions > 0 {
+        sentence.push_str(&format!(
+            " {} companion {} renamed with it.",
+            plan.companions,
+            if plan.companions == 1 {
+                "file was"
+            } else {
+                "files were"
+            }
+        ));
+    }
+    if skipped > 0 {
+        sentence.push_str(&format!(" {skipped} left as they were."));
+    }
+    Ok(MoveDone {
+        moved,
+        skipped,
+        sentence,
+    })
+}
+
+struct RenamePlan {
+    requests: Vec<MoveRequest>,
+    old_name: String,
+    new_name: String,
+    companions: u32,
+    blocked: Option<String>,
+}
+
+fn preview_of_rename(plan: &RenamePlan) -> MovePreview {
+    if let Some(reason) = &plan.blocked {
+        return MovePreview {
+            sentence: reason.clone(),
+            count: 0,
+            renamed: 0,
+            blocked: Some(reason.clone()),
+        };
+    }
+    let mut sentence = format!("Rename {} to {}.", plan.old_name, plan.new_name);
+    if plan.companions == 1 {
+        sentence.push_str(" 1 companion file will be renamed with it.");
+    } else if plan.companions > 1 {
+        sentence.push_str(&format!(
+            " {} companion files will be renamed with it.",
+            plan.companions
+        ));
+    }
+    MovePreview {
+        sentence,
+        count: 1 + plan.companions,
+        renamed: 0,
+        blocked: None,
+    }
+}
+
+fn plan_rename(index: &Index, id: i64, requested: &str) -> Result<RenamePlan> {
+    let rows = load_items(index, &[id])?;
+    let Some(row) = rows.into_iter().next() else {
+        return Ok(rename_blocked("That item is no longer in the library."));
+    };
+    if row.offline {
+        return Ok(rename_blocked(
+            "This folder is offline, so nothing was renamed.",
+        ));
+    }
+    let requested = requested.trim();
+    if !folder_name_ok(requested) {
+        return Ok(rename_blocked("That name cannot be used."));
+    }
+    let Some(new_name) = with_the_same_ending(&row.name, requested) else {
+        let ending = Path::new(&row.name)
+            .extension()
+            .map(|ending| ending.to_string_lossy().into_owned());
+        return Ok(rename_blocked(&match ending {
+            Some(ending) => format!("The ending stays .{ending}."),
+            None => "This file has no ending, and none can be added.".to_owned(),
+        }));
+    };
+    if new_name.eq_ignore_ascii_case(&row.name) {
+        return Ok(rename_blocked("That is already its name."));
+    }
+    let directory = under(&row.root, &row.rel_path);
+    let from = directory.join(&row.name);
+    if occupied(&directory.join(&new_name)) {
+        return Ok(rename_blocked(&format!(
+            "A file named {new_name} is already there."
+        )));
+    }
+    let mut requests = vec![MoveRequest {
+        from: from.clone(),
+        to_directory: directory.clone(),
+        to_name: Some(new_name.clone()),
+        size: row.size.max(0) as u64,
+        modified_ns: row.modified_ns,
+    }];
+    let mut companions = 0u32;
+    for extra in companion_files(&from) {
+        let Some(extra_name) = companion_new_name(&row.name, &new_name, &extra) else {
+            continue;
+        };
+        let destination = directory.join(&extra_name);
+        if occupied(&destination) {
+            return Ok(rename_blocked(&format!(
+                "A file named {extra_name} is already there."
+            )));
+        }
+        let Ok((size, modified_ns)) = changer::file_stamp(&extra) else {
+            continue;
+        };
+        requests.push(MoveRequest {
+            from: extra,
+            to_directory: directory.clone(),
+            to_name: Some(extra_name),
+            size,
+            modified_ns,
+        });
+        companions += 1;
+    }
+    Ok(RenamePlan {
+        requests,
+        old_name: row.name,
+        new_name,
+        companions,
+        blocked: None,
+    })
+}
+
+fn rename_blocked(reason: &str) -> RenamePlan {
+    RenamePlan {
+        requests: Vec::new(),
+        old_name: String::new(),
+        new_name: String::new(),
+        companions: 0,
+        blocked: Some(reason.to_owned()),
+    }
+}
+
+/// The new name, keeping the original ending exactly. `None` when the
+/// requested name would change that ending.
+fn with_the_same_ending(old_name: &str, requested: &str) -> Option<String> {
+    let old = Path::new(old_name);
+    let requested = Path::new(requested);
+    let old_ending = old.extension().map(|ending| ending.to_string_lossy());
+    let new_ending = requested.extension().map(|ending| ending.to_string_lossy());
+    let same = match (&old_ending, &new_ending) {
+        (Some(old), Some(new)) => old.eq_ignore_ascii_case(new),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        return None;
+    }
+    let stem = requested
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if stem.is_empty() || stem == "." || stem == ".." {
+        return None;
+    }
+    Some(match &old_ending {
+        Some(ending) => format!("{stem}.{ending}"),
+        None => stem,
+    })
+}
+
+fn companion_new_name(old_name: &str, new_name: &str, companion: &Path) -> Option<String> {
+    let companion_name = companion.file_name()?.to_string_lossy();
+    let old_stem = Path::new(old_name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .unwrap_or_default();
+    let new_stem = Path::new(new_name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .unwrap_or_default();
+    let old_file = format!("{old_name}.");
+    let old_stem_dot = format!("{old_stem}.");
+    if companion_name.len() > old_file.len()
+        && companion_name[..old_file.len()].eq_ignore_ascii_case(&old_file)
+    {
+        return Some(format!(
+            "{new_name}{}",
+            &companion_name[old_file.len() - 1..]
+        ));
+    }
+    if companion_name.len() > old_stem_dot.len()
+        && companion_name[..old_stem_dot.len()].eq_ignore_ascii_case(&old_stem_dot)
+    {
+        return Some(format!(
+            "{new_stem}{}",
+            &companion_name[old_stem_dot.len() - 1..]
+        ));
+    }
+    None
+}
+
+fn occupied(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
 struct NewFolder {
     library_id: i64,
     rel: String,
@@ -274,6 +499,7 @@ fn plan(index: &Index, ask: &Ask) -> Result<Plan> {
         requests.push(MoveRequest {
             from: from.clone(),
             to_directory: dest_dir.clone(),
+            to_name: None,
             size: row.size.max(0) as u64,
             modified_ns: row.modified_ns,
         });
@@ -292,6 +518,7 @@ fn plan(index: &Index, ask: &Ask) -> Result<Plan> {
             requests.push(MoveRequest {
                 from: extra,
                 to_directory: dest_dir.clone(),
+                to_name: None,
                 size,
                 modified_ns,
             });
@@ -981,5 +1208,51 @@ mod tests {
             same.blocked.as_deref(),
             Some("These files are already in that folder.")
         );
+    }
+
+    #[test]
+    fn a_rename_keeps_the_ending_and_takes_the_sidecar() {
+        let (_scratch, library) = sample();
+        let blocked = preview_rename(&library.index, library.photo, "trip.png").unwrap();
+        assert_eq!(blocked.blocked.as_deref(), Some("The ending stays .jpg."));
+        assert!(library.root.join("Lisbon").join("a.jpg").exists());
+        let taken = preview_rename(&library.index, library.photo, "b.jpg").unwrap();
+        assert_eq!(
+            taken.blocked.as_deref(),
+            Some("A file named b.jpg is already there.")
+        );
+        let shown = preview_rename(&library.index, library.photo, "trip.jpg").unwrap();
+        assert!(shown.blocked.is_none(), "{}", shown.sentence);
+        assert!(shown.sentence.contains("Rename a.jpg to trip.jpg."));
+        assert!(shown.sentence.contains("1 companion file"));
+        let done = commit_rename(&library.index, library.photo, "trip.jpg").unwrap();
+        assert!(done.moved >= 2, "{}", done.sentence);
+        assert_eq!(
+            fs::read(library.root.join("Lisbon").join("trip.jpg")).unwrap(),
+            b"photo-a"
+        );
+        assert_eq!(
+            fs::read(library.root.join("Lisbon").join("trip.jpg.xmp")).unwrap(),
+            b"sidecar"
+        );
+        assert!(!library.root.join("Lisbon").join("a.jpg").exists());
+        let name: String = library
+            .index
+            .read(|connection| {
+                connection.query_row(
+                    "SELECT name FROM items WHERE id = ?1",
+                    [library.photo],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(name, "trip.jpg");
+        let back = undo(&library.index).unwrap().unwrap();
+        assert!(back.moved >= 2, "{}", back.sentence);
+        assert_eq!(
+            fs::read(library.root.join("Lisbon").join("a.jpg")).unwrap(),
+            b"photo-a"
+        );
+        assert!(!library.root.join("Lisbon").join("trip.jpg").exists());
     }
 }
