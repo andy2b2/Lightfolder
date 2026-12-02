@@ -147,7 +147,7 @@ test("the Sort box reverses the order", async () => {
   ]);
   expect(callsTo(core, "get_view_items").at(-1)).toEqual([
     "get_view_items",
-    { view: { kind: "all" }, sort: { by: "name", descending: true }, showHidden: false },
+    { view: { kind: "all" }, sort: { by: "name", descending: true }, showHidden: false, filter: { media: "all", starredOnly: false, geotaggedOnly: false } },
   ]);
 });
 
@@ -218,6 +218,26 @@ test("S stars the selection and H hides it", async () => {
   expect(
     (callsTo(core, "set_hidden").at(-1)![1] as { hidden: boolean }).hidden,
   ).toBe(true);
+});
+
+test("Photos, Videos, and Starred narrow what the grid asks for", async () => {
+  const { core } = await openApp();
+  fireEvent.click(screen.getByRole("button", { name: /^Photos$/ }));
+  await waitFor(() => {
+    const last = callsTo(core, "get_view_items").at(-1)![1] as {
+      filter: { media: string };
+    };
+    expect(last.filter.media).toBe("photos");
+  });
+  fireEvent.click(screen.getByRole("button", { name: /^Starred$/ }));
+  await waitFor(() => {
+    const last = callsTo(core, "get_view_items").at(-1)![1] as {
+      filter: { starredOnly: boolean };
+    };
+    expect(last.filter.starredOnly).toBe(true);
+  });
+  expect(screen.getByRole("slider", { name: "From" })).toBeInTheDocument();
+  expect(screen.getByRole("slider", { name: "Until" })).toBeInTheDocument();
 });
 
 test("Show hidden asks for the hidden items", async () => {
@@ -348,6 +368,7 @@ test("clicking a folder shows just that folder and starts a fresh selection", as
       view: { kind: "folder", folderId: 11 },
       sort: { by: "date", descending: false },
       showHidden: false,
+      filter: { media: "all", starredOnly: false, geotaggedOnly: false },
     },
   ]);
 

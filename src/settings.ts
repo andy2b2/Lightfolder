@@ -19,6 +19,12 @@ export interface Settings {
   propertiesShown: boolean | null;
   /** Hidden photos and folders stay in the view, dimmed. */
   showHidden: boolean;
+  /** Photos, videos, or both. Absent means both. */
+  media: "all" | "photos" | "videos" | null;
+  /** Only starred items. */
+  starredOnly: boolean;
+  /** Only items with a place. */
+  geotaggedOnly: boolean;
 }
 
 export const NOTHING_REMEMBERED: Settings = {
@@ -28,6 +34,9 @@ export const NOTHING_REMEMBERED: Settings = {
   closedFolders: [],
   propertiesShown: null,
   showHidden: false,
+  media: null,
+  starredOnly: false,
+  geotaggedOnly: false,
 };
 
 /** A change is written this long after the last one, not on every step. */
@@ -50,6 +59,9 @@ export function readSettings(saved: Record<string, string>): Settings {
   const closedFolders = read("closedFolders");
   const propertiesShown = read("propertiesShown");
   const showHidden = read("showHidden");
+  const media = read("media");
+  const starredOnly = read("starredOnly");
+  const geotaggedOnly = read("geotaggedOnly");
   return {
     tileSize:
       typeof tileSize === "number" && Number.isFinite(tileSize)
@@ -64,6 +76,9 @@ export function readSettings(saved: Record<string, string>): Settings {
     propertiesShown:
       typeof propertiesShown === "boolean" ? propertiesShown : null,
     showHidden: showHidden === true,
+    media: media === "photos" || media === "videos" || media === "all" ? media : null,
+    starredOnly: starredOnly === true,
+    geotaggedOnly: geotaggedOnly === true,
   };
 }
 

@@ -42,6 +42,55 @@ pub struct Sort {
     pub descending: bool,
 }
 
+/// Which items of a view stay in the grid. The usual value leaves the view
+/// as it is: every photo and video, starred or not, with or without a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Filter {
+    #[serde(default)]
+    pub media: MediaFilter,
+    #[serde(default)]
+    pub starred_only: bool,
+    #[serde(default)]
+    pub geotagged_only: bool,
+    /// Inclusive, as wall-clock milliseconds. Absent means no lower end.
+    #[serde(default)]
+    pub from_ms: Option<i64>,
+    /// Inclusive, as wall-clock milliseconds. Absent means no upper end.
+    #[serde(default)]
+    pub to_ms: Option<i64>,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            media: MediaFilter::All,
+            starred_only: false,
+            geotagged_only: false,
+            from_ms: None,
+            to_ms: None,
+        }
+    }
+}
+
+/// Photos, videos, or both. The top bar's three-way control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaFilter {
+    #[default]
+    All,
+    Photos,
+    Videos,
+}
+
+/// The earliest and latest date in a view, before the date slider narrows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DateSpan {
+    pub earliest_ms: i64,
+    pub latest_ms: i64,
+}
+
 /// What a tile shows about one item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +117,56 @@ const NOT_HIDDEN: &str = "items.hidden = 0 AND NOT EXISTS (
       )
 )";
 
+/// The FROM and the hidden-item clause for a view. The usual library joins
+/// nothing.
+fn listing_clause(
+    connection: &rusqlite::Connection,
+    show_hidden: bool,
+) -> rusqlite::Result<(&'static str, String)> {
+    let folder_hidden = !show_hidden
+        && connection
+            .query_row("SELECT 1 FROM folders WHERE hidden = 1 LIMIT 1", [], |_| {
+                Ok(1i64)
+            })
+            .optional()?
+            .is_some();
+    Ok(if show_hidden {
+        ("FROM items", String::new())
+    } else if folder_hidden {
+        (
+            "FROM items JOIN folders ON folders.id = items.folder_id",
+            format!(" AND {NOT_HIDDEN}"),
+        )
+    } else {
+        ("FROM items", " AND hidden = 0".to_owned())
+    })
+}
+
+/// The extra AND clauses for a filter. The usual filter adds nothing, so a
+/// large view stays a plain read.
+fn narrow_clause(filter: &Filter) -> String {
+    let mut clause = String::new();
+    match filter.media {
+        MediaFilter::All => {}
+        MediaFilter::Photos => clause.push_str(" AND items.kind = 0"),
+        MediaFilter::Videos => clause.push_str(" AND items.kind = 1"),
+    }
+    if filter.starred_only {
+        clause.push_str(" AND items.starred = 1");
+    }
+    if filter.geotagged_only {
+        clause.push_str(" AND items.latitude IS NOT NULL AND items.longitude IS NOT NULL");
+    }
+    let date = item_date_sql();
+    if let Some(from_ms) = filter.from_ms {
+        clause.push_str(&format!(" AND ({date}) >= {from_ms}"));
+    }
+    if let Some(to_ms) = filter.to_ms {
+        clause.push_str(&format!(" AND ({date}) <= {to_ms}"));
+    }
+    clause
+}
+
 /// The piece of a question to the index that gives the date an item is
 /// sorted by, as wall-clock milliseconds.
 ///
@@ -82,24 +181,74 @@ impl Library {
     /// The item numbers of everything in `view`, in the order `sort` asks
     /// for. Four bytes per item, so 50,000 items is 200 KB.
     pub fn view_items(&self, view: View, sort: Sort) -> Result<Vec<u32>> {
-        self.items_in_view(view, sort, false)
+        self.items_in_view(view, sort, false, Filter::default())
     }
 
     /// Like `view_items`, and includes hidden items when `show_hidden` is set.
-    pub fn items_in_view(&self, view: View, sort: Sort, show_hidden: bool) -> Result<Vec<u32>> {
+    /// `filter` narrows the view. The usual filter changes nothing.
+    pub fn items_in_view(
+        &self,
+        view: View,
+        sort: Sort,
+        show_hidden: bool,
+        filter: Filter,
+    ) -> Result<Vec<u32>> {
         match sort.by {
             SortBy::Name => sorted_by_name(
-                self.view_rows::<i64>(view, "0", show_hidden)?,
+                self.view_rows::<i64>(view, "0", show_hidden, &filter)?,
                 sort.descending,
             ),
             SortBy::Date => sorted_by_number(
-                self.view_rows(view, &item_date_sql(), show_hidden)?,
+                self.view_rows(view, &item_date_sql(), show_hidden, &filter)?,
                 sort.descending,
             ),
-            SortBy::Size => {
-                sorted_by_number(self.view_rows(view, "size", show_hidden)?, sort.descending)
-            }
+            SortBy::Size => sorted_by_number(
+                self.view_rows(view, "size", show_hidden, &filter)?,
+                sort.descending,
+            ),
         }
+    }
+
+    /// The earliest and latest date in the view, ignoring the date slider
+    /// so its handles still span the whole view.
+    pub fn view_date_span(
+        &self,
+        view: View,
+        show_hidden: bool,
+        mut filter: Filter,
+    ) -> Result<Option<DateSpan>> {
+        filter.from_ms = None;
+        filter.to_ms = None;
+        let date = item_date_sql();
+        self.index.read(|connection| {
+            let (from, hidden) = listing_clause(connection, show_hidden)?;
+            let narrow = narrow_clause(&filter);
+            let pair = |row: &rusqlite::Row<'_>| {
+                Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+            };
+            let (earliest, latest) = match view {
+                View::All => connection.query_row(
+                    &format!("SELECT MIN({date}), MAX({date}) {from} WHERE 1 = 1{hidden}{narrow}"),
+                    [],
+                    pair,
+                )?,
+                View::Folder { folder_id } => connection.query_row(
+                    &format!(
+                        "SELECT MIN({date}), MAX({date}) {from}
+                         WHERE items.folder_id = ?1{hidden}{narrow}"
+                    ),
+                    [folder_id],
+                    pair,
+                )?,
+            };
+            Ok(match (earliest, latest) {
+                (Some(earliest_ms), Some(latest_ms)) => Some(DateSpan {
+                    earliest_ms,
+                    latest_ms,
+                }),
+                _ => None,
+            })
+        })
     }
 
     /// The number and name of every item in `view`, each with the value of
@@ -109,43 +258,30 @@ impl Library {
         view: View,
         sort_value: &str,
         show_hidden: bool,
+        filter: &Filter,
     ) -> Result<Vec<(i64, String, T)>>
     where
         T: rusqlite::types::FromSql,
     {
         let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+        let narrow = narrow_clause(filter);
         self.index.read(|connection| {
             // A folder that is hidden is rare. The usual library has none,
             // and then this is the same plain read as before, which is what
-            // keeps a large view inside its time.
-            let folder_hidden = !show_hidden
-                && connection
-                    .query_row("SELECT 1 FROM folders WHERE hidden = 1 LIMIT 1", [], |_| {
-                        Ok(1i64)
-                    })
-                    .optional()?
-                    .is_some();
-            let (from, hidden) = if show_hidden {
-                ("FROM items", String::new())
-            } else if folder_hidden {
-                (
-                    "FROM items JOIN folders ON folders.id = items.folder_id",
-                    format!(" AND {NOT_HIDDEN}"),
-                )
-            } else {
-                ("FROM items", " AND hidden = 0".to_owned())
-            };
+            // keeps a large view inside its time. A filter that is off adds
+            // nothing to that read.
+            let (from, hidden) = listing_clause(connection, show_hidden)?;
             match view {
                 View::All => connection
                     .prepare_cached(&format!(
-                        "SELECT items.id, items.name, {sort_value} {from} WHERE 1 = 1{hidden}"
+                        "SELECT items.id, items.name, {sort_value} {from} WHERE 1 = 1{hidden}{narrow}"
                     ))?
                     .query_map([], row)?
                     .collect(),
                 View::Folder { folder_id } => connection
                     .prepare_cached(&format!(
                         "SELECT items.id, items.name, {sort_value} {from}
-                         WHERE items.folder_id = ?1{hidden}"
+                         WHERE items.folder_id = ?1{hidden}{narrow}"
                     ))?
                     .query_map([folder_id], row)?
                     .collect(),
@@ -690,7 +826,11 @@ mod tests {
         again.add_folder(&photos).unwrap();
         again.wait_for_scans();
         let details = again
-            .item_details(&again.items_in_view(View::All, BY_NAME, true).unwrap())
+            .item_details(
+                &again
+                    .items_in_view(View::All, BY_NAME, true, Filter::default())
+                    .unwrap(),
+            )
             .unwrap();
         assert!(
             details
@@ -710,7 +850,11 @@ mod tests {
         third.add_folder(&copied).unwrap();
         third.wait_for_scans();
         let details = third
-            .item_details(&third.items_in_view(View::All, BY_NAME, true).unwrap())
+            .item_details(
+                &third
+                    .items_in_view(View::All, BY_NAME, true, Filter::default())
+                    .unwrap(),
+            )
             .unwrap();
         assert!(
             details
@@ -757,9 +901,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn filters_keep_photos_stars_places_and_a_date_range() {
+        let (home, library) = library_with(&["a.jpg", "b.jpg", "c.mov"]);
+        let ids = library.view_items(View::All, BY_NAME).unwrap();
+        library.set_starred(&[ids[0]], true).unwrap();
+        library.index.write(|transaction| {
+            transaction.execute(
+                "UPDATE items SET date_ms = ?1, latitude = ?2, longitude = ?3 WHERE name = 'a.jpg'",
+                rusqlite::params![1_000_i64, 1.0, 2.0],
+            )?;
+            transaction.execute(
+                "UPDATE items SET date_ms = 5_000 WHERE name = 'b.jpg'",
+                [],
+            )?;
+            transaction.execute(
+                "UPDATE items SET date_ms = 9_000, latitude = 3.0, longitude = 4.0 WHERE name = 'c.mov'",
+                [],
+            )?;
+            Ok(())
+        }).unwrap();
+
+        let photos = Filter {
+            media: MediaFilter::Photos,
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, photos), ["a.jpg", "b.jpg"]);
+        let videos = Filter {
+            media: MediaFilter::Videos,
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, videos), ["c.mov"]);
+        let starred = Filter {
+            starred_only: true,
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, starred), ["a.jpg"]);
+        let placed = Filter {
+            geotagged_only: true,
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, placed), ["a.jpg", "c.mov"]);
+        let ranged = Filter {
+            from_ms: Some(4_000),
+            to_ms: Some(9_000),
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, ranged), ["b.jpg", "c.mov"]);
+
+        let span = library
+            .view_date_span(View::All, false, Filter::default())
+            .unwrap()
+            .unwrap();
+        assert!(span.earliest_ms <= span.latest_ms);
+        let _ = home;
+    }
+
+    fn names_filtered(library: &Library, filter: Filter) -> Vec<String> {
+        let ids = library
+            .items_in_view(View::All, BY_NAME, false, filter)
+            .unwrap();
+        library
+            .item_details(&ids)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.name)
+            .collect()
+    }
+
     fn names_showing(library: &Library, show_hidden: bool) -> Vec<String> {
         let ids = library
-            .items_in_view(View::All, BY_NAME, show_hidden)
+            .items_in_view(View::All, BY_NAME, show_hidden, Filter::default())
             .unwrap();
         library
             .item_details(&ids)

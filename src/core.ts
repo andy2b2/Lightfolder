@@ -258,6 +258,29 @@ export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("remove_library_folder", { libraryFolderId });
 }
 
+export type MediaChoice = "all" | "photos" | "videos";
+
+/** What the top bar is narrowing the open view to. Dates are absent until a handle moves. */
+export interface ViewFilter {
+  media: MediaChoice;
+  starredOnly: boolean;
+  geotaggedOnly: boolean;
+  fromMs?: number;
+  toMs?: number;
+}
+
+export const OPEN_FILTER: ViewFilter = {
+  media: "all",
+  starredOnly: false,
+  geotaggedOnly: false,
+};
+
+/** The ends of the date slider, before it narrows the view. */
+export interface DateSpan {
+  earliestMs: number;
+  latestMs: number;
+}
+
 /**
  * The item numbers of everything in a view, in the order asked for.
  * They arrive as raw bytes, four per item, so a view of 50,000 items is
@@ -267,11 +290,13 @@ export async function getViewItems(
   view: View,
   sort: Sort,
   showHidden = false,
+  filter: ViewFilter = OPEN_FILTER,
 ): Promise<Uint32Array> {
   const answer = await invoke<ArrayBuffer | number[]>("get_view_items", {
     view,
     sort,
     showHidden,
+    filter,
   });
   // Raw bytes normally arrive as an ArrayBuffer. If the web engine refuses
   // the fast route, Tauri falls back to sending them as a list of numbers,
@@ -281,6 +306,23 @@ export async function getViewItems(
       ? new Uint8Array(answer)
       : Uint8Array.from(answer);
   return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+}
+
+/** The earliest and latest date in the view, ignoring the date slider. */
+export function getViewDateSpan(
+  view: View,
+  showHidden: boolean,
+  filter: ViewFilter,
+): Promise<DateSpan | null> {
+  return invoke<DateSpan | null>("get_view_date_span", {
+    view,
+    showHidden,
+    filter: {
+      media: filter.media,
+      starredOnly: filter.starredOnly,
+      geotaggedOnly: filter.geotaggedOnly,
+    },
+  });
 }
 
 /** Details of the given items. Items that no longer exist are left out. */
