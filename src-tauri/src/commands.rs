@@ -9,6 +9,7 @@ use lightfolder_core::batch::{BatchPreview, NamePiece};
 use lightfolder_core::copy::{self, CopyJob, SaveError};
 use lightfolder_core::delete::{DeleteDone, DeletePreview};
 use lightfolder_core::disk::{Disk, RealDisk};
+use lightfolder_core::export::{self};
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
@@ -327,6 +328,116 @@ pub fn commit_rotate(
         thumbnailer.drop_thumbnails(&thumbs);
     }
     Ok(done)
+}
+
+/// What an export did. Cancelled means the folder picker was closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "outcome")]
+pub enum ExportResult {
+    Cancelled,
+    Done {
+        folder: String,
+        saved: u32,
+        skipped: u32,
+        stopped: bool,
+        sentence: String,
+    },
+}
+
+/// Asks for a folder and writes a smaller JPEG of each selected photo into
+/// it. Videos are skipped. A name already there is left alone. The originals
+/// are only read.
+#[tauri::command(async)]
+pub fn export_photos(
+    window: Window,
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+    side: u32,
+    quality: u8,
+) -> Result<ExportResult, String> {
+    let Some(chosen) = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Export copies into a folder")
+        .blocking_pick_folder()
+    else {
+        return Ok(ExportResult::Cancelled);
+    };
+    let folder = chosen.into_path().map_err(|error| error.to_string())?;
+    if !folder.is_dir() {
+        return Err("That folder is no longer there.".into());
+    }
+    let ids_i64: Vec<i64> = ids.iter().map(|id| i64::from(*id)).collect();
+    let sources = library(&state)?
+        .export_sources(&ids_i64)
+        .map_err(|error| error.to_string())?;
+    let thumbnailer = state.thumbnailer.as_ref().map_err(|error| error.clone())?;
+    let cancel = state.begin_save();
+    let mut saved = 0u32;
+    let mut skipped = 0u32;
+    let count = sources.len() as u32;
+    for (place, source) in sources.into_iter().enumerate() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(finished(&folder, saved, skipped, true));
+        }
+        let copy_name = export::jpeg_name(&source.name);
+        let index = place as u32 + 1;
+        let _ = window.emit(
+            SAVE_PROGRESS,
+            SaveProgress {
+                name: copy_name.clone(),
+                index,
+                count,
+                done: 0,
+                total: 1,
+            },
+        );
+        if source.video || source.offline {
+            skipped += 1;
+            continue;
+        }
+        let jpeg = match thumbnailer.export_jpeg(
+            &source.path,
+            &source.name,
+            side,
+            quality,
+            source.shown,
+        ) {
+            Ok(jpeg) => jpeg,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        match export::write_copy(&folder, &copy_name, &jpeg, source.date_ms) {
+            Ok(file) if file.saved => saved += 1,
+            Ok(_) => skipped += 1,
+            Err(error) => return Err(format!("{error}\n{saved} had already been saved.")),
+        }
+    }
+    Ok(finished(&folder, saved, skipped, false))
+}
+
+fn finished(folder: &Path, saved: u32, skipped: u32, stopped: bool) -> ExportResult {
+    let mut sentence = if saved == 1 {
+        "Exported 1 photo.".to_owned()
+    } else {
+        format!("Exported {saved} photos.")
+    };
+    if skipped > 0 {
+        sentence.push_str(&format!(" {skipped} were left as they were."));
+    }
+    if stopped {
+        sentence = format!("Stopped. {sentence}");
+    }
+    ExportResult::Done {
+        folder: folder.display().to_string(),
+        saved,
+        skipped,
+        stopped,
+        sentence,
+    }
 }
 
 /// Renames the files the table described.

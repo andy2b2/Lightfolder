@@ -286,6 +286,29 @@ pub fn make_for_the_window(
     make_for_the_window_shown(file, name, helper, large, side, None)
 }
 
+/// An upright JPEG of at most `side` pixels on its long side, at the
+/// given quality. Used for an exported copy. The original is only read.
+pub fn make_jpeg(
+    file: File,
+    name: &str,
+    helper: Option<&VideoHelper>,
+    large: &LargePictures,
+    side: u32,
+    quality: u8,
+    shown: Option<u8>,
+) -> Result<Vec<u8>, MakeError> {
+    let side = side.clamp(16, MOST_WINDOW_SIDE);
+    make_small(
+        file,
+        name,
+        helper,
+        large,
+        side,
+        quality.clamp(1, 100),
+        shown,
+    )
+}
+
 pub fn make_for_the_window_shown(
     file: File,
     name: &str,

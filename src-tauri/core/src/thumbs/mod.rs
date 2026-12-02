@@ -909,6 +909,36 @@ impl Thumbnailer {
     /// up again, and thumbnails of items that are gone are dropped.
     /// Forgets these thumbnails so they are made again. A remembered turn
     /// does not change the file, so this is what makes the new turn show.
+    /// An upright JPEG for an exported copy. The original is only read.
+    /// Online-only files are not opened.
+    pub fn export_jpeg(
+        &self,
+        path: &std::path::Path,
+        name: &str,
+        side: u32,
+        quality: u8,
+        shown: Option<u8>,
+    ) -> std::result::Result<Vec<u8>, String> {
+        if self.options.disk.is_cloud_only(path).unwrap_or(true) {
+            return Err("online only".into());
+        }
+        let file = match self.options.disk.open(path) {
+            Ok(crate::disk::Opened::File(file)) => file,
+            Ok(crate::disk::Opened::CloudOnly) => return Err("online only".into()),
+            Err(error) if crate::disk::download_was_refused(&error) => {
+                return Err("online only".into());
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let helper = self
+            .options
+            .video
+            .as_deref()
+            .filter(|helper| helper.works());
+        picture::make_jpeg(file, name, helper, &self.large, side, quality, shown)
+            .map_err(|_| "The photo could not be read, so no copy was saved.".to_owned())
+    }
+
     pub fn drop_thumbnails(&self, ids: &[u32]) {
         let _ = self.cache.forget(ids.to_vec());
         self.library_changed();

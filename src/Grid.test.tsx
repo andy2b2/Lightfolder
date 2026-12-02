@@ -1289,6 +1289,7 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
     "Delete",
     "Rotate right",
     "Rotate left",
+    "Export…",
     "Undo",
   ]);
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
@@ -1340,6 +1341,19 @@ test("batch rename shows the old and new names and waits for a yes", async () =>
   fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
   expect(await screen.findByText("Renamed 2 files.")).toBeInTheDocument();
   expect(callsTo(core, "commit_batch_rename")).toHaveLength(1);
+});
+
+test("export asks before smaller copies are written", async () => {
+  const core = await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Export…"));
+
+  const dialog = await screen.findByRole("dialog", { name: "Export copies?" });
+  expect(dialog).toHaveTextContent("The originals are not changed.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Export" }));
+  expect(await screen.findByText("Exported 1 photo.")).toBeInTheDocument();
+  expect(callsTo(core, "export_photos")).toHaveLength(1);
 });
 
 test("rotate asks before a photo is turned", async () => {

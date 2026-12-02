@@ -883,6 +883,11 @@ impl Library {
         Ok(done)
     }
 
+    /// What an export needs to know about these items.
+    pub fn export_sources(&self, ids: &[i64]) -> Result<Vec<crate::export::Source>> {
+        crate::export::sources(&self.index, ids)
+    }
+
     /// The sentence for turning photos. Nothing is changed.
     pub fn preview_rotate(
         &self,
