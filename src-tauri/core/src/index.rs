@@ -173,8 +173,6 @@ const MIGRATIONS: &[&str] = &[
         sample BLOB NOT NULL,
         whole BLOB
     );
-
-    CREATE INDEX items_by_size ON items (size);
     ",
 ];
 
