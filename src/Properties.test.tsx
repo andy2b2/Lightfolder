@@ -337,7 +337,7 @@ test("the app opens sorted by date taken, oldest first", async () => {
   ]);
   expect(callsTo(core, "get_view_items")[0]).toEqual([
     "get_view_items",
-    { view: { kind: "all" }, sort: { by: "date", descending: false } },
+    { view: { kind: "all" }, sort: { by: "date", descending: false }, showHidden: false },
   ]);
 });
 

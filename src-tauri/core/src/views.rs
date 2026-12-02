@@ -51,7 +51,22 @@ pub struct ItemDetails {
     pub kind: MediaKind,
     /// How long a video lasts, once that is known.
     pub duration_ms: Option<u64>,
+    pub starred: bool,
+    /// Hidden by its own mark or by a folder that contains it.
+    pub hidden: bool,
 }
+
+/// An item is out of view when it is hidden, or a folder that contains it is.
+const NOT_HIDDEN: &str = "items.hidden = 0 AND NOT EXISTS (
+    SELECT 1 FROM folders AS cover
+    WHERE cover.library_folder_id = folders.library_folder_id
+      AND cover.hidden = 1
+      AND (
+        cover.rel_path = ''
+        OR folders.rel_path = cover.rel_path
+        OR folders.rel_path LIKE cover.rel_path || '/%'
+      )
+)";
 
 /// The piece of a question to the index that gives the date an item is
 /// sorted by, as wall-clock milliseconds.
@@ -67,30 +82,57 @@ impl Library {
     /// The item numbers of everything in `view`, in the order `sort` asks
     /// for. Four bytes per item, so 50,000 items is 200 KB.
     pub fn view_items(&self, view: View, sort: Sort) -> Result<Vec<u32>> {
+        self.items_in_view(view, sort, false)
+    }
+
+    /// Like `view_items`, and includes hidden items when `show_hidden` is set.
+    pub fn items_in_view(&self, view: View, sort: Sort, show_hidden: bool) -> Result<Vec<u32>> {
         match sort.by {
-            SortBy::Name => sorted_by_name(self.view_rows::<i64>(view, "0")?, sort.descending),
-            SortBy::Date => {
-                sorted_by_number(self.view_rows(view, &item_date_sql())?, sort.descending)
+            SortBy::Name => sorted_by_name(
+                self.view_rows::<i64>(view, "0", show_hidden)?,
+                sort.descending,
+            ),
+            SortBy::Date => sorted_by_number(
+                self.view_rows(view, &item_date_sql(), show_hidden)?,
+                sort.descending,
+            ),
+            SortBy::Size => {
+                sorted_by_number(self.view_rows(view, "size", show_hidden)?, sort.descending)
             }
-            SortBy::Size => sorted_by_number(self.view_rows(view, "size")?, sort.descending),
         }
     }
 
     /// The number and name of every item in `view`, each with the value of
     /// `sort_value`, which is a column of the index or a sum over columns.
-    fn view_rows<T>(&self, view: View, sort_value: &str) -> Result<Vec<(i64, String, T)>>
+    fn view_rows<T>(
+        &self,
+        view: View,
+        sort_value: &str,
+        show_hidden: bool,
+    ) -> Result<Vec<(i64, String, T)>>
     where
         T: rusqlite::types::FromSql,
     {
         let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?));
+        let hidden = if show_hidden {
+            String::new()
+        } else {
+            format!(" AND {NOT_HIDDEN}")
+        };
         self.index.read(|connection| match view {
             View::All => connection
-                .prepare_cached(&format!("SELECT id, name, {sort_value} FROM items"))?
+                .prepare_cached(&format!(
+                    "SELECT items.id, items.name, {sort_value}
+                     FROM items JOIN folders ON folders.id = items.folder_id
+                     WHERE 1 = 1{hidden}"
+                ))?
                 .query_map([], row)?
                 .collect(),
             View::Folder { folder_id } => connection
                 .prepare_cached(&format!(
-                    "SELECT id, name, {sort_value} FROM items WHERE folder_id = ?1"
+                    "SELECT items.id, items.name, {sort_value}
+                     FROM items JOIN folders ON folders.id = items.folder_id
+                     WHERE items.folder_id = ?1{hidden}"
                 ))?
                 .query_map([folder_id], row)?
                 .collect(),
@@ -124,14 +166,29 @@ impl Library {
     /// exist are left out.
     pub fn item_details(&self, ids: &[u32]) -> Result<Vec<ItemDetails>> {
         self.index.read(|connection| {
-            let mut find = connection
-                .prepare_cached("SELECT name, kind, duration_ms FROM items WHERE id = ?1")?;
+            let mut find = connection.prepare_cached(
+                "SELECT items.name, items.kind, items.duration_ms, items.starred,
+                        items.hidden OR EXISTS (
+                            SELECT 1 FROM folders AS cover
+                            WHERE cover.library_folder_id = folders.library_folder_id
+                              AND cover.hidden = 1
+                              AND (
+                                cover.rel_path = ''
+                                OR folders.rel_path = cover.rel_path
+                                OR folders.rel_path LIKE cover.rel_path || '/%'
+                              )
+                        )
+                 FROM items JOIN folders ON folders.id = items.folder_id
+                 WHERE items.id = ?1",
+            )?;
             let mut details = Vec::with_capacity(ids.len());
             for &id in ids {
                 let mut rows = find.query([id])?;
                 if let Some(row) = rows.next()? {
                     let kind = MediaKind::from_index_value(row.get(1)?);
                     let length: Option<i64> = row.get(2)?;
+                    let starred: i64 = row.get(3)?;
+                    let hidden: i64 = row.get(4)?;
                     details.push(ItemDetails {
                         id,
                         name: row.get(0)?,
@@ -139,6 +196,8 @@ impl Library {
                         duration_ms: length
                             .filter(|_| kind == MediaKind::Video)
                             .and_then(|length| u64::try_from(length).ok()),
+                        starred: starred != 0,
+                        hidden: hidden != 0,
                     });
                 }
             }
@@ -485,18 +544,24 @@ mod tests {
                     name: "c.heic".into(),
                     kind: MediaKind::Photo,
                     duration_ms: None,
+                    starred: false,
+                    hidden: false,
                 },
                 ItemDetails {
                     id: ids[1],
                     name: "b.mov".into(),
                     kind: MediaKind::Video,
                     duration_ms: Some(42_500),
+                    starred: false,
+                    hidden: false,
                 },
                 ItemDetails {
                     id: ids[0],
                     name: "a.jpg".into(),
                     kind: MediaKind::Photo,
                     duration_ms: None,
+                    starred: false,
+                    hidden: false,
                 },
             ]
         );
@@ -540,10 +605,12 @@ mod tests {
             name: "clip.mov".into(),
             kind: MediaKind::Video,
             duration_ms: Some(42_500),
+            starred: false,
+            hidden: false,
         };
         assert_eq!(
             serde_json::to_value(details).unwrap(),
-            serde_json::json!({ "id": 3, "name": "clip.mov", "kind": "video", "durationMs": 42_500 })
+            serde_json::json!({ "id": 3, "name": "clip.mov", "kind": "video", "durationMs": 42_500, "starred": false, "hidden": false })
         );
     }
 
@@ -557,5 +624,45 @@ mod tests {
         let sorted = sorted_by_name(rows, false).unwrap();
 
         assert_eq!(sorted, (1..=20_000).collect::<Vec<u32>>());
+    }
+
+    #[test]
+    fn starring_and_hiding_leave_the_files_alone_and_change_the_view() {
+        let (home, library) = library_with(&["a.jpg", "b.jpg", "2019/Lisbon/c.jpg"]);
+        let ids = library.view_items(View::All, BY_NAME).unwrap();
+        let before = fs::read(home.path().join("Photos/a.jpg")).unwrap();
+
+        library.set_starred(&[ids[0]], true).unwrap();
+        let details = library.item_details(&[ids[0]]).unwrap();
+        assert!(details[0].starred);
+        assert!(!details[0].hidden);
+
+        library.set_hidden(&[ids[1]], true).unwrap();
+        assert_eq!(names(&library, View::All, BY_NAME), ["a.jpg", "c.jpg"]);
+        assert_eq!(names_showing(&library, true), ["a.jpg", "b.jpg", "c.jpg"]);
+        let shown = library.item_details(&[ids[1]]).unwrap();
+        assert!(shown[0].hidden);
+
+        let folders = &library.snapshot().unwrap().library_folders[0].folders;
+        let lisbon = folders
+            .iter()
+            .find(|folder| folder.rel_path == "2019/Lisbon")
+            .unwrap();
+        library.set_folder_hidden(lisbon.id, true).unwrap();
+        assert_eq!(names(&library, View::All, BY_NAME), ["a.jpg"]);
+        assert!(library.item_details(&[ids[2]]).unwrap()[0].hidden);
+        assert_eq!(fs::read(home.path().join("Photos/a.jpg")).unwrap(), before);
+    }
+
+    fn names_showing(library: &Library, show_hidden: bool) -> Vec<String> {
+        let ids = library
+            .items_in_view(View::All, BY_NAME, show_hidden)
+            .unwrap();
+        library
+            .item_details(&ids)
+            .unwrap()
+            .into_iter()
+            .map(|item| item.name)
+            .collect()
     }
 }

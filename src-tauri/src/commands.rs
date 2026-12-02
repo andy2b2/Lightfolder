@@ -148,6 +148,34 @@ pub fn rescan_library_folder(
         .map_err(|error| error.to_string())
 }
 
+/// Stars or unstars items. Nothing on disk is changed.
+#[tauri::command]
+pub fn set_starred(state: State<'_, AppState>, ids: Vec<u32>, starred: bool) -> Result<(), String> {
+    library(&state)?
+        .set_starred(&ids, starred)
+        .map_err(|error| error.to_string())
+}
+
+/// Hides or shows items. Nothing on disk is changed.
+#[tauri::command]
+pub fn set_hidden(state: State<'_, AppState>, ids: Vec<u32>, hidden: bool) -> Result<(), String> {
+    library(&state)?
+        .set_hidden(&ids, hidden)
+        .map_err(|error| error.to_string())
+}
+
+/// Hides or shows a folder and everything inside it. Nothing on disk is changed.
+#[tauri::command]
+pub fn set_folder_hidden(
+    state: State<'_, AppState>,
+    folder_id: i64,
+    hidden: bool,
+) -> Result<(), String> {
+    library(&state)?
+        .set_folder_hidden(folder_id, hidden)
+        .map_err(|error| error.to_string())
+}
+
 /// Forgets a library folder. Nothing on disk is touched.
 #[tauri::command]
 pub fn remove_library_folder(
@@ -167,9 +195,10 @@ pub fn get_view_items(
     state: State<'_, AppState>,
     view: View,
     sort: Sort,
+    show_hidden: bool,
 ) -> Result<Response, String> {
     let ids = library(&state)?
-        .view_items(view, sort)
+        .items_in_view(view, sort, show_hidden)
         .map_err(|error| error.to_string())?;
     Ok(Response::new(item_numbers_as_bytes(&ids)))
 }

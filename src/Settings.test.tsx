@@ -211,6 +211,7 @@ test("what the core kept is read leniently", () => {
     folderList: "tree",
     closedFolders: ["1/a", "1/b"],
     propertiesShown: false,
+    showHidden: false,
   });
   // Text that is not what it should be.
   expect(

@@ -8,6 +8,7 @@ import {
   type SaveProgress,
   removeLibraryFolder,
   rescanLibraryFolder,
+  setFolderHidden,
   setLibraryFolderWatch,
   type AppInfo,
   type LibraryFolder,
@@ -109,6 +110,7 @@ function Window({ saved }: { saved: Settings }) {
   const [propertiesShown, setPropertiesShown] = useState(
     saved.propertiesShown ?? true,
   );
+  const [showHidden, setShowHidden] = useState(saved.showHidden);
   const [tileSize, setTileSize] = useState(() =>
     saved.tileSize === null
       ? TILE_SIZE.initial
@@ -134,6 +136,7 @@ function Window({ saved }: { saved: Settings }) {
     library === null ? null : changes,
     // Dates change as files are read, and with them the order by date.
     sort.by === "date" ? details.version : 0,
+    showHidden,
   );
   const ids = loaded?.ids;
 
@@ -237,6 +240,17 @@ function Window({ saved }: { saved: Settings }) {
             ))}
           </select>
         </label>
+        <label className="toolbar-control">
+          <input
+            type="checkbox"
+            checked={showHidden}
+            onChange={(event) => {
+              setShowHidden(event.target.checked);
+              remember("showHidden", event.target.checked);
+            }}
+          />
+          Show hidden
+        </label>
         <button
           type="button"
           className="toolbar-end"
@@ -278,6 +292,12 @@ function Window({ saved }: { saved: Settings }) {
             onRemove={setRemoving}
             onSetWatch={onSetWatch}
             onRescan={onRescan}
+            showHidden={showHidden}
+            onHideFolder={(folderId, hidden) => {
+              setFolderHidden(folderId, hidden).catch((error: unknown) =>
+                tell(String(error)),
+              );
+            }}
           />
         </aside>
 

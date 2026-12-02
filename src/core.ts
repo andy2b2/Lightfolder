@@ -28,6 +28,8 @@ export interface Folder {
    * clock was set wrong, are passed over.
    */
   dateMs: number | null;
+  /** This folder is hidden, and so is everything inside it. */
+  hidden?: boolean;
 }
 
 /** A folder the user added to the library. Its subfolders are included. */
@@ -76,6 +78,9 @@ export interface ItemDetails {
    * found when the file's details are read or its thumbnail is made.
    */
   durationMs: number | null;
+  /** Absent until the core says. A missing value is not starred and not hidden. */
+  starred?: boolean;
+  hidden?: boolean;
 }
 
 /**
@@ -226,6 +231,21 @@ export function rescanLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("rescan_library_folder", { libraryFolderId });
 }
 
+/** Stars or unstars items. Nothing on disk is changed. */
+export function setStarred(ids: number[], starred: boolean): Promise<void> {
+  return invoke<void>("set_starred", { ids, starred });
+}
+
+/** Hides or shows items. Nothing on disk is changed. */
+export function setHidden(ids: number[], hidden: boolean): Promise<void> {
+  return invoke<void>("set_hidden", { ids, hidden });
+}
+
+/** Hides or shows a folder and everything inside it. */
+export function setFolderHidden(folderId: number, hidden: boolean): Promise<void> {
+  return invoke<void>("set_folder_hidden", { folderId, hidden });
+}
+
 /** Makes the app forget a library folder. Nothing on disk is touched. */
 export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("remove_library_folder", { libraryFolderId });
@@ -239,10 +259,12 @@ export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
 export async function getViewItems(
   view: View,
   sort: Sort,
+  showHidden = false,
 ): Promise<Uint32Array> {
   const answer = await invoke<ArrayBuffer | number[]>("get_view_items", {
     view,
     sort,
+    showHidden,
   });
   // Raw bytes normally arrive as an ArrayBuffer. If the web engine refuses
   // the fast route, Tauri falls back to sending them as a list of numbers,

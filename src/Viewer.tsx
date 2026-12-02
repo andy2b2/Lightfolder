@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKey, UIEvent } from "react";
 import {
   openOriginal,
+  setHidden,
+  setStarred,
   thumbnailUrl,
   viewSide,
   viewUrl,
@@ -103,6 +105,14 @@ export default function Viewer({
     } else if (event.key === "End") {
       event.preventDefault();
       onIndex(ids.length - 1);
+    } else if (event.key === "s" || event.key === "h") {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      const command =
+        event.key === "s"
+          ? setStarred([id], !details?.starred)
+          : setHidden([id], !details?.hidden);
+      command.catch((error: unknown) => onNotice(String(error)));
     }
   }
 
@@ -145,6 +155,28 @@ export default function Viewer({
         <span className="viewer-count">
           {index + 1} of {ids.length}
         </span>
+        <button
+          type="button"
+          aria-pressed={details?.starred === true}
+          onClick={() =>
+            setStarred([id], details?.starred !== true).catch((error: unknown) =>
+              onNotice(String(error)),
+            )
+          }
+        >
+          {details?.starred ? "Starred" : "Star"}
+        </button>
+        <button
+          type="button"
+          aria-pressed={details?.hidden === true}
+          onClick={() =>
+            setHidden([id], details?.hidden !== true).catch((error: unknown) =>
+              onNotice(String(error)),
+            )
+          }
+        >
+          {details?.hidden ? "Hidden" : "Hide"}
+        </button>
       </div>
       <div className="viewer-stage">
         <button type="button" className="viewer-step" aria-label="Previous" onClick={() => step(-1)} disabled={index === 0}>
