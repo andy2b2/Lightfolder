@@ -20,11 +20,7 @@ export function viewKey(view: View, sort: Sort, filter?: ViewFilter): string {
   const where = view.kind === "all" ? "all" : `folder ${view.folderId}`;
   const order = `${where}, by ${sort.by}${sort.descending ? ", reversed" : ""}`;
   if (filter === undefined) return order;
-  const dates =
-    filter.fromMs === undefined && filter.toMs === undefined
-      ? ""
-      : ` ${filter.fromMs ?? ""}..${filter.toMs ?? ""}`;
-  return `${order}; ${filter.media}${filter.starredOnly ? " starred" : ""}${filter.geotaggedOnly ? " placed" : ""}${dates}`;
+  return `${order}; ${filter.media}${filter.starredOnly ? " starred" : ""}${filter.geotaggedOnly ? " placed" : ""}`;
 }
 
 function sameItems(a: Uint32Array, b: Uint32Array): boolean {

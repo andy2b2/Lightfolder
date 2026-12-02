@@ -219,8 +219,6 @@ export function fakeCore(library: Library): FakeCore {
               media?: string;
               starredOnly?: boolean;
               geotaggedOnly?: boolean;
-              fromMs?: number;
-              toMs?: number;
             };
           };
           const inView = currentItems().filter((item) => {
@@ -229,8 +227,6 @@ export function fakeCore(library: Library): FakeCore {
             if (filter?.media === "videos" && item.kind !== "video") return false;
             if (filter?.starredOnly && item.starred !== true) return false;
             if (filter?.geotaggedOnly && item.kind !== "photo") return false;
-            if (filter?.fromMs !== undefined && item.dateMs < filter.fromMs) return false;
-            if (filter?.toMs !== undefined && item.dateMs > filter.toMs) return false;
             return true;
           });
           const inNameOrder = (a: FakeItem, b: FakeItem) =>
@@ -245,8 +241,6 @@ export function fakeCore(library: Library): FakeCore {
           if (sort.descending) inView.reverse();
           return new Uint32Array(inView.map((item) => item.id)).buffer;
         }
-        case "get_view_date_span":
-          return { earliestMs: FIRST_DATE_MS, latestMs: FIRST_DATE_MS + 86_400_000 };
         case "get_item_details": {
           const { ids } = args as { ids: number[] };
           const all = currentItems();

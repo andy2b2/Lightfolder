@@ -20,13 +20,10 @@ import {
   type LibraryFolder,
   type Sort,
   type View,
-  getViewDateSpan,
-  type DateSpan,
   type MediaChoice,
   type ViewFilter,
   type Turn,
 } from "./core";
-import DateSlider from "./DateSlider";
 import DuplicatesView from "./DuplicatesView";
 import FolderList from "./FolderList";
 import MoveDialog, { type PendingMove } from "./MoveDialog";
@@ -141,9 +138,6 @@ function Window({ saved }: { saved: Settings }) {
   const [media, setMedia] = useState<MediaChoice>(saved.media ?? "all");
   const [starredOnly, setStarredOnly] = useState(saved.starredOnly);
   const [geotaggedOnly, setGeotaggedOnly] = useState(saved.geotaggedOnly);
-  const [narrowed, setNarrowed] = useState<{ from: number; to: number } | null>(null);
-  const [narrowedFor, setNarrowedFor] = useState("all");
-  const [span, setSpan] = useState<DateSpan | null>(null);
   const [tileSize, setTileSize] = useState(() =>
     saved.tileSize === null
       ? TILE_SIZE.initial
@@ -163,13 +157,10 @@ function Window({ saved }: { saved: Settings }) {
       ? ALL_PHOTOS
       : openedView;
   const sort = (SORTS.find(({ key }) => key === sortKey) ?? SORTS[0]).sort;
-  const viewToken = view.kind === "folder" ? `folder ${view.folderId}` : "all";
-  const dates = narrowedFor === viewToken ? narrowed : null;
   const filter: ViewFilter = {
     media,
     starredOnly,
     geotaggedOnly,
-    ...(dates === null ? {} : { fromMs: dates.from, toMs: dates.to }),
   };
   const { loaded, error: viewError } = useView(
     view,
@@ -180,22 +171,6 @@ function Window({ saved }: { saved: Settings }) {
     showHidden,
     filter,
   );
-  useEffect(() => {
-    if (library === null) return;
-    let stale = false;
-    getViewDateSpan(view, showHidden, filter)
-      .then((next) => {
-        if (!stale) setSpan(next);
-      })
-      .catch(() => {
-        if (!stale) setSpan(null);
-      });
-    return () => {
-      stale = true;
-    };
-    // The view token stands in for `view`, and the filter's dates are not part of the span.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewToken, showHidden, media, starredOnly, geotaggedOnly, changes, library]);
   const ids = loaded?.ids;
 
   // Items that have left the view, because their folder was removed, cannot
@@ -364,22 +339,6 @@ function Window({ saved }: { saved: Settings }) {
         >
           Geotagged
         </button>
-        {span !== null && span.latestMs > span.earliestMs && (
-          <DateSlider
-            earliest={span.earliestMs}
-            latest={span.latestMs}
-            from={dates?.from ?? span.earliestMs}
-            to={dates?.to ?? span.latestMs}
-            onChange={(next) => {
-              setNarrowedFor(viewToken);
-              if (next.from <= span.earliestMs && next.to >= span.latestMs) {
-                setNarrowed(null);
-              } else {
-                setNarrowed(next);
-              }
-            }}
-          />
-        )}
         <label className="toolbar-control">
           <input
             type="checkbox"

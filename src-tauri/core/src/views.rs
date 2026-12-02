@@ -53,12 +53,6 @@ pub struct Filter {
     pub starred_only: bool,
     #[serde(default)]
     pub geotagged_only: bool,
-    /// Inclusive, as wall-clock milliseconds. Absent means no lower end.
-    #[serde(default)]
-    pub from_ms: Option<i64>,
-    /// Inclusive, as wall-clock milliseconds. Absent means no upper end.
-    #[serde(default)]
-    pub to_ms: Option<i64>,
 }
 
 impl Default for Filter {
@@ -67,8 +61,6 @@ impl Default for Filter {
             media: MediaFilter::All,
             starred_only: false,
             geotagged_only: false,
-            from_ms: None,
-            to_ms: None,
         }
     }
 }
@@ -81,14 +73,6 @@ pub enum MediaFilter {
     All,
     Photos,
     Videos,
-}
-
-/// The earliest and latest date in a view, before the date slider narrows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DateSpan {
-    pub earliest_ms: i64,
-    pub latest_ms: i64,
 }
 
 /// What a tile shows about one item.
@@ -157,13 +141,6 @@ fn narrow_clause(filter: &Filter) -> String {
     if filter.geotagged_only {
         clause.push_str(" AND items.latitude IS NOT NULL AND items.longitude IS NOT NULL");
     }
-    let date = item_date_sql();
-    if let Some(from_ms) = filter.from_ms {
-        clause.push_str(&format!(" AND ({date}) >= {from_ms}"));
-    }
-    if let Some(to_ms) = filter.to_ms {
-        clause.push_str(&format!(" AND ({date}) <= {to_ms}"));
-    }
     clause
 }
 
@@ -207,48 +184,6 @@ impl Library {
                 sort.descending,
             ),
         }
-    }
-
-    /// The earliest and latest date in the view, ignoring the date slider
-    /// so its handles still span the whole view.
-    pub fn view_date_span(
-        &self,
-        view: View,
-        show_hidden: bool,
-        mut filter: Filter,
-    ) -> Result<Option<DateSpan>> {
-        filter.from_ms = None;
-        filter.to_ms = None;
-        let date = item_date_sql();
-        self.index.read(|connection| {
-            let (from, hidden) = listing_clause(connection, show_hidden)?;
-            let narrow = narrow_clause(&filter);
-            let pair = |row: &rusqlite::Row<'_>| {
-                Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
-            };
-            let (earliest, latest) = match view {
-                View::All => connection.query_row(
-                    &format!("SELECT MIN({date}), MAX({date}) {from} WHERE 1 = 1{hidden}{narrow}"),
-                    [],
-                    pair,
-                )?,
-                View::Folder { folder_id } => connection.query_row(
-                    &format!(
-                        "SELECT MIN({date}), MAX({date}) {from}
-                         WHERE items.folder_id = ?1{hidden}{narrow}"
-                    ),
-                    [folder_id],
-                    pair,
-                )?,
-            };
-            Ok(match (earliest, latest) {
-                (Some(earliest_ms), Some(latest_ms)) => Some(DateSpan {
-                    earliest_ms,
-                    latest_ms,
-                }),
-                _ => None,
-            })
-        })
     }
 
     /// The number and name of every item in `view`, each with the value of
@@ -902,25 +837,24 @@ mod tests {
     }
 
     #[test]
-    fn filters_keep_photos_stars_places_and_a_date_range() {
+    fn filters_keep_photos_stars_and_places() {
         let (home, library) = library_with(&["a.jpg", "b.jpg", "c.mov"]);
         let ids = library.view_items(View::All, BY_NAME).unwrap();
         library.set_starred(&[ids[0]], true).unwrap();
-        library.index.write(|transaction| {
-            transaction.execute(
-                "UPDATE items SET date_ms = ?1, latitude = ?2, longitude = ?3 WHERE name = 'a.jpg'",
-                rusqlite::params![1_000_i64, 1.0, 2.0],
-            )?;
-            transaction.execute(
-                "UPDATE items SET date_ms = 5_000 WHERE name = 'b.jpg'",
-                [],
-            )?;
-            transaction.execute(
-                "UPDATE items SET date_ms = 9_000, latitude = 3.0, longitude = 4.0 WHERE name = 'c.mov'",
-                [],
-            )?;
-            Ok(())
-        }).unwrap();
+        library
+            .index
+            .write(|transaction| {
+                transaction.execute(
+                    "UPDATE items SET latitude = ?1, longitude = ?2 WHERE name = 'a.jpg'",
+                    rusqlite::params![1.0, 2.0],
+                )?;
+                transaction.execute(
+                    "UPDATE items SET latitude = 3.0, longitude = 4.0 WHERE name = 'c.mov'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
 
         let photos = Filter {
             media: MediaFilter::Photos,
@@ -942,18 +876,6 @@ mod tests {
             ..Filter::default()
         };
         assert_eq!(names_filtered(&library, placed), ["a.jpg", "c.mov"]);
-        let ranged = Filter {
-            from_ms: Some(4_000),
-            to_ms: Some(9_000),
-            ..Filter::default()
-        };
-        assert_eq!(names_filtered(&library, ranged), ["b.jpg", "c.mov"]);
-
-        let span = library
-            .view_date_span(View::All, false, Filter::default())
-            .unwrap()
-            .unwrap();
-        assert!(span.earliest_ms <= span.latest_ms);
         let _ = home;
     }
 

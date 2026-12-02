@@ -410,13 +410,11 @@ export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
 
 export type MediaChoice = "all" | "photos" | "videos";
 
-/** What the top bar is narrowing the open view to. Dates are absent until a handle moves. */
+/** What the top bar is narrowing the open view to. */
 export interface ViewFilter {
   media: MediaChoice;
   starredOnly: boolean;
   geotaggedOnly: boolean;
-  fromMs?: number;
-  toMs?: number;
 }
 
 export const OPEN_FILTER: ViewFilter = {
@@ -424,12 +422,6 @@ export const OPEN_FILTER: ViewFilter = {
   starredOnly: false,
   geotaggedOnly: false,
 };
-
-/** The ends of the date slider, before it narrows the view. */
-export interface DateSpan {
-  earliestMs: number;
-  latestMs: number;
-}
 
 /**
  * The item numbers of everything in a view, in the order asked for.
@@ -456,23 +448,6 @@ export async function getViewItems(
       ? new Uint8Array(answer)
       : Uint8Array.from(answer);
   return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
-}
-
-/** The earliest and latest date in the view, ignoring the date slider. */
-export function getViewDateSpan(
-  view: View,
-  showHidden: boolean,
-  filter: ViewFilter,
-): Promise<DateSpan | null> {
-  return invoke<DateSpan | null>("get_view_date_span", {
-    view,
-    showHidden,
-    filter: {
-      media: filter.media,
-      starredOnly: filter.starredOnly,
-      geotaggedOnly: filter.geotaggedOnly,
-    },
-  });
 }
 
 /** Details of the given items. Items that no longer exist are left out. */
