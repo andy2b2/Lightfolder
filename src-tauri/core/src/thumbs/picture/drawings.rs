@@ -5,7 +5,8 @@
 //! The SVG reader is told to ignore every picture link that is not the
 //! drawing's own embedded bytes. The PDF reader refuses a stream that names
 //! another file, and it has no network part. Neither is told the file's
-//! name or where it sits. A PDF contributes its first page only.
+//! name or where it sits. A PDF contributes its first page only. A drawing
+//! has no camera date, so sorting uses the file's modified time.
 
 use std::io::Read;
 use std::panic::{self, AssertUnwindSafe};
