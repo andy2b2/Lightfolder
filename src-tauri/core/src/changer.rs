@@ -132,18 +132,23 @@ pub fn recover(index: &Index, choice: Recovery) -> Result<Option<MoveReport>> {
 /// Puts back the latest finished move. A file that changed since, or whose
 /// old name is now taken, is left and listed.
 pub fn undo_last(index: &Index) -> Result<Option<MoveReport>> {
-    let id: Option<i64> = index.read(|connection| {
+    let found: Option<(i64, String)> = index.read(|connection| {
         connection
             .query_row(
-                "SELECT id FROM operations WHERE state = 'done' AND kind = 'move' ORDER BY id DESC LIMIT 1",
+                "SELECT id, kind FROM operations
+                 WHERE state = 'done' AND kind IN ('move', 'rotate')
+                 ORDER BY id DESC LIMIT 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
     })?;
-    let Some(id) = id else {
+    let Some((id, kind)) = found else {
         return Ok(None);
     };
+    if kind == "rotate" {
+        return Ok(Some(crate::rotate::undo(index, id)?));
+    }
     undo_done_steps(index, id)?;
     set_operation_state(index, id, "undone")?;
     Ok(Some(report(index, id)?))

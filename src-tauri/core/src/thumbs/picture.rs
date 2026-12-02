@@ -249,7 +249,26 @@ pub fn make_thumbnail(
     helper: Option<&VideoHelper>,
     large: &LargePictures,
 ) -> Result<Vec<u8>, MakeError> {
-    make_small(file, name, helper, large, THUMBNAIL_SIDE, JPEG_QUALITY)
+    make_thumbnail_shown(file, name, helper, large, None)
+}
+
+/// As `make_thumbnail`, but a remembered turn replaces the note in the file.
+pub fn make_thumbnail_shown(
+    file: File,
+    name: &str,
+    helper: Option<&VideoHelper>,
+    large: &LargePictures,
+    shown: Option<u8>,
+) -> Result<Vec<u8>, MakeError> {
+    make_small(
+        file,
+        name,
+        helper,
+        large,
+        THUMBNAIL_SIDE,
+        JPEG_QUALITY,
+        shown,
+    )
 }
 
 /// Reads the picture in `file` and returns it as JPEG bytes, upright and
@@ -264,7 +283,19 @@ pub fn make_for_the_window(
     side: u32,
 ) -> Result<Vec<u8>, MakeError> {
     let side = side.clamp(THUMBNAIL_SIDE, MOST_WINDOW_SIDE);
-    make_small(file, name, helper, large, side, WINDOW_QUALITY)
+    make_for_the_window_shown(file, name, helper, large, side, None)
+}
+
+pub fn make_for_the_window_shown(
+    file: File,
+    name: &str,
+    helper: Option<&VideoHelper>,
+    large: &LargePictures,
+    side: u32,
+    shown: Option<u8>,
+) -> Result<Vec<u8>, MakeError> {
+    let side = side.clamp(THUMBNAIL_SIDE, MOST_WINDOW_SIDE);
+    make_small(file, name, helper, large, side, WINDOW_QUALITY, shown)
 }
 
 fn make_small(
@@ -274,6 +305,7 @@ fn make_small(
     large: &LargePictures,
     side: u32,
     quality: u8,
+    shown: Option<u8>,
 ) -> Result<Vec<u8>, MakeError> {
     let mut start = [0u8; stills::START_BYTES];
     let mut read = 0;
@@ -295,7 +327,21 @@ fn make_small(
         Kind::Photoshop => open_photoshop(file, &start[..read], side)?,
         Kind::JpegXl => open_jpeg_xl(file, large, side)?,
         // The helper hands back its picture small and upright already.
-        Kind::Heif => return encode(open_heif(file, helper, large, side)?, quality),
+        Kind::Heif => {
+            let file_orientation = if shown.is_some() {
+                let size = file.metadata().map_err(MakeError::Disk)?.len();
+                let found = heif::read(&mut file, size).ok().flatten();
+                file.rewind().map_err(MakeError::Disk)?;
+                found.map(|described| described.orientation()).unwrap_or(1)
+            } else {
+                1
+            };
+            let mut image = open_heif(file, helper, large, side)?;
+            if let Some(wanted) = shown {
+                image = turn_rgb(&image, crate::rotate::extra_turn(file_orientation, wanted));
+            }
+            return encode(image, quality);
+        }
         Kind::Other => {
             // Without the helper, a file named as one of its kinds may
             // be a good picture; any other is not a picture at all.
@@ -316,7 +362,27 @@ fn make_small(
         }
     };
 
+    let opened = match shown.and_then(Orientation::from_exif) {
+        Some(orientation) => Opened {
+            orientation,
+            ..opened
+        },
+        None => opened,
+    };
     encode(upright_and_small(opened, side), quality)
+}
+
+fn turn_rgb(image: &RgbImage, orientation: u8) -> RgbImage {
+    match Orientation::from_exif(orientation).unwrap_or(Orientation::NoTransforms) {
+        Orientation::NoTransforms => image.clone(),
+        Orientation::Rotate90 => imageops::rotate90(image),
+        Orientation::Rotate180 => imageops::rotate180(image),
+        Orientation::Rotate270 => imageops::rotate270(image),
+        Orientation::FlipHorizontal => imageops::flip_horizontal(image),
+        Orientation::FlipVertical => imageops::flip_vertical(image),
+        Orientation::Rotate90FlipH => imageops::flip_horizontal(&imageops::rotate90(image)),
+        Orientation::Rotate270FlipH => imageops::flip_horizontal(&imageops::rotate270(image)),
+    }
 }
 
 fn buffered(file: File) -> BufReader<File> {

@@ -36,11 +36,12 @@ pub(super) fn open_for_the_window(
     helper: Option<&VideoHelper>,
     large: &LargePictures,
     side: u32,
+    shown: Option<u8>,
 ) -> Result<WindowPicture, MakeError> {
     let size = file.metadata().map_err(MakeError::Disk)?.len();
     let mime = mime_if_handed_over(&mut file, name, size);
     file.rewind().map_err(MakeError::Disk)?;
-    if let Some(mime) = mime {
+    if let (Some(mime), None) = (mime, shown) {
         let mut bytes = Vec::new();
         file.take(MOST_BYTES)
             .read_to_end(&mut bytes)
@@ -50,7 +51,8 @@ pub(super) fn open_for_the_window(
             mime,
         });
     }
-    let jpeg = picture::make_for_the_window(file, name, helper, large, side)?;
+    file.rewind().map_err(MakeError::Disk)?;
+    let jpeg = picture::make_for_the_window_shown(file, name, helper, large, side, shown)?;
     Ok(WindowPicture {
         bytes: std::sync::Arc::new(jpeg),
         mime: "image/jpeg",
@@ -204,8 +206,15 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap();
-        let shown =
-            open_for_the_window(file, "small.jpg", None, &LargePictures::default(), 1600).unwrap();
+        let shown = open_for_the_window(
+            file,
+            "small.jpg",
+            None,
+            &LargePictures::default(),
+            1600,
+            None,
+        )
+        .unwrap();
         assert_eq!(shown.mime, "image/jpeg");
         assert_eq!(shown.bytes.as_slice(), original.as_slice());
     }
@@ -218,6 +227,7 @@ mod tests {
             None,
             &LargePictures::default(),
             320,
+            None,
         )
         .unwrap();
         assert_eq!(shown.mime, "image/jpeg");
