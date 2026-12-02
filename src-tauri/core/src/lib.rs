@@ -6,6 +6,7 @@
 
 pub mod changer;
 pub mod copy;
+pub mod delete;
 pub mod disk;
 pub mod index;
 pub mod library;

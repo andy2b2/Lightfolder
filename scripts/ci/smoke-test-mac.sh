@@ -175,8 +175,9 @@ try_the_menu() {
     "$work/input" click "$across" "$down" rightclick "$across" "$down" wait 700
     picture 1-right-click-on-a-tile.png
     # "Show in Finder" follows open, open with, rename, move, split, and
-    # save. Home lands on the first wherever the pointer left the
-    # highlight, then six downs reach show. End is Undo.
+    # save. Delete is the next item, so these six downs still land on show.
+    # Home lands on the first wherever the pointer left the highlight.
+    # End is Undo.
     "$work/input" key home wait 200 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80 key down wait 80
     picture 1-show-in-finder-chosen.png
     "$work/input" key return

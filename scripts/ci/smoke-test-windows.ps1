@@ -321,8 +321,9 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '1-right-click-on-a-tile.png')
 
         # "Show in Explorer" follows open, open with, rename, move, split,
-        # and save. Home lands on the first wherever the pointer left the
-        # highlight, then six downs reach show.
+        # and save. Delete is the item after show, so these six downs
+        # still land on show. Home lands on the first wherever the pointer
+        # left the highlight.
         Press '{HOME}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'
         $explorer = $null
         foreach ($wait in 1..20) {

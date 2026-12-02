@@ -354,6 +354,19 @@ export function fakeCore(library: Library): FakeCore {
           return { moved: 1, skipped: 0, sentence: "Renamed IMG_0009.jpg to trip.jpg." };
         case "open_with":
           return null;
+        case "preview_delete":
+          return {
+            sentence:
+              "Delete 1 file? It will go to the Recycle Bin or Trash. To get it back, restore it from there. Undo will not bring it back.",
+            count: 1,
+            blocked: null,
+          };
+        case "commit_delete":
+          return {
+            deleted: 1,
+            skipped: 0,
+            sentence: "Deleted 1 file. It is in the Recycle Bin or Trash.",
+          };
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
           return null;

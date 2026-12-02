@@ -23,6 +23,7 @@ import {
 import DateSlider from "./DateSlider";
 import FolderList from "./FolderList";
 import MoveDialog, { type PendingMove } from "./MoveDialog";
+import DeleteDialog from "./DeleteDialog";
 import RenameDialog from "./RenameDialog";
 import { countOf } from "./format";
 import Grid from "./Grid";
@@ -110,6 +111,7 @@ function Window({ saved }: { saved: Settings }) {
   const [removing, setRemoving] = useState<LibraryFolder | null>(null);
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [pendingRename, setPendingRename] = useState<{ id: number; name: string } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<number[] | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
   const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
   const [sortKey, setSortKey] = useState(() =>
@@ -487,6 +489,7 @@ function Window({ saved }: { saved: Settings }) {
                   .catch((error: unknown) => tell(String(error)));
               }}
               onRename={(id, name) => setPendingRename({ id, name })}
+              onDelete={(ids) => setPendingDelete(ids)}
             />
           )}
         </main>
@@ -562,6 +565,16 @@ function Window({ saved }: { saved: Settings }) {
           onCancel={() => setPendingMove(null)}
           onDone={(sentence) => {
             setPendingMove(null);
+            tell(sentence);
+          }}
+        />
+      )}
+      {pendingDelete && (
+        <DeleteDialog
+          ids={pendingDelete}
+          onCancel={() => setPendingDelete(null)}
+          onDone={(sentence) => {
+            setPendingDelete(null);
             tell(sentence);
           }}
         />

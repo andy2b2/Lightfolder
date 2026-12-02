@@ -95,8 +95,7 @@ pub fn commit(index: &Index, ask: &Ask) -> Result<MoveDone> {
         })?;
     }
     if let Some((folder_id, path)) = &plan.remove_source_if_empty
-        && directory_empty(path)
-        && fs::remove_dir(path).is_ok()
+        && retire_merged_source(path)
     {
         let folder_id = *folder_id;
         index.write(move |transaction| {
@@ -755,6 +754,37 @@ fn folder_name_ok(name: &str) -> bool {
         && !name.contains(['/', '\\', '\0'])
 }
 
+/// An empty source is removed. One that holds only `Thumbs.db` or
+/// `.DS_Store` goes to the bin, when that drive has one. Anything else stays.
+fn retire_merged_source(path: &Path) -> bool {
+    if directory_empty(path) {
+        return fs::remove_dir(path).is_ok();
+    }
+    if only_system_leftovers(path) && crate::library::drive_keeps_a_bin(path) {
+        return crate::delete::to_bin(path);
+    }
+    false
+}
+
+fn only_system_leftovers(path: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    let mut any = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let leftover =
+            name.eq_ignore_ascii_case("Thumbs.db") || name.eq_ignore_ascii_case(".DS_Store");
+        let file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        if !leftover || !file {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
 fn directory_empty(path: &Path) -> bool {
     fs::read_dir(path)
         .ok()
@@ -1181,6 +1211,31 @@ mod tests {
         );
         assert!(library.root.join("Lisbon").exists());
         assert!(library.root.join("Skiing").join("b.jpg").exists());
+    }
+
+    #[test]
+    fn a_merge_sends_a_folder_of_only_leftovers_to_the_bin() {
+        let (scratch, library) = sample();
+        write_file(&library.root.join("Skiing").join("Thumbs.db"), b"thumbs");
+        let _guard = crate::delete::TRASH_LOCK.lock().unwrap();
+        let home = scratch.path().join("trash-home");
+        fs::create_dir_all(&home).unwrap();
+        let previous = std::env::var_os("XDG_DATA_HOME");
+        unsafe { std::env::set_var("XDG_DATA_HOME", &home) };
+        commit(
+            &library.index,
+            &Ask::Merge {
+                source: library.b,
+                dest: library.a,
+            },
+        )
+        .unwrap();
+        match previous {
+            Some(value) => unsafe { std::env::set_var("XDG_DATA_HOME", value) },
+            None => unsafe { std::env::remove_var("XDG_DATA_HOME") },
+        }
+        assert!(!library.root.join("Skiing").exists());
+        assert!(library.root.join("Lisbon").join("a.jpg").exists());
     }
 
     #[test]

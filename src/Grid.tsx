@@ -101,6 +101,7 @@ interface GridProps {
   onUndo: () => void;
   /** Ask before renaming this one file. `name` is its name now. */
   onRename: (id: number, name: string) => void;
+  onDelete: (ids: number[]) => void;
 }
 
 /** The right-click menu that is open: where, and for which item. */
@@ -133,6 +134,7 @@ export default function Grid({
   onSplitHere,
   onUndo,
   onRename,
+  onDelete,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -328,6 +330,10 @@ export default function Grid({
         },
       },
       {
+        label: "Delete",
+        onChoose: () => onDelete(chosen),
+      },
+      {
         label: "Undo",
         onChoose: () => onUndo(),
       },
@@ -357,6 +363,11 @@ export default function Grid({
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
       event.preventDefault();
       onSelectionChange(selectAll(selection, ids));
+      return;
+    }
+    if (event.key === "Delete" && menu === null && selection.ids.size > 0) {
+      event.preventDefault();
+      onDelete([...selection.ids]);
       return;
     }
     if (event.key === "F2" && menu === null && selection.ids.size === 1 && selection.cursor !== null) {

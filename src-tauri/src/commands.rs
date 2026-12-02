@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lightfolder_core::copy::{self, CopyJob, SaveError};
+use lightfolder_core::delete::{DeleteDone, DeletePreview};
 use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
@@ -248,6 +249,25 @@ pub fn commit_rename(
 ) -> Result<MoveDone, String> {
     library(&state)?
         .commit_rename(i64::from(id), &name)
+        .map_err(|error| error.to_string())
+}
+
+/// The sentence shown before files go to the Recycle Bin or Trash.
+/// Nothing is deleted.
+#[tauri::command]
+pub fn preview_delete(state: State<'_, AppState>, ids: Vec<u32>) -> Result<DeletePreview, String> {
+    let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
+    library(&state)?
+        .preview_delete(&ids)
+        .map_err(|error| error.to_string())
+}
+
+/// Sends the files the preview described to the Recycle Bin or Trash.
+#[tauri::command]
+pub fn commit_delete(state: State<'_, AppState>, ids: Vec<u32>) -> Result<DeleteDone, String> {
+    let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
+    library(&state)?
+        .commit_delete(&ids)
         .map_err(|error| error.to_string())
 }
 

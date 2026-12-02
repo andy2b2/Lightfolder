@@ -96,6 +96,8 @@ pub fn run() {
             commands::undo_move,
             commands::preview_rename,
             commands::commit_rename,
+            commands::preview_delete,
+            commands::commit_delete,
             commands::remove_library_folder,
             commands::get_view_items,
             commands::get_view_date_span,
