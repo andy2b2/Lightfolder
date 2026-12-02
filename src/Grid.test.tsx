@@ -1281,6 +1281,7 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
     "Open",
     "Open with…",
     "Rename…",
+    "Batch rename…",
     "Move to new folder…",
     "Split folder here",
     "Save image as…",
@@ -1321,6 +1322,22 @@ test("Delete asks before anything goes to the bin", async () => {
   expect(
     await screen.findByText("Deleted 1 file. It is in the Recycle Bin or Trash."),
   ).toBeInTheDocument();
+});
+
+test("batch rename shows the old and new names and waits for a yes", async () => {
+  const core = await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  fireEvent.mouseDown(videoTile(), { ctrlKey: true });
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Batch rename…"));
+
+  const dialog = await screen.findByRole("dialog", { name: "Rename these files?" });
+  expect(await within(dialog).findByText("Rename 2 files.")).toBeInTheDocument();
+  expect(dialog).toHaveTextContent("Lisbon_2019-03-12_001.jpg");
+  expect(dialog).toHaveTextContent("Nothing is changed until you choose Rename.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+  expect(await screen.findByText("Renamed 2 files.")).toBeInTheDocument();
+  expect(callsTo(core, "commit_batch_rename")).toHaveLength(1);
 });
 
 test("F2 asks before renaming and the ending is not edited", async () => {
@@ -1469,6 +1486,7 @@ test("with several items selected the menu keeps the selection and its items are
   expect(menuItem("Show in folder")).toHaveAttribute("aria-disabled", "true");
   expect(menuItem("Open")).toHaveAttribute("aria-disabled", "true");
   expect(menuItem("Rename…")).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem("Batch rename…")).toHaveAttribute("aria-disabled", "false");
   expect(screen.getByRole("menu")).toHaveTextContent(
     "Open, rename, and show in folder work on one item at a time",
   );
@@ -1497,8 +1515,8 @@ test("the menu works from the keyboard and closes on Escape", async () => {
   rightClick(photoTile());
   const menu = screen.getByRole("menu");
 
-  // Down the menu to Show in folder: open, open with, rename, move, split, save, then show.
-  for (let step = 0; step < 7; step += 1) {
+  // Down the menu to Show in folder: open, open with, rename, batch rename, move, split, save, then show.
+  for (let step = 0; step < 8; step += 1) {
     fireEvent.keyDown(menu, { key: "ArrowDown" });
   }
   fireEvent.keyDown(menu, { key: "Enter" });

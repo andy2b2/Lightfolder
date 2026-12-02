@@ -102,6 +102,8 @@ interface GridProps {
   /** Ask before renaming this one file. `name` is its name now. */
   onRename: (id: number, name: string) => void;
   onDelete: (ids: number[]) => void;
+  /** Ask before renaming these files from one pattern. */
+  onBatchRename: (ids: number[]) => void;
 }
 
 /** The right-click menu that is open: where, and for which item. */
@@ -135,6 +137,7 @@ export default function Grid({
   onUndo,
   onRename,
   onDelete,
+  onBatchRename,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
@@ -284,6 +287,11 @@ export default function Grid({
         label: "Rename…",
         disabled: several,
         onChoose: () => onRename(id, detailsOf(id)?.name ?? ""),
+      },
+      {
+        label: "Batch rename…",
+        disabled: !several,
+        onChoose: () => onBatchRename(chosen),
       },
       {
         label: "Move to new folder…",

@@ -314,6 +314,44 @@ export interface DeleteDone {
   sentence: string;
 }
 
+/** One piece of a batch name, in the order the person arranged them. */
+export type NamePiece =
+  | { kind: "text"; text: string }
+  | { kind: "date" }
+  | { kind: "counter" }
+  | { kind: "original" };
+
+/** One row of the table shown before a batch rename. */
+export interface BatchName {
+  id: number;
+  oldName: string;
+  newName: string;
+  problem: string | null;
+}
+
+/** The table, and why the rename must wait when it must. */
+export interface BatchPreview {
+  rows: BatchName[];
+  sentence: string;
+  blocked: string | null;
+}
+
+/** The table for renaming several files. Nothing is changed. */
+export function previewBatchRename(
+  ids: number[],
+  pieces: NamePiece[],
+): Promise<BatchPreview> {
+  return invoke<BatchPreview>("preview_batch_rename", { ids, pieces });
+}
+
+/** Renames the files the table described. */
+export function commitBatchRename(
+  ids: number[],
+  pieces: NamePiece[],
+): Promise<MoveDone> {
+  return invoke<MoveDone>("commit_batch_rename", { ids, pieces });
+}
+
 /** The sentence for deleting files. Nothing is deleted. */
 export function previewDelete(ids: number[]): Promise<DeletePreview> {
   return invoke<DeletePreview>("preview_delete", { ids });

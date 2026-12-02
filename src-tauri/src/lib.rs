@@ -98,6 +98,8 @@ pub fn run() {
             commands::commit_rename,
             commands::preview_delete,
             commands::commit_delete,
+            commands::preview_batch_rename,
+            commands::commit_batch_rename,
             commands::remove_library_folder,
             commands::get_view_items,
             commands::get_view_date_span,

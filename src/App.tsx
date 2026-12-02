@@ -23,6 +23,7 @@ import {
 import DateSlider from "./DateSlider";
 import FolderList from "./FolderList";
 import MoveDialog, { type PendingMove } from "./MoveDialog";
+import BatchDialog from "./BatchDialog";
 import DeleteDialog from "./DeleteDialog";
 import RenameDialog from "./RenameDialog";
 import { countOf } from "./format";
@@ -112,6 +113,7 @@ function Window({ saved }: { saved: Settings }) {
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [pendingRename, setPendingRename] = useState<{ id: number; name: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<number[] | null>(null);
+  const [pendingBatch, setPendingBatch] = useState<number[] | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
   const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
   const [sortKey, setSortKey] = useState(() =>
@@ -490,6 +492,7 @@ function Window({ saved }: { saved: Settings }) {
               }}
               onRename={(id, name) => setPendingRename({ id, name })}
               onDelete={(ids) => setPendingDelete(ids)}
+              onBatchRename={(ids) => setPendingBatch(ids)}
             />
           )}
         </main>
@@ -575,6 +578,16 @@ function Window({ saved }: { saved: Settings }) {
           onCancel={() => setPendingDelete(null)}
           onDone={(sentence) => {
             setPendingDelete(null);
+            tell(sentence);
+          }}
+        />
+      )}
+      {pendingBatch && (
+        <BatchDialog
+          ids={pendingBatch}
+          onCancel={() => setPendingBatch(null)}
+          onDone={(sentence) => {
+            setPendingBatch(null);
             tell(sentence);
           }}
         />
