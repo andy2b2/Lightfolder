@@ -836,11 +836,11 @@ mod tests {
         );
         let (kept, note): (i64, i64) = index
             .read(|connection| {
-                Ok(connection.query_row(
+                connection.query_row(
                     "SELECT orientation_kept, orientation FROM items WHERE name = 'scan.png'",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?)),
-                )?)
+                )
             })
             .unwrap();
         assert_eq!((kept, note), (1, 6));
