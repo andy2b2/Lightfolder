@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,8 +25,17 @@ const OFFLINE_LOOK: Duration = Duration::from_secs(5);
 const NETWORK_EVERY: Duration = Duration::from_secs(15 * 60);
 
 pub(super) enum Command {
-    Watch { id: i64, path: PathBuf },
-    Unwatch { id: i64 },
+    /// `ack` is answered once the folder is actually being watched, so a
+    /// change made as soon as the add returns is not missed. The stream
+    /// reports only what happens after it starts.
+    Watch {
+        id: i64,
+        path: PathBuf,
+        ack: Sender<()>,
+    },
+    Unwatch {
+        id: i64,
+    },
     Shutdown,
 }
 
@@ -167,7 +176,7 @@ fn service(
 
 fn apply(watcher: &mut RecommendedWatcher, watched: &mut HashMap<i64, Watched>, command: Command) {
     match command {
-        Command::Watch { id, path } => {
+        Command::Watch { id, path, ack } => {
             let timed = pace_for(&path) == "timed";
             let was_missing = !path.is_dir();
             let watcher_on = !was_missing && watcher.watch(&path, RecursiveMode::Recursive).is_ok();
@@ -187,6 +196,7 @@ fn apply(watcher: &mut RecommendedWatcher, watched: &mut HashMap<i64, Watched>, 
                     watcher_on,
                 },
             );
+            let _ = ack.send(());
         }
         Command::Unwatch { id } => {
             if let Some(folder) = watched.remove(&id) {

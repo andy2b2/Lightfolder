@@ -195,10 +195,7 @@ impl Library {
         // that check runs is not missed. Notices wait until the check ends.
         watch::spawn(Arc::downgrade(&library), watch_rx);
         for (id, path) in watched {
-            let _ = watch_tx.send(watch::Command::Watch {
-                id,
-                path: PathBuf::from(path),
-            });
+            library.arm_watch(id, PathBuf::from(path));
         }
 
         Ok(library)
@@ -276,7 +273,7 @@ impl Library {
         for id in forgotten {
             self.tell_watch(watch::Command::Unwatch { id });
         }
-        self.tell_watch(watch::Command::Watch { id, path: folder });
+        self.arm_watch(id, folder);
         (self.on_change)();
         Ok(AddOutcome::Added {
             library_folder_id: id,
@@ -453,10 +450,7 @@ impl Library {
         }
         if watch {
             if let Ok(path) = self.folder_path(library_folder_id) {
-                self.tell_watch(watch::Command::Watch {
-                    id: library_folder_id,
-                    path: PathBuf::from(path),
-                });
+                self.arm_watch(library_folder_id, PathBuf::from(path));
             }
         } else {
             self.tell_watch(watch::Command::Unwatch {
@@ -470,6 +464,23 @@ impl Library {
     fn tell_watch(&self, command: watch::Command) {
         if let Some(sender) = self.watch_tx.lock().unwrap().as_ref() {
             let _ = sender.send(command);
+        }
+    }
+
+    /// Asks for the folder to be watched, and waits until that has happened.
+    /// A file saved in the moment after a folder is added is then noticed.
+    /// The wait gives up after a few seconds so a stuck watcher cannot hold
+    /// the window.
+    fn arm_watch(&self, id: i64, path: PathBuf) {
+        let (ack, done) = mpsc::channel();
+        let sent = self
+            .watch_tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sender| sender.send(watch::Command::Watch { id, path, ack }).is_ok());
+        if sent {
+            let _ = done.recv_timeout(Duration::from_secs(5));
         }
     }
 
@@ -2249,14 +2260,30 @@ mod tests {
         );
     }
 
-    fn wait_until(ready: impl Fn() -> bool) {
+    /// Twelve seconds, and no longer. Two seconds in, `nudge` runs once, so a
+    /// notice the computer dropped is asked for again without stretching the
+    /// wait. `nudge` does nothing when the caller has nothing to repeat.
+    fn wait_until(ready: impl Fn() -> bool, nudge: impl Fn()) {
         let start = Instant::now();
+        let mut nudged = false;
         while !ready() {
+            if !nudged && start.elapsed() > Duration::from_secs(2) {
+                nudge();
+                nudged = true;
+            }
             if start.elapsed() > Duration::from_secs(12) {
                 panic!("the watched folder did not catch up");
             }
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// Writes and removes a marker so the folder is checked again. The marker
+    /// is gone before that check, which lists whatever really changed.
+    fn poke(folder: &Path) {
+        let marker = folder.join(".watch-poke");
+        let _ = fs::write(&marker, b"1");
+        let _ = fs::remove_file(marker);
     }
 
     #[test]
@@ -2265,10 +2292,17 @@ mod tests {
         let library = fixture.open();
         let id = added(library.add_folder(&fixture.photos).unwrap());
         library.wait_for_scans();
-        fs::write(fixture.photos.join("2019/Lisbon/new.jpg"), b"new").unwrap();
-        wait_until(|| item_ids(&library).iter().any(|item| item.1 == "new.jpg"));
-        fs::remove_file(fixture.photos.join("2019/Lisbon/b.jpg")).unwrap();
-        wait_until(|| item_ids(&library).iter().all(|item| item.1 != "b.jpg"));
+        let lisbon = fixture.photos.join("2019/Lisbon");
+        fs::write(lisbon.join("new.jpg"), b"new").unwrap();
+        wait_until(
+            || item_ids(&library).iter().any(|item| item.1 == "new.jpg"),
+            || poke(&lisbon),
+        );
+        fs::remove_file(lisbon.join("b.jpg")).unwrap();
+        wait_until(
+            || item_ids(&library).iter().all(|item| item.1 != "b.jpg"),
+            || poke(&lisbon),
+        );
         let _ = id;
         assert!(library.partial_checks.load(Ordering::Relaxed) >= 1);
     }
@@ -2284,16 +2318,16 @@ mod tests {
             .find(|item| item.1 == "a.jpg")
             .unwrap()
             .2;
-        fs::rename(
-            fixture.photos.join("2019/Lisbon/a.jpg"),
-            fixture.photos.join("2019/Lisbon/z.jpg"),
-        )
-        .unwrap();
-        wait_until(|| {
-            item_ids(&library)
-                .iter()
-                .any(|item| item.1 == "z.jpg" && item.2 == photo)
-        });
+        let lisbon = fixture.photos.join("2019/Lisbon");
+        fs::rename(lisbon.join("a.jpg"), lisbon.join("z.jpg")).unwrap();
+        wait_until(
+            || {
+                item_ids(&library)
+                    .iter()
+                    .any(|item| item.1 == "z.jpg" && item.2 == photo)
+            },
+            || poke(&lisbon),
+        );
     }
 
     #[test]
@@ -2304,13 +2338,16 @@ mod tests {
         library.wait_for_scans();
         let before = item_ids(&library);
         fs::rename(fixture.photos.join("2019"), fixture.photos.join("archive")).unwrap();
-        wait_until(|| {
-            let after = item_ids(&library);
-            before.iter().all(|(path, name, item_id)| {
-                let expected = path.replacen("2019", "archive", 1);
-                after.contains(&(expected, name.clone(), *item_id))
-            })
-        });
+        wait_until(
+            || {
+                let after = item_ids(&library);
+                before.iter().all(|(path, name, item_id)| {
+                    let expected = path.replacen("2019", "archive", 1);
+                    after.contains(&(expected, name.clone(), *item_id))
+                })
+            },
+            || poke(&fixture.photos),
+        );
     }
 
     #[test]
@@ -2326,13 +2363,16 @@ mod tests {
             )
             .unwrap();
         }
-        wait_until(|| {
-            item_ids(&library)
-                .iter()
-                .filter(|item| item.1.starts_with('n'))
-                .count()
-                == 40
-        });
+        wait_until(
+            || {
+                item_ids(&library)
+                    .iter()
+                    .filter(|item| item.1.starts_with('n'))
+                    .count()
+                    == 40
+            },
+            || {},
+        );
         assert!(library.partial_checks.load(Ordering::Relaxed) <= 5);
     }
 
@@ -2361,10 +2401,16 @@ mod tests {
         let before = library.snapshot().unwrap().total_items;
         let unplugged = fixture.photos.with_file_name("photos-unplugged");
         fs::rename(&fixture.photos, &unplugged).unwrap();
-        wait_until(|| library.snapshot().unwrap().library_folders[0].offline);
+        wait_until(
+            || library.snapshot().unwrap().library_folders[0].offline,
+            || {},
+        );
         assert_eq!(library.snapshot().unwrap().total_items, before);
         fs::rename(&unplugged, &fixture.photos).unwrap();
-        wait_until(|| !library.snapshot().unwrap().library_folders[0].offline);
+        wait_until(
+            || !library.snapshot().unwrap().library_folders[0].offline,
+            || {},
+        );
         assert_eq!(library.snapshot().unwrap().total_items, before);
         let _ = id;
     }
