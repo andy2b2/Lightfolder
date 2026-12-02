@@ -227,6 +227,11 @@ jobs:
       # Windows machines are slowest at opening files that are brand new,
       # as the test library's are; most likely the virus scanner looking
       # at each one the first time it is opened, though that is a guess.
+      # Answering "what is on this screen" while the background is busy
+      # has the plan's tenth of a second as its own target. On these
+      # machines that answer has come back in about that, and once in
+      # 115 ms, so the build fails only past a quarter of a second. The
+      # line still says whether the tenth of a second was met.
       - name: Measure the core's speed
         shell: bash
         run: |
@@ -243,8 +248,8 @@ jobs:
             npm run --silent metadata-benchmark -- "$RUNNER_TEMP/library-200k" --expect 200000 --max-seconds 480 --sort-target-seconds 0.8
             npm run --silent thumbnail-benchmark -- camera --megapixels 12 --min-per-second 30 --max-screenful-seconds 2
             npm run --silent thumbnail-benchmark -- camera --megapixels 24 --photos 300 --min-per-second 15 --max-screenful-seconds 3
-            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 6 --video-helper "${{ matrix.video-helper }}"
-            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k" --max-screenful-seconds 3
+            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-50k" --max-screenful-seconds 6 --max-answer-seconds 0.25 --video-helper "${{ matrix.video-helper }}"
+            npm run --silent thumbnail-benchmark -- library "$RUNNER_TEMP/library-200k" --max-screenful-seconds 3 --max-answer-seconds 0.25
             npm run --silent thumbnail-benchmark -- videos --videos 200 --video-helper "${{ matrix.video-helper }}"
             npm run --silent thumbnail-benchmark -- stills --photos 300 --video-helper "${{ matrix.video-helper }}"
             echo '```'
