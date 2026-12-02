@@ -1,0 +1,250 @@
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { expect, test } from "vitest";
+import App from "./App";
+import type { Library, LibraryFolder } from "./core";
+import { callsTo, fakeCore } from "./testing/fakeCore";
+
+const during = (year: number) => Date.UTC(year, 2, 12, 14);
+
+function source(
+  id: number,
+  name: string,
+  path: string,
+  extra: Partial<LibraryFolder> = {},
+): LibraryFolder {
+  return {
+    id,
+    path,
+    name,
+    itemCount: 10,
+    scan: { state: "done" },
+    folders: [{ id: id * 10, relPath: "", itemCount: 10, dateMs: during(2019) }],
+    ...extra,
+  };
+}
+
+const library: Library = {
+  totalItems: 40,
+  libraryFolders: [
+    source(1, "Pictures", "C:\\Users\\me\\Pictures", {
+      itemCount: 20,
+      watch: true,
+      pace: "live",
+      scan: { state: "scanning", filesFound: 12 },
+      folders: [
+        { id: 10, relPath: "Lisbon", itemCount: 20, dateMs: during(2019) },
+      ],
+    }),
+    source(2, "Scans", "D:\\Scans", {
+      watch: false,
+      marksInIndexOnly: true,
+    }),
+    source(3, "photos", "\\\\nas\\photos", {
+      watch: true,
+      pace: "timed",
+    }),
+    source(4, "Camera", "E:\\Camera", {
+      itemCount: 0,
+      watch: true,
+      offline: true,
+      folders: [],
+    }),
+    source(5, "Broken", "F:\\Broken", {
+      itemCount: 0,
+      watch: false,
+      scan: { state: "failed", message: "The device is not ready." },
+      folders: [],
+    }),
+  ],
+};
+
+function openManager() {
+  fireEvent.click(screen.getByRole("button", { name: "Folder manager" }));
+  return screen.getByRole("dialog", { name: "Folder manager" });
+}
+
+test("lists every added folder and says which are watched and which were added once", async () => {
+  fakeCore(library);
+  render(<App />);
+  await screen.findByText("40 items");
+
+  const manager = openManager();
+  expect(manager).toHaveTextContent("3 watched · 2 added once");
+  expect(manager).toHaveTextContent(
+    "Scan once means it was added once, and is checked again only when you ask.",
+  );
+
+  const pictures = within(manager).getByRole("listitem", {
+    name: "Pictures, Watching live",
+  });
+  expect(pictures).toHaveTextContent("C:\\Users\\me\\Pictures");
+  expect(pictures).toHaveTextContent("20");
+  expect(pictures).toHaveTextContent("Scanning… 12 files found");
+  expect(pictures).toHaveTextContent(
+    "Kept current while Lightfolder is open, and checked again each time it starts.",
+  );
+  expect(
+    within(pictures).getByRole("button", { name: "Watch always" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  const scans = within(manager).getByRole("listitem", {
+    name: "Scans, Added once",
+  });
+  expect(scans).toHaveTextContent("D:\\Scans");
+  expect(scans).toHaveTextContent(
+    "Checked when you added it, and again only when you ask.",
+  );
+  expect(scans).toHaveTextContent(
+    "Stars and hidden marks stay in the index only.",
+  );
+  expect(
+    within(scans).getByRole("button", { name: "Scan once" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  expect(
+    within(manager).getByRole("listitem", {
+      name: "photos, Checking every 15 minutes",
+    }),
+  ).toHaveTextContent("Checked every 15 minutes while Lightfolder is open.");
+
+  const camera = within(manager).getByRole("listitem", {
+    name: "Camera, Offline",
+  });
+  expect(camera).toHaveTextContent(
+    "This folder could not be listed, so nothing was removed.",
+  );
+  expect(
+    within(camera).getByRole("button", { name: "Watch always" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  expect(
+    within(manager).getByRole("listitem", { name: "Broken, Added once" }),
+  ).toHaveTextContent("This folder could not be read. The device is not ready.");
+
+  // The list on the left still has the same controls.
+  const sidebar = screen.getByRole("navigation", { name: "Folders" });
+  expect(
+    within(sidebar).getAllByRole("button", { name: "Rescan now" }),
+  ).toHaveLength(5);
+});
+
+test("watch, rescan, remove, and add are done from the manager", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  await screen.findByText("40 items");
+  const manager = openManager();
+
+  const pictures = within(manager).getByRole("listitem", {
+    name: "Pictures, Watching live",
+  });
+  fireEvent.click(within(pictures).getByRole("button", { name: "Watch always" }));
+  fireEvent.click(within(pictures).getByRole("button", { name: "Scan once" }));
+  fireEvent.click(within(pictures).getByRole("button", { name: "Rescan now" }));
+
+  const scans = within(manager).getByRole("listitem", {
+    name: "Scans, Added once",
+  });
+  fireEvent.click(within(scans).getByRole("button", { name: "Scan once" }));
+  fireEvent.click(within(scans).getByRole("button", { name: "Watch always" }));
+
+  await waitFor(() => {
+    expect(callsTo(core, "set_library_folder_watch")).toEqual([
+      ["set_library_folder_watch", { libraryFolderId: 1, watch: false }],
+      ["set_library_folder_watch", { libraryFolderId: 2, watch: true }],
+    ]);
+    expect(callsTo(core, "rescan_library_folder")).toEqual([
+      ["rescan_library_folder", { libraryFolderId: 1 }],
+    ]);
+  });
+
+  fireEvent.click(
+    within(scans).getByRole("button", { name: "Remove Scans from library" }),
+  );
+  const confirm = screen.getByRole("dialog", {
+    name: "Remove “Scans” from Lightfolder?",
+  });
+  expect(confirm).toHaveTextContent("Nothing on your disk is deleted or changed.");
+  // The manager stays open underneath the question.
+  expect(screen.getByRole("dialog", { name: "Folder manager" })).toBeInTheDocument();
+
+  fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+  expect(
+    screen.getByRole("dialog", { name: "Folder manager" }),
+  ).toBeInTheDocument();
+  expect(callsTo(core, "remove_library_folder")).toHaveLength(0);
+
+  fireEvent.click(
+    within(scans).getByRole("button", { name: "Remove Scans from library" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Remove from library" }));
+  await waitFor(() =>
+    expect(callsTo(core, "remove_library_folder")).toEqual([
+      ["remove_library_folder", { libraryFolderId: 2 }],
+    ]),
+  );
+
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Folder manager" })).getByRole(
+      "button",
+      { name: "Add folder" },
+    ),
+  );
+  await waitFor(() => expect(callsTo(core, "add_folder")).toHaveLength(1));
+});
+
+test("an empty library says none are added, and Escape closes the manager", async () => {
+  fakeCore({ libraryFolders: [], totalItems: 0 });
+  render(<App />);
+  await screen.findByRole("heading", { name: "No folders yet" });
+
+  const manager = openManager();
+  expect(manager).toHaveTextContent("No folders added yet.");
+  expect(within(manager).queryByRole("list")).not.toBeInTheDocument();
+
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("a folder already in the library is said so inside the manager", async () => {
+  const core = fakeCore(library);
+  core.addFolderResult = { outcome: "alreadyInLibrary", libraryFolderId: 1 };
+  render(<App />);
+  await screen.findByText("40 items");
+  const manager = openManager();
+
+  fireEvent.click(within(manager).getByRole("button", { name: "Add folder" }));
+
+  expect(
+    await within(manager).findByText("That folder is already in your library."),
+  ).toBeInTheDocument();
+});
+
+test("Escape leaves the manager open while a removal is being confirmed", async () => {
+  fakeCore(library);
+  render(<App />);
+  await screen.findByText("40 items");
+  const manager = openManager();
+  fireEvent.click(
+    within(manager).getByRole("button", { name: "Remove Pictures from library" }),
+  );
+  expect(
+    screen.getByRole("dialog", { name: "Remove “Pictures” from Lightfolder?" }),
+  ).toBeInTheDocument();
+
+  fireEvent.keyDown(window, { key: "Escape" });
+
+  expect(screen.queryByRole("dialog", { name: /Remove “Pictures”/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Folder manager" })).toBeInTheDocument();
+});
+
+test("the manager stays closed when the index cannot be opened", async () => {
+  mockIPC((command) => {
+    if (command === "get_library") throw new Error("the index is damaged");
+    if (command === "get_settings") return {};
+    return { name: "Lightfolder", version: "9.8.7" };
+  });
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Folder manager" });
+  expect(button).toBeDisabled();
+});

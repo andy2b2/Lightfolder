@@ -26,6 +26,7 @@ import {
 } from "./core";
 import DuplicatesView from "./DuplicatesView";
 import FolderList from "./FolderList";
+import FolderManager from "./FolderManager";
 import MoveDialog, { type PendingMove } from "./MoveDialog";
 import BatchDialog from "./BatchDialog";
 import ExportDialog from "./ExportDialog";
@@ -125,6 +126,7 @@ function Window({ saved }: { saved: Settings }) {
   const [pendingRotate, setPendingRotate] = useState<{ ids: number[]; turn: Turn } | null>(null);
   const [pendingExport, setPendingExport] = useState<number[] | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
   const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
   const [sortKey, setSortKey] = useState(() =>
     SORTS.some(({ key }) => key === saved.sort)
@@ -238,6 +240,8 @@ function Window({ saved }: { saved: Settings }) {
 
   const onCancelRemove = useCallback(() => setRemoving(null), []);
   const onCloseAbout = useCallback(() => setAboutShown(false), []);
+  const onCloseManager = useCallback(() => setManagerOpen(false), []);
+  const onDismissNotice = useCallback(() => setNotice(null), []);
 
   const filesFoundSoFar = libraryFolders.reduce(
     (count, { scan }) =>
@@ -249,6 +253,14 @@ function Window({ saved }: { saved: Settings }) {
   return (
     <div className="app">
       <header className="toolbar">
+        <button
+          type="button"
+          onClick={() => setManagerOpen(true)}
+          disabled={library === null}
+          title="See every folder you added, and whether it is watched or was added once."
+        >
+          Folder manager
+        </button>
         <button
           type="button"
           className="primary"
@@ -456,8 +468,8 @@ function Window({ saved }: { saved: Settings }) {
             <div className="empty-state">
               <h1>No folders yet</h1>
               <p>
-                Choose “Add folder” to pick a folder of photos and videos. Its
-                subfolders are included.
+                Choose “Add folder”, or open “Folder manager”, to pick a folder
+                of photos and videos. Its subfolders are included.
               </p>
             </div>
           ) : viewError !== null ? (
@@ -642,6 +654,20 @@ function Window({ saved }: { saved: Settings }) {
             setPendingRename(null);
             tell(sentence);
           }}
+        />
+      )}
+      {managerOpen && library && (
+        <FolderManager
+          folders={libraryFolders}
+          adding={adding}
+          notice={notice}
+          escapeCloses={removing === null}
+          onAdd={onAddFolder}
+          onClose={onCloseManager}
+          onSetWatch={onSetWatch}
+          onRescan={onRescan}
+          onRemove={setRemoving}
+          onDismissNotice={onDismissNotice}
         />
       )}
       {removing && (
