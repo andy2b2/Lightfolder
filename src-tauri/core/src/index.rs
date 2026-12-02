@@ -127,6 +127,11 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX items_marked_hidden ON items (id) WHERE hidden = 1;
     CREATE INDEX folders_marked_hidden ON folders (id) WHERE hidden = 1;
     ",
+    // Version 8: a folder whose marks could not be written beside it. The
+    // marks stay in the index, and the folder list says so.
+    "
+    ALTER TABLE folders ADD COLUMN marks_unwritten INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;

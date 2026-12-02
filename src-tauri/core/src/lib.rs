@@ -9,6 +9,7 @@ pub mod disk;
 pub mod index;
 pub mod library;
 pub mod listing;
+pub mod marks;
 pub mod media;
 pub mod memory;
 pub mod metadata;

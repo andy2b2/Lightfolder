@@ -47,6 +47,8 @@ export interface LibraryFolder {
    * checked every 15 minutes. Absent in older snapshots.
    */
   pace?: "live" | "timed";
+  /** A star or a hide could not be written into the folder. */
+  marksInIndexOnly?: boolean;
   scan: ScanStatus;
   folders: Folder[];
 }

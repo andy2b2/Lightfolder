@@ -105,6 +105,9 @@ pub struct LibraryFolderSnapshot {
     /// "live" while the app is open, or "timed" (every 15 minutes) on a
     /// network share. The window uses this only when the folder is watched.
     pub pace: String,
+    /// A star or a hide could not be written into the folder, so it lives
+    /// in the index only.
+    pub marks_in_index_only: bool,
     pub scan: ScanSnapshot,
     /// The folders at or below this one that have photos or videos directly
     /// inside, in path order.
@@ -303,49 +306,63 @@ impl Library {
     pub fn snapshot(&self) -> Result<LibrarySnapshot> {
         type FolderRow = (i64, i64, String, i64, i64);
         type LibraryRow = (i64, String, i64, i64);
-        type Rows = (Vec<LibraryRow>, Vec<FolderRow>, HashMap<i64, FolderDate>);
+        type Rows = (
+            Vec<LibraryRow>,
+            Vec<FolderRow>,
+            HashMap<i64, FolderDate>,
+            HashSet<i64>,
+        );
         let latest_believed = latest_believable_date();
-        let (library_rows, folder_rows, dates): Rows = self.index.read(|connection| {
-            let library_rows = connection
-                .prepare(
-                    "SELECT id, path, watch, offline FROM library_folders
+        let (library_rows, folder_rows, dates, unwritten): Rows =
+            self.index.read(|connection| {
+                let library_rows = connection
+                    .prepare(
+                        "SELECT id, path, watch, offline FROM library_folders
                      ORDER BY path COLLATE NOCASE",
-                )?
-                .query_map([], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            let folder_rows = connection
-                .prepare(
-                    "SELECT library_folder_id, id, rel_path, item_count, hidden FROM folders
+                    )?
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                let folder_rows = connection
+                    .prepare(
+                        "SELECT library_folder_id, id, rel_path, item_count, hidden FROM folders
                          WHERE item_count > 0 ORDER BY rel_path COLLATE NOCASE",
-                )?
-                .query_map([], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            // Every item's date, folder by folder. Two numbers per
-            // item, so this stays quick for a large library.
-            let mut dates: HashMap<i64, FolderDate> = HashMap::new();
-            let mut find = connection.prepare(&format!(
-                "SELECT folder_id, {} FROM items",
-                crate::views::item_date_sql()
-            ))?;
-            let mut rows = find.query([])?;
-            while let Some(row) = rows.next()? {
-                dates
-                    .entry(row.get(0)?)
-                    .or_default()
-                    .add(row.get(1)?, latest_believed);
-            }
-            Ok((library_rows, folder_rows, dates))
-        })?;
+                    )?
+                    .query_map([], |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                // Every item's date, folder by folder. Two numbers per
+                // item, so this stays quick for a large library.
+                let mut dates: HashMap<i64, FolderDate> = HashMap::new();
+                let mut find = connection.prepare(&format!(
+                    "SELECT folder_id, {} FROM items",
+                    crate::views::item_date_sql()
+                ))?;
+                let mut rows = find.query([])?;
+                while let Some(row) = rows.next()? {
+                    dates
+                        .entry(row.get(0)?)
+                        .or_default()
+                        .add(row.get(1)?, latest_believed);
+                }
+                let mut unwritten = HashSet::new();
+                let mut find = connection.prepare(
+                    "SELECT DISTINCT library_folder_id FROM folders WHERE marks_unwritten = 1",
+                )?;
+                let mut rows = find.query([])?;
+                while let Some(row) = rows.next()? {
+                    unwritten.insert(row.get::<_, i64>(0)?);
+                }
+                Ok((library_rows, folder_rows, dates, unwritten))
+            })?;
 
         let mut folders_by_library: HashMap<i64, Vec<FolderSnapshot>> = HashMap::new();
         for (library_folder_id, id, rel_path, item_count, hidden) in folder_rows {
@@ -384,6 +401,7 @@ impl Library {
                     watch: watch != 0,
                     offline: offline != 0,
                     pace: watch::pace_for(Path::new(&path)).to_owned(),
+                    marks_in_index_only: unwritten.contains(&id),
                     scan,
                     folders,
                 }
@@ -641,31 +659,35 @@ impl Library {
             .unwrap_or_default()
     }
 
-    /// Stars or unstars the given items. Files on disk are not touched.
+    /// Stars or unstars the given items. The photo or video is not changed.
+    /// The folder's `.lightfolder.ini` is rewritten so the mark survives.
     pub fn set_starred(&self, ids: &[u32], starred: bool) -> Result<()> {
         self.set_item_mark("starred", ids, starred)
     }
 
-    /// Hides or shows the given items. Files on disk are not touched.
+    /// Hides or shows the given items. The photo or video is not changed.
     pub fn set_hidden(&self, ids: &[u32], hidden: bool) -> Result<()> {
         self.set_item_mark("hidden", ids, hidden)
     }
 
     fn set_item_mark(&self, column: &str, ids: &[u32], on: bool) -> Result<()> {
-        let ids: Vec<i64> = ids.iter().map(|id| i64::from(*id)).collect();
+        let stored: Vec<i64> = ids.iter().map(|id| i64::from(*id)).collect();
         let column = column.to_owned();
+        let writing = stored.clone();
         self.index.write(move |transaction| {
             let sql = format!("UPDATE items SET {column} = ?1 WHERE id = ?2");
-            for id in ids {
+            for id in writing {
                 transaction.execute(&sql, params![i64::from(on), id])?;
             }
             Ok(())
         })?;
+        self.rewrite_folders_of_items(&stored)?;
         (self.on_change)();
         Ok(())
     }
 
-    /// Hides or shows a folder and everything inside it. Nothing on disk changes.
+    /// Hides or shows a folder and everything inside it. Nothing inside a
+    /// photo or video is changed.
     pub fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<()> {
         self.index.write(move |transaction| {
             transaction.execute(
@@ -674,8 +696,86 @@ impl Library {
             )?;
             Ok(())
         })?;
+        self.rewrite_folder_file(folder_id)?;
         (self.on_change)();
         Ok(())
+    }
+
+    fn rewrite_folders_of_items(&self, ids: &[i64]) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let ids = ids.to_vec();
+        let folder_ids: Vec<i64> = self.index.read(|connection| {
+            let mut folder_ids = Vec::new();
+            let mut find =
+                connection.prepare_cached("SELECT folder_id FROM items WHERE id = ?1")?;
+            for id in ids {
+                if let Some(folder_id) = find.query_row([id], |row| row.get(0)).optional()?
+                    && !folder_ids.contains(&folder_id)
+                {
+                    folder_ids.push(folder_id);
+                }
+            }
+            Ok(folder_ids)
+        })?;
+        for folder_id in folder_ids {
+            self.rewrite_folder_file(folder_id)?;
+        }
+        Ok(())
+    }
+
+    /// Rewrites one folder's file from the index. A folder that is not a
+    /// directory, or that cannot be written, keeps its marks in the index
+    /// and is reported as such. No photo or video is opened.
+    fn rewrite_folder_file(&self, folder_id: i64) -> Result<()> {
+        let found: Option<(String, String, bool)> = self.index.read(|connection| {
+            connection
+                .query_row(
+                    "SELECT library_folders.path, folders.rel_path, folders.hidden
+                     FROM folders JOIN library_folders
+                       ON library_folders.id = folders.library_folder_id
+                     WHERE folders.id = ?1",
+                    [folder_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)),
+                )
+                .optional()
+        })?;
+        let Some((root, rel_path, folder_hidden)) = found else {
+            return Ok(());
+        };
+        let files: Vec<(String, bool, bool)> = self.index.read(|connection| {
+            let mut find = connection.prepare(
+                "SELECT name, starred, hidden FROM items
+                 WHERE folder_id = ?1 AND (starred = 1 OR hidden = 1)
+                 ORDER BY name COLLATE NOCASE",
+            )?;
+            let rows = find.query_map([folder_id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get::<_, i64>(1)? != 0,
+                    row.get::<_, i64>(2)? != 0,
+                ))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()
+        })?;
+        let directory = crate::marks::directory_of(Path::new(&root), &rel_path);
+        let marks = crate::marks::FolderMarks {
+            hidden: folder_hidden,
+            files,
+        };
+        let unwritten = if directory.is_dir() {
+            i64::from(crate::marks::write_marks(&directory, &marks).is_err())
+        } else {
+            1
+        };
+        self.index.write(move |transaction| {
+            transaction.execute(
+                "UPDATE folders SET marks_unwritten = ?1 WHERE id = ?2",
+                params![unwritten, folder_id],
+            )?;
+            Ok(())
+        })
     }
 
     /// Lists this folder again now.
@@ -807,6 +907,7 @@ impl Library {
         scan.files_found
             .fetch_add(batch_files as u64, Ordering::Relaxed);
         self.reconcile(library_folder_id, &summary.listed, &summary.failed, &seen)?;
+        self.rewrite_unwritten(library_folder_id)?;
 
         let finished_at_ms = now_ms();
         self.index.write(move |transaction| {
@@ -829,11 +930,46 @@ impl Library {
         })
     }
 
+    fn rewrite_unwritten(&self, library_folder_id: i64) -> Result<()> {
+        let folder_ids: Vec<i64> = self.index.read(|connection| {
+            let mut find = connection.prepare(
+                "SELECT id FROM folders
+                 WHERE library_folder_id = ?1 AND marks_unwritten = 1",
+            )?;
+            let rows = find.query_map([library_folder_id], |row| row.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()
+        })?;
+        for folder_id in folder_ids {
+            self.rewrite_folder_file(folder_id)?;
+        }
+        Ok(())
+    }
+
     /// Records the listings of several folders in one all-or-nothing step.
     fn save_batch(&self, library_folder_id: i64, batch: Vec<ScannedFolder>) -> Result<()> {
         if batch.is_empty() {
             return Ok(());
         }
+        // Marks are read before the index is written, and only for a folder
+        // that is already a directory. A photo is never opened to do this.
+        let root: String = self.index.read(|connection| {
+            connection.query_row(
+                "SELECT path FROM library_folders WHERE id = ?1",
+                [library_folder_id],
+                |row| row.get(0),
+            )
+        })?;
+        let incoming: Vec<crate::marks::FolderMarks> = batch
+            .iter()
+            .map(|folder| {
+                let directory = crate::marks::directory_of(Path::new(&root), &folder.rel_path);
+                if directory.is_dir() {
+                    crate::marks::read_marks(&directory)
+                } else {
+                    crate::marks::FolderMarks::default()
+                }
+            })
+            .collect();
         self.index.write(move |transaction| {
             let mut save_folder = transaction.prepare_cached(
                 "INSERT INTO folders (library_folder_id, rel_path, item_count, file_id)
@@ -858,7 +994,17 @@ impl Library {
                          WHEN size = excluded.size AND modified_ns = excluded.modified_ns
                          THEN duration_ms END",
             )?;
-            for folder in &batch {
+            let mut find_folder = transaction.prepare_cached(
+                "SELECT id FROM folders WHERE library_folder_id = ?1 AND rel_path = ?2",
+            )?;
+            let mut find_item = transaction
+                .prepare_cached("SELECT id FROM items WHERE folder_id = ?1 AND name = ?2")?;
+            for (folder, marks) in batch.iter().zip(incoming) {
+                let folder_existed: Option<i64> = find_folder
+                    .query_row(params![library_folder_id, folder.rel_path], |row| {
+                        row.get(0)
+                    })
+                    .optional()?;
                 // Fails, undoing the whole batch, if the library folder was
                 // removed while this scan was running.
                 let folder_id: i64 = save_folder.query_row(
@@ -870,7 +1016,21 @@ impl Library {
                     ],
                     |row| row.get(0),
                 )?;
+                // A folder file is read only when the folder is first added.
+                if folder_existed.is_none() && marks.hidden {
+                    transaction
+                        .execute("UPDATE folders SET hidden = 1 WHERE id = ?1", [folder_id])?;
+                }
                 for file in &folder.files {
+                    let from_file = marks.file(&file.name);
+                    let item_existed = if from_file.is_some() {
+                        find_item
+                            .query_row(params![folder_id, file.name], |row| row.get::<_, i64>(0))
+                            .optional()?
+                            .is_some()
+                    } else {
+                        true
+                    };
                     save_item.execute(params![
                         folder_id,
                         file.name,
@@ -879,6 +1039,15 @@ impl Library {
                         file.modified_ns,
                         file.file_id.map(|id| id as i64),
                     ])?;
+                    if let Some((starred, hidden)) = from_file
+                        && !item_existed
+                    {
+                        transaction.execute(
+                            "UPDATE items SET starred = ?1, hidden = ?2
+                                 WHERE folder_id = ?3 AND name = ?4",
+                            params![i64::from(starred), i64::from(hidden), folder_id, file.name],
+                        )?;
+                    }
                 }
             }
             Ok(())
@@ -1801,6 +1970,7 @@ mod tests {
                 watch: true,
                 offline: false,
                 pace: "live".into(),
+                marks_in_index_only: false,
                 scan: ScanSnapshot::Scanning { files_found: 2 },
                 folders: vec![FolderSnapshot {
                     id: 7,
@@ -1826,6 +1996,7 @@ mod tests {
                     "watch": true,
                     "offline": false,
                     "pace": "live",
+                    "marksInIndexOnly": false,
                     "scan": { "state": "scanning", "filesFound": 2 },
                     "folders": [{
                         "id": 7,

@@ -563,6 +563,14 @@ function paceNote(libraryFolder: LibraryFolder) {
   if (libraryFolder.pace === "live") {
     return <p className="scan-line">Watching live.</p>;
   }
+  if (libraryFolder.marksInIndexOnly) {
+    return (
+      <p className="scan-line">
+        Stars and hidden marks are kept in the index only. This folder could
+        not be written.
+      </p>
+    );
+  }
   return null;
 }
 

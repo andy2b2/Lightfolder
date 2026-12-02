@@ -315,6 +315,7 @@ fn push_name_sort_key(key: &mut Vec<u8>, name: &str) {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
 
     const BY_NAME: Sort = Sort {
@@ -666,6 +667,94 @@ mod tests {
         assert_eq!(names(&library, View::All, BY_NAME), ["a.jpg"]);
         assert!(library.item_details(&[ids[2]]).unwrap()[0].hidden);
         assert_eq!(fs::read(home.path().join("Photos/a.jpg")).unwrap(), before);
+    }
+
+    #[test]
+    fn a_star_survives_a_new_index_and_a_copied_folder() {
+        let (home, library) = library_with(&["a.jpg", "b.jpg"]);
+        let photos = home.path().join("Photos");
+        let ids = library.view_items(View::All, BY_NAME).unwrap();
+        let bytes = fs::read(photos.join("a.jpg")).unwrap();
+        library.set_starred(&[ids[0]], true).unwrap();
+        library.set_hidden(&[ids[1]], true).unwrap();
+        let ini = fs::read_to_string(photos.join(".lightfolder.ini")).unwrap();
+        assert!(ini.contains("[a.jpg]\nstar=yes\n"), "{ini}");
+        assert!(ini.contains("[b.jpg]\nhidden=yes\n"), "{ini}");
+        assert_eq!(fs::read(photos.join("a.jpg")).unwrap(), bytes);
+        drop(library);
+        fs::remove_file(home.path().join("index.db")).unwrap();
+        let _ = fs::remove_file(home.path().join("index.db-wal"));
+        let _ = fs::remove_file(home.path().join("index.db-shm"));
+
+        let again = Library::open(&home.path().join("index.db"), Arc::new(|| {})).unwrap();
+        again.add_folder(&photos).unwrap();
+        again.wait_for_scans();
+        let details = again
+            .item_details(&again.items_in_view(View::All, BY_NAME, true).unwrap())
+            .unwrap();
+        assert!(
+            details
+                .iter()
+                .any(|item| item.name == "a.jpg" && item.starred)
+        );
+        assert!(
+            details
+                .iter()
+                .any(|item| item.name == "b.jpg" && item.hidden)
+        );
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let copied = elsewhere.path().join("Holiday");
+        copy_folder(&photos, &copied);
+        let third = Library::open(&elsewhere.path().join("index.db"), Arc::new(|| {})).unwrap();
+        third.add_folder(&copied).unwrap();
+        third.wait_for_scans();
+        let details = third
+            .item_details(&third.items_in_view(View::All, BY_NAME, true).unwrap())
+            .unwrap();
+        assert!(
+            details
+                .iter()
+                .any(|item| item.name == "a.jpg" && item.starred)
+        );
+        assert!(
+            details
+                .iter()
+                .any(|item| item.name == "b.jpg" && item.hidden)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_written_keeps_the_mark_in_the_index() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, library) = library_with(&["a.jpg"]);
+        let photos = home.path().join("Photos");
+        let mode = fs::metadata(&photos).unwrap().permissions().mode();
+        let mut permissions = fs::metadata(&photos).unwrap().permissions();
+        permissions.set_mode(mode & !0o222);
+        fs::set_permissions(&photos, permissions).unwrap();
+        let id = library.view_items(View::All, BY_NAME).unwrap()[0];
+        library.set_starred(&[id], true).unwrap();
+        assert!(library.item_details(&[id]).unwrap()[0].starred);
+        assert!(library.snapshot().unwrap().library_folders[0].marks_in_index_only);
+        assert!(!photos.join(".lightfolder.ini").exists());
+        let mut permissions = fs::metadata(&photos).unwrap().permissions();
+        permissions.set_mode(mode);
+        fs::set_permissions(&photos, permissions).unwrap();
+    }
+
+    fn copy_folder(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let dest = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_folder(&entry.path(), &dest);
+            } else {
+                fs::copy(entry.path(), dest).unwrap();
+            }
+        }
     }
 
     fn names_showing(library: &Library, show_hidden: bool) -> Vec<String> {
