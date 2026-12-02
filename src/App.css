@@ -123,6 +123,31 @@ input[type="range"] {
   accent-color: var(--accent);
 }
 
+.filter-group {
+  display: flex;
+  gap: 2px;
+}
+
+.date-slider {
+  position: relative;
+  width: 160px;
+  height: 22px;
+}
+
+.date-slider input[type="range"] {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  margin: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.date-slider input[type="range"]::-webkit-slider-thumb {
+  pointer-events: auto;
+}
+
 .workspace {
   flex: 1;
   display: flex;

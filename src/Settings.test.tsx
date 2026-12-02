@@ -212,6 +212,9 @@ test("what the core kept is read leniently", () => {
     closedFolders: ["1/a", "1/b"],
     propertiesShown: false,
     showHidden: false,
+    media: null,
+    starredOnly: false,
+    geotaggedOnly: false,
   });
   // Text that is not what it should be.
   expect(

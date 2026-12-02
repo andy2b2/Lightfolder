@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getViewItems, type Sort, type View } from "./core";
+import { getViewItems, type Sort, type View, type ViewFilter } from "./core";
 
 /** The ordered item numbers of one view, and which view and sort they are for. */
 export interface LoadedView {
@@ -16,9 +16,15 @@ export interface ViewState {
 }
 
 /** Text that is different for every combination of view and sort order. */
-export function viewKey(view: View, sort: Sort): string {
+export function viewKey(view: View, sort: Sort, filter?: ViewFilter): string {
   const where = view.kind === "all" ? "all" : `folder ${view.folderId}`;
-  return `${where}, by ${sort.by}${sort.descending ? ", reversed" : ""}`;
+  const order = `${where}, by ${sort.by}${sort.descending ? ", reversed" : ""}`;
+  if (filter === undefined) return order;
+  const dates =
+    filter.fromMs === undefined && filter.toMs === undefined
+      ? ""
+      : ` ${filter.fromMs ?? ""}..${filter.toMs ?? ""}`;
+  return `${order}; ${filter.media}${filter.starredOnly ? " starred" : ""}${filter.geotaggedOnly ? " placed" : ""}${dates}`;
 }
 
 function sameItems(a: Uint32Array, b: Uint32Array): boolean {
@@ -45,15 +51,16 @@ export function useView(
   libraryChanges: number | null,
   refresh = 0,
   showHidden = false,
+  filter?: ViewFilter,
 ): ViewState {
   const [state, setState] = useState<ViewState>({ loaded: null, error: null });
-  const key = `${viewKey(view, sort)}:${showHidden ? "hidden" : "shown"}`;
+  const key = `${viewKey(view, sort, filter)}:${showHidden ? "hidden" : "shown"}`;
   const folderId = view.kind === "folder" ? view.folderId : null;
 
   useEffect(() => {
     if (libraryChanges === null) return;
     let stale = false;
-    getViewItems(view, sort, showHidden)
+    getViewItems(view, sort, showHidden, filter)
       .then((ids) => {
         if (stale) return;
         setState((previous) =>
@@ -68,7 +75,7 @@ export function useView(
     return () => {
       stale = true;
     };
-    // `key` stands in for `view` and `sort`, which are new objects each time.
+    // `key` stands in for `view`, `sort`, and `filter`, which are new objects each time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, libraryChanges, refresh, showHidden]);
 

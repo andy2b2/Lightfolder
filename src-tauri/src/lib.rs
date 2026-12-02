@@ -93,6 +93,7 @@ pub fn run() {
             commands::set_folder_hidden,
             commands::remove_library_folder,
             commands::get_view_items,
+            commands::get_view_date_span,
             commands::get_item_details,
             commands::request_thumbnails,
             commands::get_animation,

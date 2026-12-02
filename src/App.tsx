@@ -14,7 +14,12 @@ import {
   type LibraryFolder,
   type Sort,
   type View,
+  getViewDateSpan,
+  type DateSpan,
+  type MediaChoice,
+  type ViewFilter,
 } from "./core";
+import DateSlider from "./DateSlider";
 import FolderList from "./FolderList";
 import { countOf } from "./format";
 import Grid from "./Grid";
@@ -111,6 +116,12 @@ function Window({ saved }: { saved: Settings }) {
     saved.propertiesShown ?? true,
   );
   const [showHidden, setShowHidden] = useState(saved.showHidden);
+  const [media, setMedia] = useState<MediaChoice>(saved.media ?? "all");
+  const [starredOnly, setStarredOnly] = useState(saved.starredOnly);
+  const [geotaggedOnly, setGeotaggedOnly] = useState(saved.geotaggedOnly);
+  const [narrowed, setNarrowed] = useState<{ from: number; to: number } | null>(null);
+  const [narrowedFor, setNarrowedFor] = useState("all");
+  const [span, setSpan] = useState<DateSpan | null>(null);
   const [tileSize, setTileSize] = useState(() =>
     saved.tileSize === null
       ? TILE_SIZE.initial
@@ -130,6 +141,14 @@ function Window({ saved }: { saved: Settings }) {
       ? ALL_PHOTOS
       : openedView;
   const sort = (SORTS.find(({ key }) => key === sortKey) ?? SORTS[0]).sort;
+  const viewToken = view.kind === "folder" ? `folder ${view.folderId}` : "all";
+  const dates = narrowedFor === viewToken ? narrowed : null;
+  const filter: ViewFilter = {
+    media,
+    starredOnly,
+    geotaggedOnly,
+    ...(dates === null ? {} : { fromMs: dates.from, toMs: dates.to }),
+  };
   const { loaded, error: viewError } = useView(
     view,
     sort,
@@ -137,7 +156,24 @@ function Window({ saved }: { saved: Settings }) {
     // Dates change as files are read, and with them the order by date.
     sort.by === "date" ? details.version : 0,
     showHidden,
+    filter,
   );
+  useEffect(() => {
+    if (library === null) return;
+    let stale = false;
+    getViewDateSpan(view, showHidden, filter)
+      .then((next) => {
+        if (!stale) setSpan(next);
+      })
+      .catch(() => {
+        if (!stale) setSpan(null);
+      });
+    return () => {
+      stale = true;
+    };
+    // The view token stands in for `view`, and the filter's dates are not part of the span.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewToken, showHidden, media, starredOnly, geotaggedOnly, changes, library]);
   const ids = loaded?.ids;
 
   // Items that have left the view, because their folder was removed, cannot
@@ -240,6 +276,66 @@ function Window({ saved }: { saved: Settings }) {
             ))}
           </select>
         </label>
+        <div className="filter-group" role="group" aria-label="What to show">
+          {(
+            [
+              ["photos", "Photos"],
+              ["videos", "Videos"],
+              ["all", "All"],
+            ] as const
+          ).map(([choice, label]) => (
+            <button
+              key={choice}
+              type="button"
+              aria-pressed={media === choice}
+              onClick={() => {
+                setMedia(choice);
+                setViewId(null);
+                remember("media", choice);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          aria-pressed={starredOnly}
+          onClick={() => {
+            setStarredOnly(!starredOnly);
+            setViewId(null);
+            remember("starredOnly", !starredOnly);
+          }}
+        >
+          Starred
+        </button>
+        <button
+          type="button"
+          aria-pressed={geotaggedOnly}
+          onClick={() => {
+            setGeotaggedOnly(!geotaggedOnly);
+            setViewId(null);
+            remember("geotaggedOnly", !geotaggedOnly);
+          }}
+        >
+          Geotagged
+        </button>
+        {span !== null && span.latestMs > span.earliestMs && (
+          <DateSlider
+            earliest={span.earliestMs}
+            latest={span.latestMs}
+            from={dates?.from ?? span.earliestMs}
+            to={dates?.to ?? span.latestMs}
+            onChange={(next) => {
+              setNarrowedFor(viewToken);
+              if (next.from <= span.earliestMs && next.to >= span.latestMs) {
+                setNarrowed(null);
+              } else {
+                setNarrowed(next);
+              }
+            }}
+          />
+        )}
         <label className="toolbar-control">
           <input
             type="checkbox"
