@@ -234,6 +234,7 @@ test("explains when the index cannot be opened", async () => {
   expect(alert).toHaveTextContent("Lightfolder could not open its index");
   expect(alert).toHaveTextContent("the index is damaged");
   expect(screen.getByRole("button", { name: "Add folder" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Folder manager" })).toBeDisabled();
 });
 
 // FFmpeg's licence asks that the app says it is included, under which

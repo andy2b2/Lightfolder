@@ -60,16 +60,16 @@ You only do steps 3 and 4 once. To remove the app, drag it from Applications to 
 
 ### What you should see
 
-A window titled "Lightfolder" with an **Add folder** button at the top left and "No folders yet" in the middle.
+A window titled "Lightfolder" with **Folder manager** and **Add folder** at the top left and "No folders yet" in the middle.
 
-1. Click **Add folder** and pick a folder that holds photos or videos. Its subfolders are included.
+1. Click **Add folder**, or open **Folder manager** and click **Add folder** there, and pick a folder that holds photos or videos. Its subfolders are included.
 2. The list on the left fills with every folder that holds photos or videos, each with a count. The bottom-left corner shows the total. A folder of 50,000 files takes well under a second on a normal disk. The two buttons above the list choose how it is laid out (see "The folder list" below).
 3. The main area fills with a grid of tiles, one for each photo and video, with the file's name under each. Each thumbnail appears within a moment, the ones on screen first. Videos take a little longer than photos. **All photos** at the top of the list shows everything; click a folder to see only what is in it.
 4. While thumbnails for the rest of the library are being made, the bottom of the window says how far it has got and about how long is left, for example "Making thumbnails 8,120 of 51,204, about 10 minutes left". You can scroll anywhere meanwhile; whatever is on screen jumps the queue. The next time you open Lightfolder the thumbnails are there at once.
 5. At the same time Lightfolder reads the details stored inside each file: the date it was taken, the camera, and so on. The bottom of the window says "Reading details 8,120 of 51,204" while it does, with the time left if it goes on long enough to matter. Only a small part of each file is read, so this is far quicker than making thumbnails. The grid is in date order, and until a file has been read it is placed by the date it was last changed, so some tiles may move to their proper place while the reading goes on.
 6. Click a photo. The **Properties** panel on the right shows what is known about it (see below).
 7. Double-click a photo or a video. The original file opens in whichever program your computer uses for that kind of file, exactly as if you had double-clicked it in Explorer or Finder. Lightfolder does not play video itself. Press Enter or Space on a photo to see it fitted to the window instead; Esc goes back.
-8. To take a folder out of Lightfolder, click the **×** next to its name, on the line in bold that shows the folder you added, and confirm. This only makes Lightfolder forget the folder. Nothing on your disk is deleted or changed, and you can add the folder again at any time.
+8. **Folder manager**, in the top bar, lists every folder you added. Each row says whether that folder is watched (kept up to date: **Watching live**, or **Checking every 15 minutes** for a network folder) or was **Added once** (checked only when you add it or ask). From there you can add a folder, switch it between **Watch always** and **Scan once**, choose **Rescan now**, or remove it. The same controls also sit on the bold line for that folder in the list on the left. Removing a folder only makes Lightfolder forget it. Nothing on your disk is deleted or changed, and you can add the folder again at any time. A folder whose drive is missing says **Offline**, and nothing is removed from it.
 
 **The folder list.** Two buttons above it choose between two layouts. Lightfolder starts with **By date** and after that opens with the one you left it on.
 
