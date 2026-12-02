@@ -499,31 +499,25 @@ fn companion_files(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// One key for two names of the same file. The spelling is used only when
-/// the disk does not report an identity, so a case-sensitive disk can still
-/// hold both `photo.xmp` and `photo.XMP`.
+/// One key for two names of the same file. On Unix that is the file's own
+/// identity, so a case-sensitive disk can hold both spellings. On Windows
+/// the name, ignoring letter case, is the key.
 fn file_key(path: &Path) -> Option<String> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() {
         return None;
     }
-    file_id(&meta).or_else(|| {
-        path.file_name()
-            .map(|name| format!("name:{}", name.to_string_lossy().to_lowercase()))
-    })
-}
-
-#[cfg(unix)]
-fn file_id(meta: &fs::Metadata) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
-    Some(format!("id:{}:{}", meta.dev(), meta.ino()))
-}
-
-#[cfg(windows)]
-fn file_id(meta: &fs::Metadata) -> Option<String> {
-    use std::os::windows::fs::MetadataExt;
-    let index = meta.file_index();
-    (index != 0).then(|| format!("id:{}:{index}", meta.volume_serial_number()))
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("id:{}:{}", meta.dev(), meta.ino()))
+    }
+    // Windows reports no stable file identity without an unfinished
+    // language feature. The name, ignoring letter case, is the same key
+    // for `.xmp` and `.XMP` on the disks Windows uses.
+    #[cfg(windows)]
+    path.file_name()
+        .map(|name| format!("name:{}", name.to_string_lossy().to_lowercase()))
 }
 
 fn folder_name_ok(name: &str) -> bool {
