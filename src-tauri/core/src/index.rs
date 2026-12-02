@@ -132,6 +132,29 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE folders ADD COLUMN marks_unwritten INTEGER NOT NULL DEFAULT 0;
     ",
+    // Version 9: a file change is written down before the first file moves,
+    // so a crash can be finished or undone. Nothing on screen uses this yet.
+    "
+    CREATE TABLE operations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        state TEXT NOT NULL,
+        created_ms INTEGER NOT NULL
+    );
+
+    CREATE TABLE operation_steps (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        operation_id INTEGER NOT NULL REFERENCES operations (id),
+        position INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        from_path TEXT NOT NULL,
+        to_path TEXT NOT NULL,
+        temp_path TEXT,
+        size INTEGER NOT NULL,
+        modified_ns INTEGER NOT NULL,
+        note TEXT
+    );
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;
