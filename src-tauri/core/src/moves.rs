@@ -478,12 +478,20 @@ fn companion_files(path: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut found = Vec::new();
+    // `.xmp` and `.XMP` are one file on a disk that ignores letter case.
+    let mut seen = HashSet::new();
     for extra in ["xmp", "XMP", "aae", "AAE"] {
         for candidate in [
             directory.join(format!("{stem}.{extra}")),
             directory.join(format!("{name}.{extra}")),
         ] {
-            if candidate != path && ordinary_file(&candidate) && !found.contains(&candidate) {
+            if candidate == path {
+                continue;
+            }
+            let Some(key) = file_key(&candidate) else {
+                continue;
+            };
+            if seen.insert(key) {
                 found.push(candidate);
             }
         }
@@ -491,8 +499,31 @@ fn companion_files(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn ordinary_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+/// One key for two names of the same file. The spelling is used only when
+/// the disk does not report an identity, so a case-sensitive disk can still
+/// hold both `photo.xmp` and `photo.XMP`.
+fn file_key(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    file_id(&meta).or_else(|| {
+        path.file_name()
+            .map(|name| format!("name:{}", name.to_string_lossy().to_lowercase()))
+    })
+}
+
+#[cfg(unix)]
+fn file_id(meta: &fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    Some(format!("id:{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(meta: &fs::Metadata) -> Option<String> {
+    use std::os::windows::fs::MetadataExt;
+    let index = meta.file_index();
+    (index != 0).then(|| format!("id:{}:{index}", meta.volume_serial_number()))
 }
 
 fn folder_name_ok(name: &str) -> bool {
@@ -821,7 +852,11 @@ mod tests {
         };
         let shown = preview(&library.index, &ask).unwrap();
         assert!(shown.blocked.is_none(), "{}", shown.sentence);
-        assert!(shown.sentence.contains("1 file, and 1 companion file"));
+        assert!(
+            shown.sentence.contains("1 file, and 1 companion file"),
+            "{}",
+            shown.sentence
+        );
         assert!(shown.sentence.contains("from Lisbon to Skiing"));
         assert!(shown.sentence.contains("will be renamed"));
         let done = commit(&library.index, &ask).unwrap();
