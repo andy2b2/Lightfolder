@@ -1,21 +1,23 @@
 :root {
-  color-scheme: light dark;
+  /* Light, like classic Picasa. The window does not follow a dark system
+     appearance: that was making the whole window dark on Windows. */
+  color-scheme: light;
 
-  --background: #f6f7f9;
-  --surface: #ffffff;
-  --border: #dfe3e8;
+  --background: #ffffff;
+  --surface: #f3f5f8;
+  --border: #d3d8e0;
   --text: #1c2128;
   --text-muted: #5c6672;
-  --accent: #2563c9;
+  --accent: #2b6cb0;
   --accent-text: #ffffff;
-  --hover: #eceff3;
+  --hover: #e6ebf1;
   --danger: #b3261e;
-  --placeholder: #e3e7ec;
-  --selected: #d7e5fb;
+  --placeholder: #e4e8ee;
+  --selected: #d4e4f8;
   --button-top: #ffffff;
-  --button-bottom: #e4e9ee;
-  --button-edge: #c5ccd4;
-  --button-shine: rgb(255 255 255 / 90%);
+  --button-bottom: #e1e6ed;
+  --button-edge: #b4bec9;
+  --button-shine: rgb(255 255 255 / 95%);
 
   font-family:
     system-ui,
@@ -26,26 +28,6 @@
   line-height: 1.5;
   color: var(--text);
   background: var(--background);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #16191d;
-    --surface: #1e2227;
-    --border: #2f353d;
-    --text: #e6e9ed;
-    --text-muted: #9aa4b0;
-    --accent: #4f9cf5;
-    --accent-text: #0d1117;
-    --hover: #2a2f36;
-    --danger: #f2b8b5;
-    --placeholder: #2a2f36;
-    --selected: #1f3a5f;
-    --button-top: #2c333b;
-    --button-bottom: #1a1f25;
-    --button-edge: #3d4651;
-    --button-shine: rgb(255 255 255 / 16%);
-  }
 }
 
 html,
@@ -70,7 +52,7 @@ body {
 button {
   font: inherit;
   color: inherit;
-  padding: 5px 12px;
+  padding: 4px 8px;
   border: 1px solid var(--button-edge);
   border-radius: 6px;
   background: linear-gradient(to bottom, var(--button-top), var(--button-bottom));
@@ -113,11 +95,13 @@ button.primary:hover:not(:disabled) {
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  border-bottom: 1px solid var(--button-edge);
+  background: linear-gradient(to bottom, #fbfcfd, #e4e9ef);
+  box-shadow: inset 0 1px 0 #fff;
 }
 
 .toolbar-control {
@@ -135,14 +119,87 @@ select {
   font: inherit;
   color: var(--text);
   padding: 4px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--button-edge);
   border-radius: 6px;
-  background: var(--surface);
+  background: linear-gradient(to bottom, var(--button-top), var(--button-bottom));
+  box-shadow:
+    inset 0 1px 0 var(--button-shine),
+    0 1px 1px rgb(0 0 0 / 10%);
 }
 
+.size-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  margin-left: auto;
+  color: #4d5966;
+}
+
+.size-icon {
+  display: block;
+  flex-shrink: 0;
+  fill: currentColor;
+}
+
+.size-icon-large {
+  fill: currentColor;
+}
+
+.size-icon-large rect {
+  fill: none;
+}
+
+/* A beveled track and thumb, with a small grid at one end and one large
+   picture at the other, as Picasa's size slider has. */
 input[type="range"] {
-  width: 140px;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 104px;
+  height: 18px;
+  margin: 0;
+  background: transparent;
   accent-color: var(--accent);
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border: 1px solid var(--button-edge);
+  border-radius: 4px;
+  background: linear-gradient(to bottom, #cfd6de, #f4f7fa);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 20%);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 1px solid #8d98a6;
+  border-radius: 50%;
+  background: linear-gradient(to bottom, #ffffff, #d5dde6);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgb(0 0 0 / 28%);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 6px;
+  border: 1px solid var(--button-edge);
+  border-radius: 4px;
+  background: linear-gradient(to bottom, #cfd6de, #f4f7fa);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 20%);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 1px solid #8d98a6;
+  border-radius: 50%;
+  background: linear-gradient(to bottom, #ffffff, #d5dde6);
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 1px 2px rgb(0 0 0 / 28%);
 }
 
 .filter-group {
@@ -314,6 +371,11 @@ input[type="range"] {
   white-space: nowrap;
 }
 
+/* A folder with photos added or changed since it was last opened. */
+.folder[data-changed="true"] .folder-name {
+  font-weight: 700;
+}
+
 .folder-count {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
@@ -369,6 +431,7 @@ input[type="range"] {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  background: var(--background);
 }
 
 .properties {
@@ -506,6 +569,7 @@ button[aria-pressed="true"] {
   overflow-x: hidden;
   overflow-y: scroll;
   outline: none;
+  background: var(--background);
 }
 
 .grid-space {
@@ -530,7 +594,9 @@ button[aria-pressed="true"] {
   display: flex;
   flex-direction: column;
   align-items: center;
-  contain: strict;
+  /* Layout and style stay inside the tile. Paint is not contained, so the
+     thumbnail's shadow can sit in the gap around it. */
+  contain: layout style;
 }
 
 .tile-picture {
@@ -539,9 +605,13 @@ button[aria-pressed="true"] {
   width: var(--tile-size);
   height: var(--tile-size);
   border: 3px solid transparent;
-  border-radius: 6px;
+  border-radius: 2px;
   background: var(--placeholder);
   background-clip: padding-box;
+  /* A soft shadow so the thumbnail sits above the white background. */
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 22%),
+    0 2px 5px rgb(0 0 0 / 14%);
 }
 
 /* The thumbnail: the whole photo, fitted inside the square. The neutral
@@ -651,25 +721,9 @@ button[aria-pressed="true"] {
   fill: #fff;
 }
 
-.tile-name {
-  width: var(--tile-size);
-  height: 22px;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 22px;
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .tile.selected .tile-picture {
   border-color: var(--accent);
   background-color: var(--selected);
-}
-
-.tile.selected .tile-name {
-  color: var(--text);
 }
 
 .grid:focus-visible .tile.cursor .tile-picture {
@@ -679,18 +733,20 @@ button[aria-pressed="true"] {
 
 .status-bar {
   display: flex;
+  align-items: center;
   gap: 16px;
   min-height: 18px;
-  padding: 6px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--surface);
+  padding: 4px 12px;
+  border-top: 1px solid var(--button-edge);
+  background: linear-gradient(to bottom, #f7f8fa, #e6ebf1);
+  box-shadow: inset 0 1px 0 #fff;
   color: var(--text-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
 .status-version {
-  margin-left: auto;
+  margin-left: 10px;
 }
 
 /* A button that reads as a link: "About" in the status bar, and the web
@@ -992,6 +1048,7 @@ button.link:active:not(:disabled) {
   flex-direction: column;
   background: #111;
   color: #f2f2f2;
+  color-scheme: dark;
   outline: none;
 }
 

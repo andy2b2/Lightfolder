@@ -28,6 +28,12 @@ export interface Folder {
    * clock was set wrong, are passed over.
    */
   dateMs: number | null;
+  /**
+   * The newest modified time of a file in this folder, in nanoseconds, as
+   * the index has it. Absent in a snapshot from before this was sent, which
+   * counts as 0. Nothing is opened to learn it.
+   */
+  modifiedNs?: number;
   /** This folder is hidden, and so is everything inside it. */
   hidden?: boolean;
 }

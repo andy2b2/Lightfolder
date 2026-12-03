@@ -47,13 +47,13 @@ test("the height covers every row, including a short last one", () => {
 
 test("only the rows in and near the window are on screen", () => {
   const layout = layoutGrid(548, 50_000, 100);
-  // A 600-pixel window at the very top shows rows 0 to 4.
-  expect(itemsOnScreen(layout, 0, 600, 0)).toEqual({ first: 0, end: 25 });
-  expect(itemsOnScreen(layout, 0, 600, 2)).toEqual({ first: 0, end: 35 });
+  // A 600-pixel window at the very top shows rows 0 to 5.
+  expect(itemsOnScreen(layout, 0, 600, 0)).toEqual({ first: 0, end: 30 });
+  expect(itemsOnScreen(layout, 0, 600, 2)).toEqual({ first: 0, end: 40 });
   // Scrolled so that row 1,000 is at the top.
   const top = 1_000 * CELL + TILE_GAP;
-  expect(itemsOnScreen(layout, top, 600, 0)).toEqual({ first: 5_000, end: 5_025 });
-  expect(itemsOnScreen(layout, top, 600, 2)).toEqual({ first: 4_990, end: 5_035 });
+  expect(itemsOnScreen(layout, top, 600, 0)).toEqual({ first: 5_000, end: 5_030 });
+  expect(itemsOnScreen(layout, top, 600, 2)).toEqual({ first: 4_990, end: 5_040 });
   // At the very end, nothing past the last item.
   const end = layout.contentHeight - 600;
   expect(itemsOnScreen(layout, end, 600, 2).end).toBe(50_000);
@@ -71,14 +71,16 @@ test("the number of tiles built does not grow with the size of the view", () => 
     return range.end - range.first;
   };
   expect(built(50_000)).toBe(built(500_000));
-  expect(built(500_000)).toBeLessThan(250);
+  // Shorter rows, with no name under the picture, fit a few more tiles.
+  // Still a windowful, not the whole library.
+  expect(built(500_000)).toBeLessThan(280);
 });
 
 test("scrolls just far enough to bring an item fully into the window", () => {
   const layout = layoutGrid(548, 50_000, 100);
   // Item 0 is visible at the top: no move.
   expect(topToReveal(layout, 0, 0, 600)).toBe(0);
-  // Row 5 starts at 5 * CELL + 8 = 658, below a 600-pixel window: its
+  // Row 5 starts below a 600-pixel window: its
   // bottom edge is brought to the bottom of the window.
   expect(topToReveal(layout, 25, 0, 600)).toBe(6 * CELL + TILE_GAP - 600);
   // Row 2, with the window further down: its top edge goes to the top.
@@ -109,9 +111,9 @@ test("the arrow keys move by one tile or one row and stop at the edges", () => {
 
 test("Page Up and Page Down move by a window of rows, staying in the column", () => {
   const layout = layoutGrid(548, 50_000, 100);
-  // A 600-pixel window holds 4 whole rows of 130 pixels.
-  expect(moveFrom(layout, 7, "pageDown", 600)).toBe(27);
-  expect(moveFrom(layout, 27, "pageUp", 600)).toBe(7);
+  // A 600-pixel window holds 5 whole rows of 108 pixels.
+  expect(moveFrom(layout, 7, "pageDown", 600)).toBe(32);
+  expect(moveFrom(layout, 32, "pageUp", 600)).toBe(7);
   expect(moveFrom(layout, 7, "pageUp", 600)).toBe(2);
   expect(moveFrom(layout, 49_992, "pageDown", 600)).toBe(49_997);
 });

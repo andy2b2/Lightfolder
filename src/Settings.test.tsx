@@ -68,7 +68,7 @@ const sortsAskedFor = (core: FakeCore) =>
 const remembered = (core: FakeCore, name: string): unknown =>
   name in core.settings ? JSON.parse(core.settings[name]) : undefined;
 
-test("the first time, the window opens the usual way and nothing is written", async () => {
+test("the first time, the window opens the usual way", async () => {
   const { core, list } = await openApp();
 
   expect(sortBox()).toHaveValue("date-oldest");
@@ -76,7 +76,18 @@ test("the first time, the window opens the usual way and nothing is written", as
   expect(propertiesButton()).toHaveAttribute("aria-pressed", "true");
   expect(propertiesPanel()).toBeInTheDocument();
   expect(listing(list, "By date")).toHaveAttribute("aria-pressed", "true");
-  expect(callsTo(core, "remember_setting")).toEqual([]);
+  // The folders are noted as they stand, so later changes can be bold.
+  // The usual choices are not written until they are changed.
+  await waitFor(() =>
+    expect(remembered(core, "seenFolders")).toEqual({
+      "11": "6:0",
+      "12": "6:0",
+      "13": "4:0",
+    }),
+  );
+  expect(remembered(core, "sort")).toBeUndefined();
+  expect(remembered(core, "tileSize")).toBeUndefined();
+  expect(remembered(core, "propertiesShown")).toBeUndefined();
 });
 
 test("the window opens as it was left", async () => {
@@ -133,7 +144,10 @@ test("dragging the size slider is written once, when it comes to rest", async ()
   }
 
   await waitFor(() => expect(remembered(core, "tileSize")).toBe(200));
-  expect(callsTo(core, "remember_setting")).toHaveLength(1);
+  const sizeWrites = callsTo(core, "remember_setting").filter(
+    ([, args]) => (args as { name: string }).name === "tileSize",
+  );
+  expect(sizeWrites).toHaveLength(1);
 });
 
 test("a change made just before the window closes is not lost", async () => {
@@ -143,7 +157,15 @@ test("a change made just before the window closes is not lost", async () => {
   window.dispatchEvent(new Event("pagehide"));
 
   // Written at once, without waiting for the usual moment to pass.
+  // The folder note was already waiting, and goes out in the same breath.
   expect(callsTo(core, "remember_setting")).toEqual([
+    [
+      "remember_setting",
+      {
+        name: "seenFolders",
+        value: '{"11":"6:0","12":"6:0","13":"4:0"}',
+      },
+    ],
     ["remember_setting", { name: "sort", value: '"name-a-z"' }],
   ]);
 });
@@ -215,6 +237,7 @@ test("what the core kept is read leniently", () => {
     media: null,
     starredOnly: false,
     geotaggedOnly: false,
+    seenFolders: null,
   });
   // Text that is not what it should be.
   expect(

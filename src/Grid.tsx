@@ -594,8 +594,10 @@ interface TileProps {
 }
 
 /**
- * One tile: the item's thumbnail with the file's name under it. Until the
- * thumbnail arrives, and for files that have none, it is a neutral square
+ * One tile: the item's thumbnail, with no file name under it. The name is
+ * still the tile's label, for someone who cannot see the picture, and it
+ * is shown in the properties panel. Until the thumbnail arrives, and for
+ * files that have none, it is a neutral square
  * of the same size, so nothing ever moves. A video carries a badge in the
  * corner: a play triangle and, once it is known, how long the video lasts.
  * A file that went online only after its thumbnail was made keeps the
@@ -736,7 +738,6 @@ const Tile = memo(function Tile({
           </span>
         )}
       </div>
-      <div className="tile-name">{name ?? "\u00a0"}</div>
     </div>
   );
 });

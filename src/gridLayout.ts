@@ -4,8 +4,11 @@
 
 /** Space between tiles, and around the edge of the grid. */
 export const TILE_GAP = 8;
-/** Room under each tile's picture for the file name. */
-export const CAPTION_HEIGHT = 22;
+/**
+ * Room under each tile's picture. File names are not shown under
+ * thumbnails, so this is 0 and a row is only the picture plus the gap.
+ */
+export const CAPTION_HEIGHT = 0;
 
 /**
  * The tallest scrolling area the grid asks the browser for, in pixels.
