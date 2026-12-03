@@ -462,6 +462,40 @@ test("closing a folder of a long tree keeps the rows below it in step", async ()
   expect(rowNames(list)).toHaveLength(40);
 });
 
+test("a folder with a new or changed photo is bold until it is opened", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  const skiing = () =>
+    within(list).getByRole("button", { name: /^2018 Skiing/ });
+  expect(skiing()).not.toHaveAttribute("data-changed");
+
+  core.library = {
+    ...core.library,
+    libraryFolders: core.library.libraryFolders.map((libraryFolder, index) =>
+      index === 0
+        ? {
+            ...libraryFolder,
+            folders: libraryFolder.folders.map((entry) =>
+              entry.id === 11
+                ? { ...entry, itemCount: entry.itemCount + 1 }
+                : entry,
+            ),
+          }
+        : libraryFolder,
+    ),
+  };
+  await act(() => emit("library-changed"));
+
+  await waitFor(() => expect(skiing()).toHaveAttribute("data-changed", "true"));
+  expect(
+    within(list).getByRole("button", { name: /^2019 Lisbon/ }),
+  ).not.toHaveAttribute("data-changed");
+
+  fireEvent.click(skiing());
+  await waitFor(() => expect(skiing()).not.toHaveAttribute("data-changed"));
+});
+
 test("a watched folder says whether it is live or checked on a timer", async () => {
   fakeCore({
     ...library,

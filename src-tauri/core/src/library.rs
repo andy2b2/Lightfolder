@@ -127,6 +127,12 @@ pub struct FolderSnapshot {
     /// Dates in the future, from a camera whose clock was set wrong, are
     /// passed over (see `FolderDate`).
     pub date_ms: Option<i64>,
+    /// The newest modified time of a file in this folder, in nanoseconds,
+    /// as the index already has it. Nothing is opened to find it. The
+    /// window remembers this, with the count, and bolds the folder when
+    /// either has changed since the folder was last opened. 0 when the
+    /// folder has no files.
+    pub modified_ns: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -313,10 +319,11 @@ impl Library {
             Vec<LibraryRow>,
             Vec<FolderRow>,
             HashMap<i64, FolderDate>,
+            HashMap<i64, i64>,
             HashSet<i64>,
         );
         let latest_believed = latest_believable_date();
-        let (library_rows, folder_rows, dates, unwritten): Rows =
+        let (library_rows, folder_rows, dates, newest_modified, unwritten): Rows =
             self.index.read(|connection| {
                 let library_rows = connection
                     .prepare(
@@ -342,19 +349,28 @@ impl Library {
                         ))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
-                // Every item's date, folder by folder. Two numbers per
-                // item, so this stays quick for a large library.
+                // Every item's date, and the newest modified time in its
+                // folder. Three numbers per item, so this stays quick for a
+                // large library. The modified time is already in the index;
+                // the file is not opened.
                 let mut dates: HashMap<i64, FolderDate> = HashMap::new();
+                let mut newest_modified: HashMap<i64, i64> = HashMap::new();
                 let mut find = connection.prepare(&format!(
-                    "SELECT folder_id, {} FROM items",
+                    "SELECT folder_id, {}, modified_ns FROM items",
                     crate::views::item_date_sql()
                 ))?;
                 let mut rows = find.query([])?;
                 while let Some(row) = rows.next()? {
+                    let folder_id: i64 = row.get(0)?;
                     dates
-                        .entry(row.get(0)?)
+                        .entry(folder_id)
                         .or_default()
                         .add(row.get(1)?, latest_believed);
+                    let modified_ns: i64 = row.get(2)?;
+                    newest_modified
+                        .entry(folder_id)
+                        .and_modify(|newest| *newest = (*newest).max(modified_ns))
+                        .or_insert(modified_ns);
                 }
                 let mut unwritten = HashSet::new();
                 let mut find = connection.prepare(
@@ -364,7 +380,7 @@ impl Library {
                 while let Some(row) = rows.next()? {
                     unwritten.insert(row.get::<_, i64>(0)?);
                 }
-                Ok((library_rows, folder_rows, dates, unwritten))
+                Ok((library_rows, folder_rows, dates, newest_modified, unwritten))
             })?;
 
         let mut folders_by_library: HashMap<i64, Vec<FolderSnapshot>> = HashMap::new();
@@ -378,6 +394,7 @@ impl Library {
                     item_count: item_count.max(0) as u64,
                     hidden: hidden != 0,
                     date_ms: dates.get(&id).and_then(FolderDate::date),
+                    modified_ns: newest_modified.get(&id).copied().unwrap_or(0),
                 });
         }
 
@@ -1796,6 +1813,41 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_carries_the_newest_modified_time_of_its_files() {
+        use std::collections::HashMap;
+
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        library.add_folder(&fixture.photos).unwrap();
+        library.wait_for_scans();
+
+        let from_index: HashMap<String, i64> = library
+            .index
+            .read(|connection| {
+                connection
+                    .prepare(
+                        "SELECT rel_path, MAX(modified_ns) FROM items
+                         JOIN folders ON folders.id = items.folder_id
+                         GROUP BY folders.id",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
+            .unwrap();
+
+        let snapshot = library.snapshot().unwrap();
+        for folder in &snapshot.library_folders[0].folders {
+            assert_eq!(
+                folder.modified_ns,
+                from_index[folder.rel_path.as_str()],
+                "{}",
+                folder.rel_path
+            );
+            assert!(folder.modified_ns > 0, "{}", folder.rel_path);
+        }
+    }
+
+    #[test]
     fn the_index_records_each_file() {
         let fixture = Fixture::new();
         let library = fixture.open();
@@ -2229,6 +2281,7 @@ mod tests {
                     item_count: 3,
                     hidden: false,
                     date_ms: Some(1_552_399_509_000),
+                    modified_ns: 1_552_399_509_000_000_000,
                 }],
             }],
         };
@@ -2255,6 +2308,7 @@ mod tests {
                         "itemCount": 3,
                         "hidden": false,
                         "dateMs": 1_552_399_509_000i64,
+                        "modifiedNs": 1_552_399_509_000_000_000i64,
                     }],
                 }],
             })

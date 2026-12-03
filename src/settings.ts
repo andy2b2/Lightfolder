@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getSettings, rememberSetting } from "./core";
+import { readSeenFolders, type SeenFolders } from "./folderSeen";
 
 /**
  * How the window was left the last time, to open the same way. Anything
@@ -25,6 +26,11 @@ export interface Settings {
   starredOnly: boolean;
   /** Only items with a place. */
   geotaggedOnly: boolean;
+  /**
+   * The count and newest modified time of each folder the last time it was
+   * accepted. `null` until the library has been noted once.
+   */
+  seenFolders: SeenFolders | null;
 }
 
 export const NOTHING_REMEMBERED: Settings = {
@@ -37,6 +43,7 @@ export const NOTHING_REMEMBERED: Settings = {
   media: null,
   starredOnly: false,
   geotaggedOnly: false,
+  seenFolders: null,
 };
 
 /** A change is written this long after the last one, not on every step. */
@@ -62,6 +69,7 @@ export function readSettings(saved: Record<string, string>): Settings {
   const media = read("media");
   const starredOnly = read("starredOnly");
   const geotaggedOnly = read("geotaggedOnly");
+  const seenFolders = read("seenFolders");
   return {
     tileSize:
       typeof tileSize === "number" && Number.isFinite(tileSize)
@@ -79,6 +87,7 @@ export function readSettings(saved: Record<string, string>): Settings {
     media: media === "photos" || media === "videos" || media === "all" ? media : null,
     starredOnly: starredOnly === true,
     geotaggedOnly: geotaggedOnly === true,
+    seenFolders: readSeenFolders(seenFolders),
   };
 }
 

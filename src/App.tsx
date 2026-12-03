@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import AboutDialog from "./AboutDialog";
 import {
   addFolder,
@@ -34,6 +34,13 @@ import RotateDialog from "./RotateDialog";
 import DeleteDialog from "./DeleteDialog";
 import RenameDialog from "./RenameDialog";
 import { countOf } from "./format";
+import {
+  acknowledgeFolder,
+  baselineFolders,
+  changedFolderIds,
+  folderById,
+  type SeenFolders,
+} from "./folderSeen";
 import Grid from "./Grid";
 import Viewer from "./Viewer";
 import PropertiesPanel from "./PropertiesPanel";
@@ -86,6 +93,9 @@ const SORTS: { key: string; label: string; sort: Sort }[] = [
 
 /** The one empty list, so that what the folder list is given stays the same. */
 const NO_FOLDERS: LibraryFolder[] = [];
+
+/** No folder is bold until the library has been noted. */
+const NO_CHANGED_FOLDERS = new Set<number>();
 
 /** Thumbnail sizes the slider offers, in pixels. */
 const TILE_SIZE = { smallest: 96, largest: 320, step: 8, initial: 160 };
@@ -145,6 +155,9 @@ function Window({ saved }: { saved: Settings }) {
       ? TILE_SIZE.initial
       : nearestTileSize(saved.tileSize),
   );
+  const [seenFolders, setSeenFolders] = useState<SeenFolders | null>(
+    saved.seenFolders,
+  );
   const [selection, setSelection] = useState<Selection>(NO_SELECTION);
   /** The item shown full-window, or null. Kept by its number, so a re-sort stays on it. */
   const [viewId, setViewId] = useState<number | null>(null);
@@ -188,6 +201,35 @@ function Window({ saved }: { saved: Settings }) {
     setSelection(NO_SELECTION);
     setViewId(null);
   }, []);
+
+  // The first library the window is shown is noted as already seen, so an
+  // existing library does not turn bold all at once. After that, a folder
+  // is bold until it is opened. The open folder is kept up to date, so
+  // photos that arrive while it is open are not marked as unseen. Adjusted
+  // while rendering, the same way a selection is kept inside the view.
+  if (library !== null && seenFolders === null) {
+    const noted = baselineFolders(library);
+    setSeenFolders(noted);
+    remember("seenFolders", noted);
+  } else if (
+    library !== null &&
+    seenFolders !== null &&
+    view.kind === "folder"
+  ) {
+    const folder = folderById(library, view.folderId);
+    if (folder) {
+      const next = acknowledgeFolder(seenFolders, folder);
+      if (next !== seenFolders) {
+        setSeenFolders(next);
+        remember("seenFolders", next);
+      }
+    }
+  }
+
+  const changedFolders = useMemo(() => {
+    if (library === null || seenFolders === null) return NO_CHANGED_FOLDERS;
+    return changedFolderIds(library, seenFolders);
+  }, [library, seenFolders]);
 
   async function onAddFolder() {
     setNotice(null);
@@ -373,22 +415,6 @@ function Window({ saved }: { saved: Settings }) {
         >
           Properties
         </button>
-        <label className="toolbar-control">
-          Size
-          <input
-            type="range"
-            aria-label="Thumbnail size"
-            min={TILE_SIZE.smallest}
-            max={TILE_SIZE.largest}
-            step={TILE_SIZE.step}
-            value={tileSize}
-            onChange={(event) => {
-              const size = Number(event.target.value);
-              setTileSize(size);
-              remember("tileSize", size);
-            }}
-          />
-        </label>
       </header>
 
       <div className="workspace">
@@ -397,6 +423,7 @@ function Window({ saved }: { saved: Settings }) {
             libraryFolders={libraryFolders}
             totalItems={library?.totalItems ?? 0}
             view={view}
+            changedFolders={changedFolders}
             startListing={saved.folderList}
             startClosed={saved.closedFolders}
             onOpen={onOpenView}
@@ -582,6 +609,57 @@ function Window({ saved }: { saved: Settings }) {
             {thumbnailProgress.left && `, ${thumbnailProgress.left}`}
           </span>
         )}
+        <div className="size-control">
+          <svg
+            className="size-icon"
+            viewBox="0 0 16 16"
+            width="16"
+            height="16"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <title>Smaller thumbnails</title>
+            <rect x="0.5" y="0.5" width="6.5" height="6.5" rx="0.8" />
+            <rect x="9" y="0.5" width="6.5" height="6.5" rx="0.8" />
+            <rect x="0.5" y="9" width="6.5" height="6.5" rx="0.8" />
+            <rect x="9" y="9" width="6.5" height="6.5" rx="0.8" />
+          </svg>
+          <input
+            type="range"
+            aria-label="Thumbnail size"
+            min={TILE_SIZE.smallest}
+            max={TILE_SIZE.largest}
+            step={TILE_SIZE.step}
+            value={tileSize}
+            onChange={(event) => {
+              const size = Number(event.target.value);
+              setTileSize(size);
+              remember("tileSize", size);
+            }}
+          />
+          <svg
+            className="size-icon size-icon-large"
+            viewBox="0 0 22 16"
+            width="22"
+            height="16"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <title>Larger thumbnails</title>
+            <rect
+              x="0.8"
+              y="0.8"
+              width="20.4"
+              height="14.4"
+              rx="1.4"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+            <circle cx="6.2" cy="5.4" r="1.5" />
+            <path d="M2.4 13.2 7.2 8.6l2.8 2.6 3.6-3.8 5.6 5.8z" />
+          </svg>
+        </div>
         <span className="status-version">
           {appInfo ? `Version ${appInfo.version}` : ""}
         </span>

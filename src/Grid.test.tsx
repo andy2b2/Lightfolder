@@ -117,14 +117,15 @@ test("items come in name order, in every folder at once", async () => {
 test("scrolling shows the tiles for that part of the view, to the very end", async () => {
   const { grid } = await openApp();
 
-  // 12,500 rows of 190 pixels. Row 6,000 starts 1,140,008 pixels down.
-  scrollTo(grid, 6_000 * 190 + 8);
+  // 12,500 rows of 168 pixels (a 160-pixel picture and the gap; no name).
+  // Row 6,000 starts just after the 8-pixel edge.
+  scrollTo(grid, 6_000 * 168 + 8);
   await waitForNames();
   expect(tile(24_001)).toBeInTheDocument();
   expect(tileNames()).not.toContain("IMG_0001.jpg");
   expect(tiles().length).toBeLessThan(50);
 
-  scrollTo(grid, 12_500 * 190 + 8 - 600);
+  scrollTo(grid, 12_500 * 168 + 8 - 600);
   await waitForNames();
   // Videos are named MOV_, which sorts after every IMG_.
   expect(tile(50_000)).toHaveAttribute("aria-label", "MOV_49980.mp4, video");
@@ -279,7 +280,7 @@ test("End jumps to the last item and scrolls it into view; Home goes back", asyn
   fireEvent.keyDown(grid, { key: "End" });
   await waitForNames();
   expect(tile(50_000)).toHaveAttribute("aria-selected", "true");
-  expect(grid.scrollTop).toBe(12_500 * 190 + 8 - 600);
+  expect(grid.scrollTop).toBe(12_500 * 168 + 8 - 600);
 
   fireEvent.keyDown(grid, { key: "Home" });
   await waitForNames();
@@ -312,7 +313,7 @@ test("Ctrl+A selects everything in the view, and Escape lets go", async () => {
 
 test("the size slider makes tiles bigger or smaller and keeps the place", async () => {
   const { grid } = await openApp();
-  scrollTo(grid, 6_000 * 190 + 8);
+  scrollTo(grid, 6_000 * 168 + 8);
   await waitForNames();
   expect(tile(24_001)).toBeInTheDocument();
 
@@ -321,11 +322,11 @@ test("the size slider makes tiles bigger or smaller and keeps the place", async 
   });
   await waitForNames();
 
-  // 96-pixel tiles: 7 across, in rows of 126 pixels.
+  // 96-pixel tiles: 7 across, in rows of 104 pixels.
   expect(grid.style.getPropertyValue("--tile-size")).toBe("96px");
   expect(tile(24_002).style.transform).not.toBe(tile(24_001).style.transform);
   // Item 24,001 was at the top left. Its row is still the top one.
-  expect(grid.scrollTop).toBe(Math.floor(24_000 / 7) * 126);
+  expect(grid.scrollTop).toBe(Math.floor(24_000 / 7) * 104);
   expect(tile(24_001)).toBeInTheDocument();
 });
 
@@ -501,7 +502,7 @@ test("a photo's tile loads its thumbnail from the core, and a video's does not",
   await waitFor(() =>
     expect(imageOf(photo)).toHaveAttribute("src", "thumb://localhost/9?v=1"),
   );
-  // Nothing about the tile says "picture of…": the name is under it.
+  // Nothing about the tile says "picture of…": the name is its label, not a caption.
   expect(imageOf(photo)).toHaveAttribute("alt", "");
   // The neutral square stays until the picture has really loaded.
   expect(photo.querySelector(".tile-picture")).not.toHaveClass("has-image");
@@ -524,8 +525,8 @@ test("the core is told which tiles are on screen, which are near, and the open f
   expect(first.folderId).toBeNull();
   expect(new Set([...first.visible, ...first.nearby]).size).toBe(32);
 
-  // Row 1,001 exactly at the top: each row is 190 pixels, after an 8 pixel edge.
-  scrollTo(grid, 190 * 1000 + 8);
+  // Row 1,001 exactly at the top: each row is 168 pixels, after an 8 pixel edge.
+  scrollTo(grid, 168 * 1000 + 8);
   await waitFor(() =>
     expect(thumbnailRequests(core).length).toBeGreaterThan(1),
   );
@@ -551,7 +552,7 @@ test("a tile that scrolls out of the grid lets go of its picture", async () => {
   );
   const image = grid.querySelector("img")!;
 
-  scrollTo(grid, 190 * 1000 + 8);
+  scrollTo(grid, 168 * 1000 + 8);
 
   // The old tile is gone from the window, and no longer holds a picture
   // for the web engine to keep in memory.
@@ -873,7 +874,7 @@ test("a tile that stops playing lets go of its film", async () => {
     const film = filmOf(tile(1))!;
     expect(film).toHaveAttribute("src", expect.stringContaining("anim://"));
 
-    scrollTo(grid, 190 * 1000 + 8);
+    scrollTo(grid, 168 * 1000 + 8);
 
     await waitFor(() => expect(film.isConnected).toBe(false));
     expect(film).not.toHaveAttribute("src");
@@ -898,7 +899,7 @@ test("only so many moving pictures play at once, and one that scrolls away gives
     expect(positionsPlaying()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
     // One row down: the top row leaves, and a new row comes in.
-    scrollTo(grid, 190 + 8);
+    scrollTo(grid, 168 + 8);
     await waitFor(() => expect(imageOf(tile(20))).not.toBeNull());
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
 
@@ -908,7 +909,7 @@ test("only so many moving pictures play at once, and one that scrolls away gives
     ]);
 
     // Far away, where nothing was playing: the places are all free again.
-    scrollTo(grid, 190 * 1000 + 8);
+    scrollTo(grid, 168 * 1000 + 8);
     await waitFor(() => expect(imageOf(tile(4_001))).not.toBeNull());
     expect(playingTiles()).toHaveLength(0);
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
@@ -950,7 +951,7 @@ test("a moving picture in the rows kept ready off screen does not play until it 
     await pass(WAIT_BEFORE_PLAYING_MS * 3);
     expect(playingTiles()).toHaveLength(0);
 
-    scrollTo(grid, 190 + 8);
+    scrollTo(grid, 168 + 8);
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
     expect(positionsPlaying()).toEqual([17, 18, 19, 20]);
 

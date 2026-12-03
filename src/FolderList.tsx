@@ -49,6 +49,8 @@ interface FolderListProps {
   totalItems: number;
   /** The view the grid is showing, which is marked in the list. */
   view: View;
+  /** Folders with photos added or changed since they were last opened. */
+  changedFolders: ReadonlySet<number>;
   /** How the list was laid out last time, or `null` for the usual way. */
   startListing: Listing | null;
   /** The folders of the tree that were closed last time, by their keys. */
@@ -80,6 +82,7 @@ export default memo(function FolderList({
   libraryFolders,
   totalItems,
   view,
+  changedFolders,
   startListing,
   startClosed,
   onOpen,
@@ -154,6 +157,7 @@ export default memo(function FolderList({
         <FoldersByDate
           libraryFolders={listed}
           openFolderId={openFolderId}
+          changedFolders={changedFolders}
           onOpen={openFolder}
           onRemove={onRemove}
           onSetWatch={onSetWatch}
@@ -174,6 +178,7 @@ export default memo(function FolderList({
             <FolderTree
               libraryFolder={libraryFolder}
               openFolderId={openFolderId}
+              changedFolders={changedFolders}
               closed={closed}
               onOpen={openFolder}
               onToggle={toggle}
@@ -191,6 +196,7 @@ export default memo(function FolderList({
 interface FoldersByDateProps {
   libraryFolders: LibraryFolder[];
   openFolderId: number | null;
+  changedFolders: ReadonlySet<number>;
   onOpen: (folder: Folder) => void;
   onRemove: (libraryFolder: LibraryFolder) => void;
   onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
@@ -203,6 +209,7 @@ interface FoldersByDateProps {
 function FoldersByDate({
   libraryFolders,
   openFolderId,
+  changedFolders,
   onOpen,
   onRemove,
   onSetWatch,
@@ -238,6 +245,7 @@ function FoldersByDate({
                 <FolderButton
                   listed={listed}
                   open={listed.folder.id === openFolderId}
+                  changed={changedFolders.has(listed.folder.id)}
                   onOpen={onOpen}
                   onHide={onHideFolder}
                   onDropItems={onDropItems}
@@ -255,6 +263,7 @@ function FoldersByDate({
 interface FolderTreeProps {
   libraryFolder: LibraryFolder;
   openFolderId: number | null;
+  changedFolders: ReadonlySet<number>;
   closed: ReadonlySet<string>;
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
@@ -266,6 +275,7 @@ interface FolderTreeProps {
 function FolderTree({
   libraryFolder,
   openFolderId,
+  changedFolders,
   closed,
   onOpen,
   onToggle,
@@ -287,6 +297,9 @@ function FolderTree({
           row={row}
           expanded={row.node.children.length > 0 && !closed.has(row.node.key)}
           open={row.node.folder?.id === openFolderId}
+          changed={
+            row.node.folder !== null && changedFolders.has(row.node.folder.id)
+          }
           onOpen={onOpen}
           onToggle={onToggle}
           onHideFolder={onHideFolder}
@@ -304,6 +317,8 @@ interface TreeRowContentProps {
   expanded: boolean;
   /** Whether the grid is showing this folder. */
   open: boolean;
+  /** Photos were added or changed since this folder was last opened. */
+  changed: boolean;
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
   onHideFolder: (folderId: number, hidden: boolean) => void;
@@ -315,6 +330,7 @@ function TreeRowContent({
   row: { node, depth },
   expanded,
   open,
+  changed,
   onOpen,
   onToggle,
   onHideFolder,
@@ -360,6 +376,7 @@ function TreeRowContent({
       <FolderButton
         listed={{ folder: node.folder, name: node.name, path: node.path }}
         open={open}
+        changed={changed}
         onOpen={onOpen}
         onHide={onHideFolder}
         onDropItems={onDropItems}
@@ -455,6 +472,8 @@ interface FolderButtonProps {
   listed: ListedFolder;
   /** Whether the grid is showing this folder. */
   open: boolean;
+  /** Photos were added or changed since this folder was last opened. */
+  changed: boolean;
   onOpen: (folder: Folder) => void;
   onHide: (folderId: number, hidden: boolean) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
@@ -464,6 +483,7 @@ interface FolderButtonProps {
 function FolderButton({
   listed,
   open,
+  changed,
   onOpen,
   onHide,
   onDropItems,
@@ -510,6 +530,12 @@ function FolderButton({
         className="folder"
         draggable
         aria-current={open ? "true" : undefined}
+        data-changed={changed ? "true" : undefined}
+        aria-description={
+          changed
+            ? "New or changed photos since this folder was last opened"
+            : undefined
+        }
         onClick={() => onOpen(listed.folder)}
         onDragStart={onDragStart}
       >
