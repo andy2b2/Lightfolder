@@ -773,6 +773,7 @@ button.link:active:not(:disabled) {
 .dialog-backdrop {
   position: fixed;
   inset: 0;
+  z-index: 40;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1122,6 +1123,7 @@ button.link:active:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: center;
+  background: #111;
 }
 
 .viewer-photo,
@@ -1135,6 +1137,9 @@ button.link:active:not(:disabled) {
 .viewer-photo {
   position: relative;
   z-index: 1;
+  border: 0;
+  box-shadow: none;
+  background: #111;
 }
 
 .viewer-placeholder {
@@ -1221,15 +1226,6 @@ button.link:active:not(:disabled) {
 .folder-row .folder {
   flex: 1;
   min-width: 0;
-}
-
-.folder-hide {
-  flex: none;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  padding: 0 4px;
 }
 
 .duplicates {

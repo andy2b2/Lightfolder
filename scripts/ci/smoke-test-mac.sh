@@ -262,10 +262,12 @@ try_the_menu() {
     "$work/input" key escape wait 500 key escape wait 500
   fi
 
-  # Double-clicking the tile must open the original file in the app this
-  # Mac uses for that kind of file, as double-clicking it in Finder does.
-  # Told by a window of another app appearing; where Finder said which
-  # file the tile is, it must be the app this Mac opens that file with.
+  # Double-clicking a photo opens it fitted to the window. It must not
+  # start another app. Right then moves to the next photo, and Escape
+  # returns to the grid. Open, the first item of the right-click menu,
+  # then opens the original file in the app this Mac uses for that kind
+  # of file. Told by a window of another app appearing; where Finder said
+  # which file the tile is, it must be the app this Mac opens that file with.
   local windows_before windows_now opened="" opened_by="" expected_app="" opened_file=""
   swiftc -O scripts/ci/mac-default-app.swift -o "$work/default-app"
   [ -z "$original" ] || expected_app=$("$work/default-app" "$original" || true)
@@ -275,6 +277,15 @@ try_the_menu() {
   }
   windows_before=$(windows_of_apps)
   "$work/input" click "$across" "$down" wait 900 doubleclick "$across" "$down"
+  sleep 3
+  picture double-click-opened-the-full-view.png
+  opened=$(comm -13 <(echo "$windows_before") <(windows_of_apps) | sed 's/^[0-9]* //' | grep -vix 'lightfolder' || true)
+  if [ -n "$opened" ]; then
+    fail "Double-clicking a photo started another app ($opened). It should open the photo in Lightfolder."
+  fi
+  pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself when a tile was double-clicked."
+  "$work/input" key right wait 400 key escape wait 500
+  "$work/input" rightclick "$across" "$down" wait 500 key home wait 200 key return
   for _ in $(seq 1 120); do
     windows_now=$(windows_of_apps)
     # The apps that have gained a window, Lightfolder aside.
@@ -288,7 +299,7 @@ try_the_menu() {
     sleep 0.5
   done
   sleep 3
-  picture double-click-opened-the-original.png
+  picture open-opened-the-original.png
   pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself when a tile was double-clicked."
   if [ -z "$opened_by" ]; then
     echo "Windows before the double-click:" >&2
@@ -296,21 +307,21 @@ try_the_menu() {
     echo "Windows a minute after it:" >&2
     echo "$windows_now" >&2
     if [ -n "$expected_app" ]; then
-      fail "Double-clicking the tile of $original opened no window of $expected_app, the app this Mac opens that file with. Apps that gained a window: ${opened:-none}."
+      fail "Open on the tile of $original opened no window of $expected_app, the app this Mac opens that file with. Apps that gained a window: ${opened:-none}."
     fi
-    fail "Double-clicking a tile opened no window of another app."
+    fail "Open on a tile opened no window of another app."
   fi
   # Which file the app has open, if this Mac lets a script ask.
   opened_file=$(within 15 osascript -e "tell application \"$opened_by\" to get path of front document" 2>/dev/null || true)
   if [ -n "$original" ] && [ -n "$opened_file" ] && [ "$opened_file" != "$original" ] && [ "/private$opened_file" != "$original" ] && [ "$opened_file" != "/private$original" ]; then
-    fail "Double-clicking the tile of $original had $opened_by open $opened_file instead."
+    fail "Open on the tile of $original had $opened_by open $opened_file instead."
   fi
   if [ -n "$original" ] && [ -n "$opened_file" ]; then
-    note "Double-clicking the tile of $(basename "$original") opened the original file in $opened_by, the app this Mac opens that kind of file with ($opened_by says the file it has open is $opened_file)"
+    note "Open on the tile of $(basename "$original") opened the original file in $opened_by, the app this Mac opens that kind of file with ($opened_by says the file it has open is $opened_file)"
   elif [ -n "$original" ]; then
-    note "Double-clicking the tile of $(basename "$original") opened a window of $opened_by, the app this Mac opens that kind of file with (see the picture; this Mac did not let the script ask $opened_by which file it has open)"
+    note "Open on the tile of $(basename "$original") opened a window of $opened_by, the app this Mac opens that kind of file with (see the picture; this Mac did not let the script ask $opened_by which file it has open)"
   else
-    note "Double-clicking a tile opened a window of $opened_by (see the picture); Finder had not said which file the tile is, so the script could not check that it is the app for that file"
+    note "Open on a tile opened a window of $opened_by (see the picture); Finder had not said which file the tile is, so the script could not check that it is the app for that file"
   fi
   within 15 osascript -e "tell application \"$opened_by\" to quit" >/dev/null 2>&1 || true
   sleep 1

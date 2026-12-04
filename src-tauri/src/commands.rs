@@ -400,8 +400,10 @@ pub enum ExportResult {
 }
 
 /// Asks for a folder and writes a smaller JPEG of each selected photo into
-/// it. Videos are skipped. A name already there is left alone. The originals
-/// are only read.
+/// it. An ordinary video is skipped. A Live Photo's `.mov`, or another
+/// short `.mov`, is saved as a JPEG of its first frame. A name already
+/// there is left alone. The originals are only read. An online-only file
+/// is not opened.
 #[tauri::command(async)]
 pub fn export_photos(
     window: Window,
@@ -448,7 +450,7 @@ pub fn export_photos(
                 total: 1,
             },
         );
-        if source.video || source.offline {
+        if source.offline || (source.video && !source.live_photo) {
             skipped += 1;
             continue;
         }
@@ -722,6 +724,73 @@ pub fn open_with(state: State<'_, AppState>, id: u32) -> Result<(), String> {
         })
 }
 
+/// One program the Open with menu can offer. `token` is sent back to start
+/// it; it is not shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenWithProgram {
+    pub name: String,
+    pub token: String,
+}
+
+/// Programs for this kind of file, from the extension alone. The file is
+/// not opened.
+#[tauri::command(async)]
+pub fn programs_for_item(
+    state: State<'_, AppState>,
+    id: u32,
+) -> Result<Vec<OpenWithProgram>, String> {
+    let file = library(&state)?
+        .item_file(id)
+        .map_err(|error| error.to_string())?;
+    let Some((_, path)) = file else {
+        return Err("It is no longer in the library.".into());
+    };
+    Ok(reveal::programs_for(&path)
+        .into_iter()
+        .map(|program| OpenWithProgram {
+            name: program.name,
+            token: program.token,
+        })
+        .collect())
+}
+
+/// Opens the file in one program from `programs_for_item`. A token that was
+/// not offered is refused. Starting the program is the user's own doing.
+#[tauri::command(async)]
+pub fn open_with_program(state: State<'_, AppState>, id: u32, token: String) -> Result<(), String> {
+    let file = library(&state)?
+        .item_file(id)
+        .map_err(|error| error.to_string())?;
+    let Some((kind, path)) = file else {
+        return Err("It is no longer in the library.".into());
+    };
+    if !path.is_file() {
+        return Err(format!("{} is no longer there.", path.display()));
+    }
+    match reveal::open_with_listed_program(&path, &token) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("That program is not offered for this file.".into()),
+        Err(error) => {
+            eprintln!("could not open {} with {token}: {error}", path.display());
+            Err(could_not_open(kind))
+        }
+    }
+}
+
+/// The file's path, as the file manager would show it, so it can be copied.
+/// The file is not opened.
+#[tauri::command]
+pub fn item_path(state: State<'_, AppState>, id: u32) -> Result<String, String> {
+    let file = library(&state)?
+        .item_file(id)
+        .map_err(|error| error.to_string())?;
+    let Some((_, path)) = file else {
+        return Err("It is no longer in the library.".into());
+    };
+    Ok(reveal::path_to_show(&path))
+}
+
 fn could_not_open(kind: MediaKind) -> String {
     match kind {
         MediaKind::Video => "No program on this computer could be started to play it. Check that one is set to open this kind of video.",
@@ -980,6 +1049,29 @@ fn with_the_originals_ending(chosen: PathBuf, extension: Option<&str>) -> PathBu
     name.push(".");
     name.push(extension);
     chosen.with_file_name(name)
+}
+
+/// Opens a folder in Explorer or Finder, so the folder's own contents are
+/// what you see. The folder is not read. Named by its folder number: the
+/// window never names a path.
+#[tauri::command(async)]
+pub fn show_folder(state: State<'_, AppState>, folder_id: i64) -> Result<(), String> {
+    let Some(path) = library(&state)?
+        .folder_directory(folder_id)
+        .map_err(|error| error.to_string())?
+    else {
+        return Err("That folder is no longer in the library.".into());
+    };
+    // The name is only checked to exist. Nothing inside the folder is opened,
+    // so an online-only photo is not downloaded. Showing the folder is your
+    // own action, as with Show in Explorer on a file.
+    if std::fs::symlink_metadata(&path).is_err() {
+        return Err(format!("{} is no longer there.", path.display()));
+    }
+    reveal::open_folder(&path).map_err(|error| {
+        eprintln!("could not show {}: {error}", path.display());
+        format!("{} could not be started.", reveal::FILE_MANAGER)
+    })
 }
 
 /// Opens the folder a photo or video is in, in Explorer or Finder, with

@@ -5,12 +5,18 @@ export interface TileMenuItem {
   /** Shown, but choosing it does nothing. */
   disabled?: boolean;
   onChoose: () => void;
+  /** A menu that opens beside this item. */
+  children?: TileMenuItem[];
+  /** Called when that menu is opened, so its contents can be filled in. */
+  onExpand?: () => void;
 }
 
 interface TileMenuProps {
   /** Where the pointer was, in the window. */
   x: number;
   y: number;
+  /** What the menu is for, read by someone who cannot see it. */
+  label?: string;
   items: TileMenuItem[];
   /**
    * Set when the items cannot be used, with the reason. The items are then
@@ -30,11 +36,23 @@ const MARGIN = 4;
  * moved as needed to fit in the window, and closes when something is
  * chosen, on Escape, and on a click or a scroll anywhere else.
  */
-export default function TileMenu({ x, y, items, unavailable, note = null, onClose }: TileMenuProps) {
+export default function TileMenu({
+  x,
+  y,
+  items,
+  unavailable,
+  note = null,
+  onClose,
+  label = "For this item",
+}: TileMenuProps) {
   const menu = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState({ left: x, top: y });
   /** The item the keyboard is on, or -1 before any key. */
   const [active, setActive] = useState(-1);
+  /** Which item's submenu is open, if one is. */
+  const [submenu, setSubmenu] = useState<number | null>(null);
+  const [submenuPlace, setSubmenuPlace] = useState({ left: x, top: y });
+  const rows = useRef<(HTMLDivElement | null)[]>([]);
 
   useLayoutEffect(() => {
     const element = menu.current;
@@ -67,8 +85,30 @@ export default function TileMenu({ x, y, items, unavailable, note = null, onClos
 
   function choose(item: TileMenuItem) {
     if (unavailable !== null || item.disabled) return;
+    if (item.children && item.children.length > 0) return;
     onClose();
     item.onChoose();
+  }
+
+  function openSubmenu(index: number) {
+    const item = items[index];
+    const row = rows.current[index];
+    if (!item?.children || item.children.length === 0 || !row) {
+      setSubmenu(null);
+      return;
+    }
+    const area = row.getBoundingClientRect();
+    const width = 220;
+    const left =
+      area.right + width + MARGIN > window.innerWidth && area.left - width > MARGIN
+        ? area.left - width
+        : area.right;
+    setSubmenuPlace({
+      left,
+      top: Math.max(MARGIN, Math.min(area.top, window.innerHeight - MARGIN)),
+    });
+    setSubmenu(index);
+    item.onExpand?.();
   }
 
   function onKeyDown(event: React.KeyboardEvent) {
@@ -89,18 +129,30 @@ export default function TileMenu({ x, y, items, unavailable, note = null, onClos
     } else if (event.key === "End") {
       event.preventDefault();
       setActive(items.length - 1);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (active >= 0) openSubmenu(active);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      setSubmenu(null);
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      if (active >= 0) choose(items[active]);
+      if (active >= 0) {
+        const item = items[active];
+        if (item.children && item.children.length > 0) openSubmenu(active);
+        else choose(item);
+      }
     }
   }
+
+  const childItems = submenu !== null ? items[submenu]?.children : undefined;
 
   return (
     <div
       ref={menu}
       className="menu"
       role="menu"
-      aria-label="For this item"
+      aria-label={label}
       tabIndex={-1}
       style={place}
       onKeyDown={onKeyDown}
@@ -109,16 +161,51 @@ export default function TileMenu({ x, y, items, unavailable, note = null, onClos
       {items.map((item, index) => (
         <div
           key={item.label}
-          className={index === active ? "menu-item active" : "menu-item"}
+          ref={(element) => {
+            rows.current[index] = element;
+          }}
+          className={
+            index === active || index === submenu ? "menu-item active" : "menu-item"
+          }
           role="menuitem"
+          aria-haspopup={item.children ? "menu" : undefined}
+          aria-expanded={item.children ? index === submenu : undefined}
           aria-disabled={unavailable !== null || item.disabled === true}
-          onMouseEnter={() => setActive(index)}
-          onMouseLeave={() => setActive(-1)}
-          onClick={() => choose(item)}
+          onMouseEnter={() => {
+            setActive(index);
+            if (item.children && item.children.length > 0) openSubmenu(index);
+            else setSubmenu(null);
+          }}
+          onClick={() => {
+            if (item.children && item.children.length > 0) openSubmenu(index);
+            else choose(item);
+          }}
         >
           {item.label}
+          {item.children && item.children.length > 0 ? " ›" : ""}
         </div>
       ))}
+      {childItems && (
+        <div
+          className="menu menu-sub"
+          role="menu"
+          aria-label={items[submenu ?? 0]?.label}
+          style={submenuPlace}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          {childItems.map((item) => (
+            <div
+              key={item.label}
+              className="menu-item"
+              role="menuitem"
+              aria-disabled={unavailable !== null || item.disabled === true}
+              onClick={() => choose(item)}
+            >
+              {item.label}
+            </div>
+          ))}
+        </div>
+      )}
       {unavailable !== null && <div className="menu-note">{unavailable}</div>}
       {note !== null && <div className="menu-note">{note}</div>}
     </div>

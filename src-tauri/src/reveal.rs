@@ -244,6 +244,388 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Opens the folder itself in the file manager, so its contents are what
+/// you see. The folder is not read by Lightfolder.
+#[cfg(windows)]
+pub fn open_folder(path: &Path) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let plain = plain_windows_path(&path.to_string_lossy());
+    let explorer = std::env::var_os("SystemRoot")
+        .map(|windows| Path::new(&windows).join("explorer.exe"))
+        .filter(|explorer| explorer.is_file())
+        .unwrap_or_else(|| "explorer.exe".into());
+    Command::new(explorer)
+        .raw_arg(explorer_folder_argument(&plain))
+        .spawn()
+        .map(drop)
+}
+
+/// Opens the folder in Finder.
+#[cfg(target_os = "macos")]
+pub fn open_folder(path: &Path) -> io::Result<()> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(path)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("open ended with {status}")))
+    }
+}
+
+/// Lightfolder is not released for Linux; this is for working on it there.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn open_folder(path: &Path) -> io::Result<()> {
+    open::that_detached(path)
+}
+
+/// What Explorer is given to open a folder: the path in quotation marks,
+/// and not `/select`, which would show the parent with the folder selected.
+#[cfg(any(windows, test))]
+fn explorer_folder_argument(path: &str) -> String {
+    format!("\"{}\"", plain_windows_path(path))
+}
+
+/// A program offered for this kind of file. `token` is sent back by the
+/// window and checked against a fresh list before that program is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    pub name: String,
+    pub token: String,
+}
+
+/// Programs that open this kind of file, from the extension alone. The file
+/// is not opened, so an online-only file is not downloaded.
+pub fn programs_for(path: &Path) -> Vec<Program> {
+    let Some(extension) = plain_extension(path) else {
+        return Vec::new();
+    };
+    programs_for_extension(&extension)
+}
+
+/// Starts `token` on `file` only when `token` is one of the programs just
+/// offered for that kind of file. `Ok(false)` means it was not offered.
+pub fn open_with_listed_program(file: &Path, token: &str) -> io::Result<bool> {
+    if !programs_for(file)
+        .iter()
+        .any(|program| program.token == token)
+    {
+        return Ok(false);
+    }
+    start_listed_program(token, file)?;
+    Ok(true)
+}
+
+/// The path as the file manager would show it, for copying.
+pub fn path_to_show(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        plain_windows_path(&path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+/// The file's ending, when it is a short plain word. Anything else is
+/// refused, so it cannot be used to build a registry path or a script.
+fn plain_extension(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?;
+    if (1..=16).contains(&extension.len())
+        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    {
+        Some(extension.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// The program named at the start of a shell open command, when it is an
+/// `.exe` path and not a Windows helper such as rundll32.
+#[cfg(any(windows, test))]
+fn exe_from_command(command: &str) -> Option<String> {
+    let command = command.trim();
+    let exe = if let Some(rest) = command.strip_prefix('"') {
+        rest.get(..rest.find('"')?)?.to_owned()
+    } else {
+        command.split_whitespace().next()?.to_owned()
+    };
+    let lower = exe.to_ascii_lowercase();
+    if !lower.ends_with(".exe") {
+        return None;
+    }
+    // `\` is a separator only on Windows, and this text is a Windows path
+    // even when the tests run on Linux.
+    let name = exe
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(&exe)
+        .to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "rundll32.exe" | "dllhost.exe" | "openwith.exe"
+    ) {
+        return None;
+    }
+    Some(exe)
+}
+
+/// The value names on each `reg query` line, including ones with no data.
+#[cfg(any(windows, test))]
+fn reg_value_names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let (left, _) = line.split_once("REG_")?;
+            let name = left.trim();
+            if name.is_empty() || name == "(Default)" {
+                None
+            } else {
+                Some(name.to_owned())
+            }
+        })
+        .collect()
+}
+
+/// `name` and `data` from each REG_SZ line of `reg query`.
+#[cfg(any(windows, test))]
+fn reg_sz_lines(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (left, data) = line.split_once("REG_SZ")?;
+            let name = left.trim();
+            let data = data.trim();
+            if name.is_empty() || data.is_empty() {
+                return None;
+            }
+            Some((name.to_owned(), data.to_owned()))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn programs_for_extension(extension: &str) -> Vec<Program> {
+    use std::collections::HashSet;
+    let mut programs = Vec::new();
+    let mut seen = HashSet::new();
+    let list = format!(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{extension}\OpenWithList"
+    );
+    let mut exes = Vec::new();
+    if let Some(text) = reg_query(&list) {
+        let rows = reg_sz_lines(&text);
+        let order = rows
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("MRUList"))
+            .map(|(_, data)| data.clone())
+            .unwrap_or_default();
+        let mut named: Vec<(String, String)> = rows
+            .into_iter()
+            .filter(|(name, data)| {
+                !name.eq_ignore_ascii_case("MRUList") && !data.contains(['\\', '/'])
+            })
+            .collect();
+        named.sort_by_key(|(name, _)| {
+            order
+                .find(name.chars().next().unwrap_or('\0'))
+                .unwrap_or(usize::MAX)
+        });
+        exes.extend(named.into_iter().map(|(_, data)| data));
+    }
+    let progids = format!(
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{extension}\OpenWithProgids"
+    );
+    if let Some(text) = reg_query(&progids) {
+        for progid in reg_value_names(&text) {
+            if let Some(exe) = command_exe_for_progid(&progid) {
+                exes.push(exe);
+            }
+        }
+    }
+    for exe in exes {
+        let Some(program) = program_from_exe(&exe) else {
+            continue;
+        };
+        if seen.insert(program.token.to_ascii_lowercase()) {
+            programs.push(program);
+        }
+        if programs.len() == 12 {
+            break;
+        }
+    }
+    programs
+}
+
+#[cfg(windows)]
+fn command_exe_for_progid(progid: &str) -> Option<String> {
+    if progid.is_empty()
+        || progid.len() > 200
+        || progid.contains(['\\', '/', '\n', '\r'])
+        || progid.contains("..")
+    {
+        return None;
+    }
+    let key = format!(r"HKLM\SOFTWARE\Classes\{progid}\shell\open\command");
+    let text = reg_query(&key)?;
+    let command = reg_sz_lines(&text)
+        .into_iter()
+        .find(|(name, _)| name == "(Default)")
+        .map(|(_, data)| data)?;
+    exe_from_command(&command)
+}
+
+#[cfg(windows)]
+fn program_from_exe(exe: &str) -> Option<Program> {
+    let file_name = Path::new(exe).file_name()?.to_str()?;
+    if file_name.contains(['\\', '/']) || !file_name.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    let paths = format!(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{file_name}");
+    let full = reg_query(&paths).and_then(|text| {
+        reg_sz_lines(&text)
+            .into_iter()
+            .find(|(name, _)| name == "(Default)")
+            .map(|(_, data)| data)
+    })?;
+    if !Path::new(&full).is_file() {
+        return None;
+    }
+    let friendly_key = format!(r"HKLM\SOFTWARE\Classes\Applications\{file_name}");
+    let name = reg_query(&friendly_key)
+        .and_then(|text| {
+            reg_sz_lines(&text).into_iter().find_map(|(name, data)| {
+                (name.eq_ignore_ascii_case("FriendlyAppName") && !data.starts_with('@'))
+                    .then_some(data)
+            })
+        })
+        .unwrap_or_else(|| {
+            Path::new(file_name)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| file_name.to_owned())
+        });
+    Some(Program { name, token: full })
+}
+
+#[cfg(windows)]
+fn reg_query(key: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+
+    let reg = std::env::var_os("SystemRoot")
+        .map(|windows| Path::new(&windows).join("System32").join("reg.exe"))
+        .filter(|reg| reg.is_file())
+        .unwrap_or_else(|| "reg.exe".into());
+    // No console window. One flashing up would take the focus from
+    // Lightfolder, and the menu that asked for this list would close.
+    let output = std::process::Command::new(reg)
+        .args(["query", key])
+        .creation_flags(0x0800_0000)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+#[cfg(windows)]
+fn start_listed_program(token: &str, file: &Path) -> io::Result<()> {
+    let plain = plain_windows_path(&file.to_string_lossy());
+    std::process::Command::new(token)
+        .arg(plain)
+        .spawn()
+        .map(drop)
+}
+
+#[cfg(target_os = "macos")]
+fn programs_for_extension(extension: &str) -> Vec<Program> {
+    let output = std::process::Command::new("/usr/bin/osascript")
+        .arg("-l")
+        .arg("JavaScript")
+        .env("LIGHTFOLDER_EXT", extension)
+        .arg("-e")
+        .arg(MAC_PROGRAMS_SCRIPT)
+        .output();
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut programs = Vec::new();
+    for line in text.lines() {
+        let Some((name, path)) = line.split_once('\t') else {
+            continue;
+        };
+        let name = name.trim();
+        let path = path.trim();
+        if name.is_empty() || !path.ends_with(".app") || path.contains('\n') || path.contains('\0')
+        {
+            continue;
+        }
+        programs.push(Program {
+            name: name.to_owned(),
+            token: path.to_owned(),
+        });
+        if programs.len() == 12 {
+            break;
+        }
+    }
+    programs
+}
+
+#[cfg(target_os = "macos")]
+const MAC_PROGRAMS_SCRIPT: &str = r#"
+ObjC.import("CoreServices");
+ObjC.import("AppKit");
+var ext = $.NSProcessInfo.processInfo.environment.objectForKey("LIGHTFOLDER_EXT");
+if (ext.isNil()) { "" } else {
+  var uti = $.UTTypeCreatePreferredIdentifierForTag($.kUTTagClassFilenameExtension, ext, null);
+  var handlers = uti.isNil() ? null : $.LSCopyAllRoleHandlersForContentType(uti, $.kLSRolesAll);
+  var lines = [];
+  if (!handlers.isNil()) {
+    for (var i = 0; i < handlers.count && lines.length < 12; i++) {
+      var bid = handlers.objectAtIndex(i);
+      var url = $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(bid);
+      if (url.isNil()) continue;
+      var path = url.path.js;
+      var name = $.NSFileManager.defaultManager.displayNameAtPath(path).js;
+      if (name && path) lines.push(name + "\t" + path);
+    }
+  }
+  lines.join("\n");
+}
+"#;
+
+#[cfg(target_os = "macos")]
+fn start_listed_program(token: &str, file: &Path) -> io::Result<()> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("-a")
+        .arg(token)
+        .arg(file)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("open -a ended with {status}")))
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn programs_for_extension(_extension: &str) -> Vec<Program> {
+    Vec::new()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn start_listed_program(_token: &str, _file: &Path) -> io::Result<()> {
+    Err(io::Error::other(
+        "choosing a program from the list is for Windows and Mac",
+    ))
+}
+
 /// Lightfolder is not released for Linux; this is for working on it there.
 /// The folder is opened, without the file selected.
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -299,6 +681,64 @@ mod tests {
         assert_eq!(
             select_argument(r"C:\Users\Andrew\Pictures\2019, Lisbon\IMG 2041.jpg"),
             r#"/select,"C:\Users\Andrew\Pictures\2019, Lisbon\IMG 2041.jpg""#
+        );
+    }
+
+    #[test]
+    fn a_program_command_yields_its_exe_and_not_a_windows_helper() {
+        assert_eq!(
+            exe_from_command(r#""C:\Program Files\Paint\mspaint.exe" "%1""#).as_deref(),
+            Some(r"C:\Program Files\Paint\mspaint.exe")
+        );
+        assert_eq!(
+            exe_from_command(r"C:\Windows\system32\rundll32.exe shell32.dll,OpenAs_RunDLL %1"),
+            None
+        );
+        assert_eq!(exe_from_command("notepad"), None);
+    }
+
+    #[test]
+    fn reg_query_text_is_read_as_names_and_values() {
+        let text = "\
+HKEY_CURRENT_USER\\Software\\Example\n\
+    a    REG_SZ    mspaint.exe\n\
+    MRUList    REG_SZ    a\n\
+    jpegfile    REG_NONE\n\
+    (Default)    REG_SZ    C:\\Windows\\system32\\mspaint.exe\n";
+        assert_eq!(
+            reg_sz_lines(text),
+            [
+                ("a".to_owned(), "mspaint.exe".to_owned()),
+                ("MRUList".to_owned(), "a".to_owned()),
+                (
+                    "(Default)".to_owned(),
+                    r"C:\Windows\system32\mspaint.exe".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            reg_value_names(text),
+            ["a".to_owned(), "MRUList".to_owned(), "jpegfile".to_owned()]
+        );
+    }
+
+    #[test]
+    fn only_a_plain_extension_is_used_to_look_up_programs() {
+        assert!(
+            programs_for(Path::new("photo.jpg")).is_empty()
+                || cfg!(windows)
+                || cfg!(target_os = "macos")
+        );
+        assert!(programs_for(Path::new("photo")).is_empty());
+        assert!(programs_for(Path::new("photo.jpg;rm")).is_empty());
+        assert!(programs_for(Path::new("photo.j pg")).is_empty());
+    }
+
+    #[test]
+    fn opening_a_folder_does_not_ask_explorer_to_select_it() {
+        assert_eq!(
+            explorer_folder_argument(r"\\?\C:\Users\Andrew\Pictures\2019, Lisbon"),
+            r#""C:\Users\Andrew\Pictures\2019, Lisbon""#
         );
     }
 }

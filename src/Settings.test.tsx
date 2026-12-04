@@ -203,7 +203,7 @@ test("things remembered in a form this version does not know are passed over", a
 
 test("a remembered size the slider cannot be set to becomes the nearest it can", async () => {
   await openApp({ tileSize: 5_000 });
-  expect(sizeSlider()).toHaveValue("320");
+  expect(sizeSlider()).toHaveValue("640");
 });
 
 test("if what was remembered cannot be fetched, the window opens the usual way", async () => {

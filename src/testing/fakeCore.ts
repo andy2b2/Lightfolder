@@ -408,6 +408,15 @@ export function fakeCore(library: Library): FakeCore {
           };
         case "open_with":
           return null;
+        case "programs_for_item":
+          return [
+            { name: "Photos", token: "photos" },
+            { name: "Preview", token: "preview" },
+          ];
+        case "open_with_program":
+          return null;
+        case "item_path":
+          return "C:\\Pictures\\Skiing\\IMG_0009.jpg";
         case "preview_delete":
           return {
             sentence:
@@ -422,6 +431,9 @@ export function fakeCore(library: Library): FakeCore {
             sentence: "Deleted 1 file. It is in the Recycle Bin or Trash.",
           };
         case "show_in_folder":
+          if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
+          return null;
+        case "show_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
           return null;
         default:

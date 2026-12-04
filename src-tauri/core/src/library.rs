@@ -720,6 +720,28 @@ impl Library {
         Ok(())
     }
 
+    /// Where a folder sits on disk, or `None` when that folder is no longer
+    /// in the index. The folder is not opened, and nothing inside it is read.
+    pub fn folder_directory(&self, folder_id: i64) -> Result<Option<PathBuf>> {
+        let found: Option<(String, String)> = self.index.read(|connection| {
+            connection
+                .query_row(
+                    "SELECT library_folders.path, folders.rel_path
+                     FROM folders JOIN library_folders
+                       ON library_folders.id = folders.library_folder_id
+                     WHERE folders.id = ?1",
+                    [folder_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+        })?;
+        Ok(found.map(|(root, rel_path)| {
+            let mut path = PathBuf::from(root);
+            path.extend(rel_path.split('/').filter(|part| !part.is_empty()));
+            path
+        }))
+    }
+
     /// Hides or shows a folder and everything inside it. Nothing inside a
     /// photo or video is changed.
     pub fn set_folder_hidden(&self, folder_id: i64, hidden: bool) -> Result<()> {

@@ -7,10 +7,18 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use crate::Result;
 use crate::moves;
+
+struct Pending {
+    id: i64,
+    source: Source,
+    folder_id: i64,
+    duration_ms: Option<i64>,
+}
 
 /// One selected item, as far as an export needs to know.
 #[derive(Debug, Clone)]
@@ -18,6 +26,10 @@ pub struct Source {
     pub name: String,
     pub path: PathBuf,
     pub video: bool,
+    /// A short `.mov` that belongs with a still, or is short enough to be
+    /// the movie half of an iPhone Live Photo. Exported as a JPEG of its
+    /// first frame. A longer video stays skipped.
+    pub live_photo: bool,
     pub date_ms: Option<i64>,
     pub shown: Option<u8>,
     pub offline: bool,
@@ -35,8 +47,8 @@ pub fn sources(index: &crate::index::Index, ids: &[i64]) -> Result<Vec<Source>> 
         .join(",");
     let sql = format!(
         "SELECT items.id, items.name, items.kind, items.date_ms, items.orientation,
-                items.orientation_kept, folders.rel_path, library_folders.path,
-                library_folders.offline
+                items.orientation_kept, items.duration_ms, items.folder_id,
+                folders.rel_path, library_folders.path, library_folders.offline
          FROM items
          JOIN folders ON folders.id = items.folder_id
          JOIN library_folders ON library_folders.id = folders.library_folder_id
@@ -47,7 +59,8 @@ pub fn sources(index: &crate::index::Index, ids: &[i64]) -> Result<Vec<Source>> 
         let rows = query
             .query_map([], |row| {
                 let name: String = row.get(1)?;
-                let mut path = moves::under(&row.get::<_, String>(7)?, &row.get::<_, String>(6)?);
+                let folder_id: i64 = row.get(7)?;
+                let mut path = moves::under(&row.get::<_, String>(9)?, &row.get::<_, String>(8)?);
                 path.push(&name);
                 let shown = if row.get::<_, i64>(5)? == 0 {
                     None
@@ -56,20 +69,32 @@ pub fn sources(index: &crate::index::Index, ids: &[i64]) -> Result<Vec<Source>> 
                         .and_then(|value| u8::try_from(value).ok())
                         .filter(|value| (1..=8).contains(value))
                 };
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    Source {
+                Ok(Pending {
+                    id: row.get(0)?,
+                    source: Source {
                         name,
                         path,
                         video: row.get::<_, i64>(2)? != 0,
+                        live_photo: false,
                         date_ms: row.get(3)?,
                         shown,
-                        offline: row.get::<_, i64>(8)? != 0,
+                        offline: row.get::<_, i64>(10)? != 0,
                     },
-                ))
+                    folder_id,
+                    duration_ms: row.get(6)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        let mut out = Vec::with_capacity(rows.len());
+        for mut pending in rows {
+            if pending.source.video {
+                let paired = paired_still(connection, pending.folder_id, &pending.source.name)?;
+                pending.source.live_photo =
+                    live_photo_movie(&pending.source.name, pending.duration_ms, paired);
+            }
+            out.push((pending.id, pending.source));
+        }
+        Ok(out)
     })?;
     let by_id: std::collections::HashMap<i64, Source> = found.into_iter().collect();
     Ok(ids.iter().filter_map(|id| by_id.get(id).cloned()).collect())
@@ -154,6 +179,57 @@ pub fn jpeg_name(name: &str) -> String {
         _ => name,
     };
     format!("{stem}.jpg")
+}
+
+/// A Live Photo movie is at most this long. A longer `.mov` is an ordinary
+/// video and is not turned into a still.
+const LIVE_PHOTO_MS: i64 = 8_000;
+
+/// Whether `name` is a `.mov` that should be exported as a JPEG of its
+/// first frame. `paired_still` means a photo with the same name, apart
+/// from the ending, is already in that folder. A short `.mov` counts even
+/// when that photo was not found. Choosing which frame is not done here.
+pub fn live_photo_movie(name: &str, duration_ms: Option<i64>, paired_still: bool) -> bool {
+    let mov = std::path::Path::new(name)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("mov"));
+    if !mov {
+        return false;
+    }
+    if paired_still {
+        return true;
+    }
+    matches!(duration_ms, Some(ms) if (1..=LIVE_PHOTO_MS).contains(&ms))
+}
+
+fn stem_of(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => &name[..dot],
+        _ => name,
+    }
+}
+
+/// Whether this folder already lists a still photo with the same name.
+/// The photo is not opened.
+fn paired_still(
+    connection: &rusqlite::Connection,
+    folder_id: i64,
+    video_name: &str,
+) -> rusqlite::Result<bool> {
+    let stem = stem_of(video_name);
+    let mut query = connection.prepare_cached(
+        "SELECT 1 FROM items
+         WHERE folder_id = ?1 AND kind = 0 AND (
+            lower(name) = lower(?2) || '.jpg' OR lower(name) = lower(?2) || '.jpeg'
+            OR lower(name) = lower(?2) || '.heic' OR lower(name) = lower(?2) || '.heif'
+            OR lower(name) = lower(?2) || '.png' OR lower(name) = lower(?2) || '.tif'
+            OR lower(name) = lower(?2) || '.tiff'
+         ) LIMIT 1",
+    )?;
+    query
+        .query_row(rusqlite::params![folder_id, stem], |_| Ok(()))
+        .optional()
+        .map(|found| found.is_some())
 }
 
 /// The sentence before anything is written.
@@ -262,6 +338,16 @@ mod tests {
     fn a_png_is_named_as_a_jpeg() {
         assert_eq!(jpeg_name("scan.png"), "scan.jpg");
         assert_eq!(jpeg_name("camera.JPG"), "camera.jpg");
+        assert!(live_photo_movie(
+            "2024-03-25_00-58-13_IMG_7330.MOV",
+            Some(3_000),
+            true
+        ));
+        assert!(live_photo_movie("IMG_7330.mov", Some(2_500), false));
+        assert!(!live_photo_movie("holiday.MOV", Some(60_000), false));
+        assert!(!live_photo_movie("holiday.MOV", None, false));
+        assert!(live_photo_movie("IMG_7330.MOV", None, true));
+        assert!(!live_photo_movie("IMG_7330.mp4", Some(2_000), true));
         assert_eq!(
             sentence(2, 1, 1600, 90),
             "Export 2 photos as JPEG, longest side 1600, quality 90. 1 video will be skipped. A name already in the folder is left as it is. The originals are not changed."

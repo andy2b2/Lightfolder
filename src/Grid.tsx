@@ -14,14 +14,18 @@ import { flushSync } from "react-dom";
 import { usePlaying } from "./animations";
 import Film from "./Film";
 import {
+  copyFullPath,
   openOriginal,
   openWith,
+  openWithProgram,
+  programsFor,
   saveCopy,
   saveSelected,
   setHidden,
   setStarred,
   showInFolder,
   thumbnailUrl,
+  type OpenWithProgram,
   type ThumbState,
 } from "./core";
 import { ITEM_DRAG } from "./dragging";
@@ -147,6 +151,21 @@ export default function Grid({
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const [programs, setPrograms] = useState<{
+    id: number;
+    list: OpenWithProgram[];
+  } | null>(null);
+
+  // Asked only when Open with is opened. Listing the programs looks them
+  // up by the file's ending, and doing that as the menu appears would
+  // start a helper program that takes the window's focus on Windows, so
+  // the keys that follow would miss the menu.
+  function loadPrograms(id: number) {
+    if (programs?.id === id) return;
+    programsFor(id)
+      .then((list) => setPrograms({ id, list }))
+      .catch(() => setPrograms({ id, list: [] }));
+  }
   const size = useElementSize(scroller);
   const [scrollTop, setScrollTop] = useState(0);
 
@@ -223,17 +242,21 @@ export default function Grid({
     }
   }
 
-  // Double-clicking a tile opens the original file in the computer's
-  // program for that kind of file, as Explorer or Finder would.
+  // Double-clicking a photo opens it fitted to the window. A video still
+  // opens in the computer's player. A file whose kind is not known yet is
+  // shown in the window, which does not download it.
   function onDoubleClick(event: MouseEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     const tile = (event.target as Element).closest<HTMLElement>("[data-index]");
     if (!tile) return;
     const id = ids[Number(tile.dataset.index)];
-    const what = detailsOf(id)?.kind === "video" ? "video" : "photo";
-    openOriginal(id).catch((error) =>
-      onNotice(`The ${what} could not be opened. ${String(error)}`),
-    );
+    if (detailsOf(id)?.kind === "video") {
+      openOriginal(id).catch((error) =>
+        onNotice(`The video could not be opened. ${String(error)}`),
+      );
+      return;
+    }
+    onOpen(id);
   }
 
   // A right-click on a tile opens Lightfolder's own menu for that item.
@@ -283,11 +306,28 @@ export default function Grid({
         },
       },
       {
-        label: "Open with…",
+        label: "Open with",
         disabled: several,
         onChoose: () => {
           openWith(id).catch((error) => onNotice(String(error)));
         },
+        onExpand: () => {
+          if (!several) loadPrograms(id);
+        },
+        children: [
+          ...(several || programs?.id !== id ? [] : programs.list).map((program) => ({
+            label: program.name,
+            onChoose: () => {
+              openWithProgram(id, program.token).catch((error) => onNotice(String(error)));
+            },
+          })),
+          {
+            label: "Choose another program…",
+            onChoose: () => {
+              openWith(id).catch((error) => onNotice(String(error)));
+            },
+          },
+        ],
       },
       {
         label: "Rename…",
@@ -341,6 +381,15 @@ export default function Grid({
         disabled: several,
         onChoose: () => {
           showInFolder(id).catch((error) => onNotice(String(error)));
+        },
+      },
+      {
+        label: "Copy full path",
+        disabled: several,
+        onChoose: () => {
+          copyFullPath(id)
+            .then(() => onNotice("Copied the path."))
+            .catch((error) => onNotice(String(error)));
         },
       },
       {
@@ -548,11 +597,11 @@ export default function Grid({
 }
 
 const CLOUD_NOTE =
-  "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer. If you double-click it, the program that opens it will have it downloaded.";
+  "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Its thumbnail appears once the file is on this computer. Choosing Open, or double-clicking a video, starts the program your computer uses, and that program downloads the file.";
 const WENT_ONLINE_NOTE =
-  "This file is online only now (OneDrive or iCloud). Its thumbnail was made while the file was on this computer. Lightfolder does not download it. If you double-click it, the program that opens it will have it downloaded.";
+  "This file is online only now (OneDrive or iCloud). Its thumbnail was made while the file was on this computer. Lightfolder does not download it. Choosing Open, or double-clicking a video, starts the program your computer uses, and that program downloads the file.";
 const UNREADABLE_NOTE =
-  "Lightfolder could not read this file as a picture. Another program may: double-click it to open it in the one your computer uses for this kind of file.";
+  "Lightfolder could not read this file as a picture. Another program may: choose Open to open it in the one your computer uses for this kind of file.";
 const TOO_LARGE_NOTE =
   "This picture is too large to open with the memory this computer has, so it has no thumbnail. The file itself is fine.";
 const UNREADABLE_VIDEO_NOTE =
