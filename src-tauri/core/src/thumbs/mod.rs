@@ -939,6 +939,50 @@ impl Thumbnailer {
             .map_err(|_| "The photo could not be read, so no copy was saved.".to_owned())
     }
 
+    /// Whether the file's contents are online only, or that cannot be
+    /// told. The file is not opened, so a cloud-only file is not downloaded.
+    pub fn cloud_only(&self, path: &std::path::Path) -> bool {
+        self.options.disk.is_cloud_only(path).unwrap_or(true)
+    }
+
+    /// A JPEG of one frame of a video, `at_ms` from the start, at most
+    /// `side` pixels on its long side. The original is only read. An
+    /// online-only file is not opened. The length is included when the
+    /// helper could tell it.
+    pub fn export_video_frame(
+        &self,
+        path: &std::path::Path,
+        at_ms: u64,
+        side: u32,
+        quality: u8,
+    ) -> std::result::Result<(Vec<u8>, Option<u64>), String> {
+        if self.cloud_only(path) {
+            return Err("online only".into());
+        }
+        let file = match self.options.disk.open(path) {
+            Ok(Opened::File(file)) => file,
+            Ok(Opened::CloudOnly) => return Err("online only".into()),
+            Err(error) if crate::disk::download_was_refused(&error) => {
+                return Err("online only".into());
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let Some(helper) = self
+            .options
+            .video
+            .as_deref()
+            .filter(|helper| helper.works())
+        else {
+            return Err("The video could not be read, so no copy was saved.".into());
+        };
+        let (frame, length_ms) = helper
+            .frame_at(&file, at_ms, side)
+            .map_err(|_| "The video could not be read, so no copy was saved.".to_owned())?;
+        let jpeg = picture::encode_jpeg(frame, quality)
+            .map_err(|_| "The video could not be read, so no copy was saved.".to_owned())?;
+        Ok((jpeg, length_ms))
+    }
+
     pub fn drop_thumbnails(&self, ids: &[u32]) {
         let _ = self.cache.forget(ids.to_vec());
         self.library_changed();

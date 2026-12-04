@@ -272,6 +272,51 @@ impl VideoHelper {
         }
     }
 
+    /// One frame, `at_ms` into the video, at most `side` pixels on its
+    /// long side. The moment is the one asked for, not merely the nearest
+    /// earlier point the video can be entered at, so a frame chosen in
+    /// the export window is the frame that is saved. `at_ms` of 0 is the
+    /// opening frame. The length is reported when the helper could tell it.
+    pub fn frame_at(
+        &self,
+        file: &File,
+        at_ms: u64,
+        side: u32,
+    ) -> Result<(RgbImage, Option<u64>), VideoError> {
+        let side = side.clamp(16, picture::MOST_WINDOW_SIDE);
+        let deadline = Instant::now() + self.limit;
+        let mut before = Vec::new();
+        if at_ms > 0 {
+            before.extend([
+                "-ss".to_owned(),
+                format!("{}.{:03}", at_ms / 1000, at_ms % 1000),
+            ]);
+        }
+        let after = ["-vf".to_owned(), shrink(side)];
+        let looked = self.run(file, &before, &after, deadline, side);
+        match looked {
+            Ok(Look {
+                frame: Some(frame),
+                length_ms,
+                ..
+            }) => Ok((frame, length_ms)),
+            Ok(Look { too_large, .. }) => match first_byte(file) {
+                Ok(()) if too_large => Err(VideoError::TooLarge),
+                Ok(()) => Err(VideoError::Video("no frame could be read".into())),
+                Err(error) => Err(VideoError::Disk(error)),
+            },
+            Err(VideoError::Helper(error)) => {
+                self.missing.store(true, Ordering::Relaxed);
+                Err(VideoError::Helper(error))
+            }
+            Err(VideoError::Video(problem)) => match first_byte(file) {
+                Ok(()) => Err(VideoError::Video(problem)),
+                Err(error) => Err(VideoError::Disk(error)),
+            },
+            Err(error) => Err(error),
+        }
+    }
+
     /// Runs the helper once, asking for the frame `at_ms` into the video.
     fn look(&self, file: &File, at_ms: u64, deadline: Instant) -> Result<Look, VideoError> {
         let mut before = Vec::new();
@@ -605,6 +650,27 @@ mod tests {
             assert_red_and_blue(name, &frame);
             assert_about_ten_seconds(name, length_ms);
         }
+    }
+
+    #[test]
+    fn a_chosen_moment_is_that_frame_and_the_opening_is_earlier() {
+        let Some(helper) = helper() else {
+            return;
+        };
+        let file = File::open(clip("phone.mp4")).unwrap();
+        let (opening, length_ms) = helper.frame_at(&file, 0, 320).unwrap();
+        assert_about_ten_seconds("phone.mp4", length_ms);
+        let left = opening.get_pixel(opening.width() / 4, opening.height() / 2);
+        assert!(
+            !is_red(left),
+            "the opening frame is already the later picture: {left:?}"
+        );
+        let (later, _) = helper.frame_at(&file, 2_000, 320).unwrap();
+        assert_red_and_blue("phone.mp4", &later);
+        assert_ne!(
+            opening.get_pixel(opening.width() / 4, opening.height() / 2),
+            later.get_pixel(later.width() / 4, later.height() / 2)
+        );
     }
 
     #[test]

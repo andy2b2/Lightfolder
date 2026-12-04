@@ -961,6 +961,12 @@ pub(super) fn encode_thumbnail(picture: RgbImage) -> Result<Vec<u8>, MakeError> 
     encode(picture, JPEG_QUALITY)
 }
 
+/// Packs a picture as a JPEG at the given quality. Used for an exported
+/// frame and for the small preview of that frame.
+pub(super) fn encode_jpeg(picture: RgbImage, quality: u8) -> Result<Vec<u8>, MakeError> {
+    encode(picture, quality.clamp(1, 100))
+}
+
 /// A file that ends too soon is a damaged picture, not a failing disk: it
 /// will read the same way next time, unless it changes, and then its size
 /// or date changes with it.

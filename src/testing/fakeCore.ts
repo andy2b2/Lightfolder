@@ -8,6 +8,8 @@ import type {
   ItemDetails,
   ItemProperties,
   Library,
+  LiveFrame,
+  LivePhotoExport,
   SaveCopyResult,
   Sort,
   ThumbInfo,
@@ -77,6 +79,13 @@ export interface FakeCore {
    * as when the news of a finished thumbnail overtakes the answer.
    */
   delayThumbnailAnswer: Promise<void> | null;
+  /**
+   * Live Photo movies the export window is told about. None to begin
+   * with, so an export of ordinary photos has no frame to choose.
+   */
+  livePhotos: LivePhotoExport[];
+  /** The frame the export window is shown while its slider moves. */
+  liveFrame: LiveFrame;
   /** Every call the UI made, as [command, arguments]. */
   calls: [string, unknown][];
   /** The invented items, for tests that change one. */
@@ -229,6 +238,12 @@ export function fakeCore(library: Library): FakeCore {
       delaysMs: [100, 100, 100, 100],
     }),
     delayThumbnailAnswer: null,
+    livePhotos: [],
+    liveFrame: {
+      state: "ok",
+      durationMs: 3_000,
+      jpeg: "ok",
+    },
     calls: [],
     items: () => currentItems(),
   };
@@ -462,6 +477,10 @@ export function fakeCore(library: Library): FakeCore {
             stopped: false,
             sentence: "Exported 1 photo.",
           };
+        case "live_photos_for_export":
+          return core.livePhotos;
+        case "live_photo_frame":
+          return core.liveFrame;
         case "open_with":
           return null;
         case "programs_for_item":

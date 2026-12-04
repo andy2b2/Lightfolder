@@ -1621,3 +1621,45 @@ fn photos_do_not_wait_for_slow_videos() {
     );
     thumbnailer.shutdown();
 }
+
+#[test]
+fn a_cloud_only_video_is_not_opened_for_a_chosen_frame() {
+    let bytes = fs::read(clip("phone.mp4")).unwrap();
+    let fixture = Fixture::new(&[("IMG_7330.MOV", bytes)]);
+    // The refusal happens before the helper is asked, so this holds even
+    // where the helper program has not been built.
+    fixture.disk.mark_cloud_only("IMG_7330.MOV");
+    let thumbnailer = fixture.thumbnailer(1, false);
+    let outcome = thumbnailer.export_video_frame(&fixture.path("IMG_7330.MOV"), 2_000, 320, 80);
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert!(
+        fixture.disk.opened().is_empty(),
+        "a cloud-only movie was opened: {:?}",
+        fixture.disk.opened()
+    );
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_chosen_frame_of_a_local_video_is_that_moment() {
+    let bytes = fs::read(clip("phone.mp4")).unwrap();
+    let mut fixture = Fixture::new(&[("clip.MOV", bytes)]);
+    if !fixture.with_videos() {
+        return;
+    }
+    let thumbnailer = fixture.thumbnailer(1, false);
+    let path = fixture.path("clip.MOV");
+    let (jpeg, length_ms) = thumbnailer
+        .export_video_frame(&path, 2_000, 160, 80)
+        .unwrap();
+    assert_eq!(&jpeg[..2], [0xFF, 0xD8]);
+    assert!(length_ms.is_some());
+    assert_eq!(fixture.disk.opened(), ["clip.MOV"]);
+    let frame = image::load_from_memory(&jpeg).unwrap().into_rgb8();
+    let left = frame.get_pixel(frame.width() / 4, frame.height() / 2);
+    assert!(
+        left[0] > 140 && left[1] < 110 && left[2] < 110,
+        "the chosen frame is {left:?}, not the red of the later moment"
+    );
+    thumbnailer.shutdown();
+}

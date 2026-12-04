@@ -1433,6 +1433,68 @@ test("export asks before smaller copies are written", async () => {
   expect(callsTo(core, "export_photos")).toHaveLength(1);
 });
 
+test("a Live Photo export lets you choose the frame", async () => {
+  const core = await openSkiing((fake) => {
+    fake.livePhotos = [
+      {
+        id: 10,
+        name: "IMG_7330.MOV",
+        durationMs: 3_000,
+        maxMs: 3_000,
+        offline: false,
+        paired: true,
+      },
+    ];
+  });
+  fireEvent.mouseDown(photoTile());
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Export…"));
+
+  const dialog = await screen.findByRole("dialog", { name: "Export copies?" });
+  const slider = await within(dialog).findByRole("slider", { name: "Frame of IMG_7330.MOV" });
+  expect(within(dialog).getByText("Opening frame")).toBeInTheDocument();
+  expect(dialog).toHaveTextContent("When its still photo is selected as well");
+  fireEvent.change(slider, { target: { value: "1500" } });
+  expect(within(dialog).getByText("1.5 seconds in")).toBeInTheDocument();
+  await waitFor(() => {
+    const frames = callsTo(core, "live_photo_frame");
+    expect(frames.some(([, args]) => (args as { atMs: number }).atMs === 1500)).toBe(true);
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Export" }));
+  expect(await screen.findByText("Exported 1 photo.")).toBeInTheDocument();
+  expect(callsTo(core, "export_photos")[0][1]).toMatchObject({
+    frames: [{ id: 10, atMs: 1500 }],
+  });
+});
+
+test("an online-only Live Photo is not opened to choose a frame", async () => {
+  const core = await openSkiing((fake) => {
+    fake.livePhotos = [
+      {
+        id: 10,
+        name: "IMG_7330.MOV",
+        durationMs: 3_000,
+        maxMs: 3_000,
+        offline: true,
+        paired: true,
+      },
+    ];
+  });
+  fireEvent.mouseDown(photoTile());
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Export…"));
+
+  const dialog = await screen.findByRole("dialog", { name: "Export copies?" });
+  expect(await within(dialog).findByText(/IMG_7330.MOV is online only/)).toBeInTheDocument();
+  expect(dialog).toHaveTextContent("will not be downloaded");
+  expect(within(dialog).queryByRole("slider")).not.toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(callsTo(core, "live_photo_frame")).toHaveLength(0);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Export" }));
+  expect(await screen.findByText("Exported 1 photo.")).toBeInTheDocument();
+  expect(callsTo(core, "export_photos")[0][1]).toMatchObject({ frames: [] });
+});
+
 test("rotate asks before a photo is turned", async () => {
   const core = await openSkiing();
   fireEvent.mouseDown(photoTile());

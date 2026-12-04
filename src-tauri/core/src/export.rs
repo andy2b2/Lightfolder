@@ -14,25 +14,57 @@ use crate::Result;
 use crate::moves;
 
 struct Pending {
-    id: i64,
     source: Source,
     folder_id: i64,
-    duration_ms: Option<i64>,
 }
 
 /// One selected item, as far as an export needs to know.
 #[derive(Debug, Clone)]
 pub struct Source {
+    pub id: i64,
     pub name: String,
     pub path: PathBuf,
     pub video: bool,
     /// A short `.mov` that belongs with a still, or is short enough to be
-    /// the movie half of an iPhone Live Photo. Exported as a JPEG of its
-    /// first frame. A longer video stays skipped.
+    /// the movie half of an iPhone Live Photo. Exported as a JPEG of one
+    /// frame. A longer video stays skipped.
     pub live_photo: bool,
+    /// A still with the same name is already listed in this folder.
+    /// The still is not opened to find that out.
+    pub paired: bool,
+    /// How long a video lasts, when the index already knows.
+    pub duration_ms: Option<i64>,
     pub date_ms: Option<i64>,
     pub shown: Option<u8>,
     pub offline: bool,
+}
+
+/// A Live Photo movie the export window can offer a frame for.
+/// Nothing here was learned by opening the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LivePhoto {
+    pub id: u32,
+    pub name: String,
+    pub duration_ms: Option<i64>,
+    /// The furthest moment the window may choose, in milliseconds.
+    /// A length the index does not know yet stays within the 8 seconds
+    /// that mark a short movie.
+    pub max_ms: i64,
+    pub offline: bool,
+    pub paired: bool,
+}
+
+/// What an export does with one selected item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportAction {
+    /// The photo, fitted to the longest side.
+    Photo,
+    /// One frame of a Live Photo movie, this far from the start.
+    Frame { at_ms: u64 },
+    /// Left as it was: an ordinary video, a file that is online only,
+    /// or a still whose movie frame is the copy.
+    Skip,
 }
 
 /// The selected items, in the order they were given.
@@ -70,18 +102,19 @@ pub fn sources(index: &crate::index::Index, ids: &[i64]) -> Result<Vec<Source>> 
                         .filter(|value| (1..=8).contains(value))
                 };
                 Ok(Pending {
-                    id: row.get(0)?,
                     source: Source {
+                        id: row.get(0)?,
                         name,
                         path,
                         video: row.get::<_, i64>(2)? != 0,
                         live_photo: false,
+                        paired: false,
+                        duration_ms: row.get(6)?,
                         date_ms: row.get(3)?,
                         shown,
                         offline: row.get::<_, i64>(10)? != 0,
                     },
                     folder_id,
-                    duration_ms: row.get(6)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -89,10 +122,11 @@ pub fn sources(index: &crate::index::Index, ids: &[i64]) -> Result<Vec<Source>> 
         for mut pending in rows {
             if pending.source.video {
                 let paired = paired_still(connection, pending.folder_id, &pending.source.name)?;
+                pending.source.paired = paired;
                 pending.source.live_photo =
-                    live_photo_movie(&pending.source.name, pending.duration_ms, paired);
+                    live_photo_movie(&pending.source.name, pending.source.duration_ms, paired);
             }
-            out.push((pending.id, pending.source));
+            out.push((pending.source.id, pending.source));
         }
         Ok(out)
     })?;
@@ -185,10 +219,11 @@ pub fn jpeg_name(name: &str) -> String {
 /// video and is not turned into a still.
 const LIVE_PHOTO_MS: i64 = 8_000;
 
-/// Whether `name` is a `.mov` that should be exported as a JPEG of its
-/// first frame. `paired_still` means a photo with the same name, apart
-/// from the ending, is already in that folder. A short `.mov` counts even
-/// when that photo was not found. Choosing which frame is not done here.
+/// Whether `name` is a `.mov` that should be exported as a JPEG of one
+/// frame. `paired_still` means a photo with the same name, apart from
+/// the ending, is already in that folder. A short `.mov` counts even
+/// when that photo was not found. Which moment is written is chosen
+/// separately (`frame_instant`).
 pub fn live_photo_movie(name: &str, duration_ms: Option<i64>, paired_still: bool) -> bool {
     let mov = std::path::Path::new(name)
         .extension()
@@ -200,6 +235,104 @@ pub fn live_photo_movie(name: &str, duration_ms: Option<i64>, paired_still: bool
         return true;
     }
     matches!(duration_ms, Some(ms) if (1..=LIVE_PHOTO_MS).contains(&ms))
+}
+
+/// The movie, as the export window lists it. `None` when it is not a
+/// Live Photo movie, or its number does not fit the grid's item numbers.
+pub fn live_photo_of(source: &Source) -> Option<LivePhoto> {
+    if !source.live_photo {
+        return None;
+    }
+    let id = u32::try_from(source.id).ok()?;
+    Some(LivePhoto {
+        id,
+        name: source.name.clone(),
+        duration_ms: source.duration_ms,
+        max_ms: source
+            .duration_ms
+            .filter(|ms| *ms > 0)
+            .unwrap_or(LIVE_PHOTO_MS),
+        offline: source.offline,
+        paired: source.paired,
+    })
+}
+
+/// How far into the movie the chosen frame is. A moment past the end, or
+/// past 8 seconds when the length is not known yet, is brought back.
+/// The opening frame is 0.
+pub fn frame_instant(at_ms: u64, duration_ms: Option<i64>) -> u64 {
+    let cap = duration_ms
+        .filter(|ms| *ms > 0)
+        .map(|ms| ms as u64)
+        .unwrap_or(LIVE_PHOTO_MS as u64);
+    at_ms.min(cap)
+}
+
+/// The folder plus the name, apart from the ending, so a still and its
+/// movie count as one pair. Two folders can each hold an `IMG_7330`.
+pub fn pair_key(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let folder = path
+        .parent()
+        .map(|folder| folder.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    format!("{folder}\0{}", stem_of(&name).to_ascii_lowercase())
+}
+
+/// What to write for `source`. `movie_frame_saved` means the movie of this
+/// pair already produced the JPEG, so the still is not written as well.
+pub fn action(source: &Source, at_ms: Option<u64>, movie_frame_saved: bool) -> ExportAction {
+    if source.offline || (source.video && !source.live_photo) {
+        return ExportAction::Skip;
+    }
+    if source.live_photo {
+        return ExportAction::Frame {
+            at_ms: frame_instant(at_ms.unwrap_or(0), source.duration_ms),
+        };
+    }
+    if movie_frame_saved {
+        return ExportAction::Skip;
+    }
+    ExportAction::Photo
+}
+
+/// JPEG bytes as base64, so the window can show a frame without a second
+/// way of fetching pictures.
+pub fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut index = 0;
+    while index + 3 <= bytes.len() {
+        let n = (u32::from(bytes[index]) << 16)
+            | (u32::from(bytes[index + 1]) << 8)
+            | u32::from(bytes[index + 2]);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push(TABLE[(n & 63) as usize] as char);
+        index += 3;
+    }
+    match bytes.len() - index {
+        1 => {
+            let n = u32::from(bytes[index]) << 16;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        2 => {
+            let n = (u32::from(bytes[index]) << 16) | (u32::from(bytes[index + 1]) << 8);
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
 }
 
 fn stem_of(name: &str) -> &str {
@@ -352,5 +485,132 @@ mod tests {
             sentence(2, 1, 1600, 90),
             "Export 2 photos as JPEG, longest side 1600, quality 90. 1 video will be skipped. A name already in the folder is left as it is. The originals are not changed."
         );
+    }
+
+    #[test]
+    fn the_chosen_moment_stays_inside_the_movie() {
+        assert_eq!(frame_instant(1_500, Some(3_000)), 1_500);
+        assert_eq!(frame_instant(0, Some(3_000)), 0);
+        assert_eq!(frame_instant(9_000, Some(3_000)), 3_000);
+        assert_eq!(frame_instant(9_000, None), 8_000);
+        assert_eq!(frame_instant(4_000, Some(60_000)), 4_000);
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"h"), "aA==");
+        assert_eq!(base64(b"hi"), "aGk=");
+        assert_eq!(base64(b"hello"), "aGVsbG8=");
+    }
+
+    #[test]
+    fn a_still_is_not_written_when_its_movie_frame_was() {
+        let movie = source("IMG_7330.MOV", true, true, false, Some(3_000));
+        let still = source("IMG_7330.HEIC", false, false, false, None);
+        assert_eq!(pair_key(&movie.path), pair_key(&still.path));
+        assert_eq!(
+            action(&movie, Some(1_500), false),
+            ExportAction::Frame { at_ms: 1_500 }
+        );
+        assert_eq!(action(&still, None, true), ExportAction::Skip);
+        assert_eq!(action(&still, None, false), ExportAction::Photo);
+        let ordinary = source("holiday.MOV", true, false, false, Some(60_000));
+        assert_eq!(action(&ordinary, Some(1_500), false), ExportAction::Skip);
+        let away = source("IMG_7330.MOV", true, true, true, Some(3_000));
+        assert_eq!(action(&away, Some(1_500), false), ExportAction::Skip);
+    }
+
+    #[test]
+    fn a_pair_is_recognised_from_the_index_without_opening_a_file() {
+        // The files are not on disk. Telling a Live Photo from an ordinary
+        // video looks only at names and lengths already listed.
+        let scratch = tempfile::tempdir().unwrap();
+        let index = crate::index::Index::open(&scratch.path().join("index.db")).unwrap();
+        let root = scratch.path().join("Photos").display().to_string();
+        index
+            .write(move |transaction| {
+                transaction.execute(
+                    "INSERT INTO library_folders (path, added_at_ms) VALUES (?1, 0)",
+                    [root],
+                )?;
+                let library_id = transaction.last_insert_rowid();
+                transaction.execute(
+                    "INSERT INTO folders (library_folder_id, rel_path, item_count) VALUES (?1, '', 6)",
+                    [library_id],
+                )?;
+                for (name, kind, duration) in [
+                    ("IMG_7330.HEIC", 0, None),
+                    ("IMG_7330.MOV", 1, None),
+                    ("img_9.heic", 0, None),
+                    ("IMG_9.MOV", 1, Some(2_500_i64)),
+                    ("clip.MOV", 1, Some(2_000)),
+                    ("holiday.MOV", 1, Some(60_000)),
+                    ("IMG_1.HEIC", 0, None),
+                    ("IMG_1.mp4", 1, Some(2_000)),
+                ] {
+                    transaction.execute(
+                        "INSERT INTO items (folder_id, name, kind, size, modified_ns, duration_ms)
+                         SELECT id, ?1, ?2, 1, 0, ?3 FROM folders",
+                        rusqlite::params![name, kind, duration],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let ids: Vec<i64> = index
+            .read(|connection| {
+                let mut query = connection.prepare("SELECT id FROM items ORDER BY id")?;
+                let rows = query
+                    .query_map([], |row| row.get(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(rows)
+            })
+            .unwrap();
+        let found = sources(&index, &ids).unwrap();
+        let live = |name: &str| {
+            found
+                .iter()
+                .find(|source| source.name == name)
+                .map(|source| source.live_photo)
+                .unwrap()
+        };
+        assert!(
+            live("IMG_7330.MOV"),
+            "a paired movie whose length is unknown"
+        );
+        assert!(
+            live("IMG_9.MOV"),
+            "a paired short movie, whatever the letter case"
+        );
+        assert!(live("clip.MOV"), "a short movie with no still beside it");
+        assert!(!live("holiday.MOV"), "a long movie with no still");
+        assert!(!live("IMG_1.mp4"), "a short movie that is not a .mov");
+        assert!(!live("IMG_7330.HEIC"));
+        let movie = found
+            .iter()
+            .find(|source| source.name == "IMG_7330.MOV")
+            .unwrap();
+        assert!(movie.paired);
+        let listed = live_photo_of(movie).unwrap();
+        assert_eq!(listed.max_ms, 8_000);
+        assert!(!listed.offline);
+    }
+
+    fn source(
+        name: &str,
+        video: bool,
+        live_photo: bool,
+        offline: bool,
+        duration_ms: Option<i64>,
+    ) -> Source {
+        Source {
+            id: 1,
+            name: name.to_owned(),
+            path: PathBuf::from("/Photos/Trip").join(name),
+            video,
+            live_photo,
+            paired: live_photo,
+            duration_ms,
+            date_ms: None,
+            shown: None,
+            offline,
+        }
     }
 }
