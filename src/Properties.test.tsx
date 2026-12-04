@@ -335,9 +335,9 @@ test("the app opens sorted by date taken, oldest first", async () => {
     "IMG_0001.jpg",
     "IMG_0002.jpg",
   ]);
-  expect(callsTo(core, "get_view_items")[0]).toEqual([
-    "get_view_items",
-    { view: { kind: "all" }, sort: { by: "date", descending: false }, showHidden: false, filter: { media: "all", starredOnly: false, geotaggedOnly: false } },
+  expect(callsTo(core, "get_continuous_items")[0]).toEqual([
+    "get_continuous_items",
+    { sort: { by: "date", descending: false }, showHidden: false, filter: { media: "all", starredOnly: false, geotaggedOnly: false } },
   ]);
 });
 
@@ -346,7 +346,7 @@ test("the Sort box sorts by date, name and size, each way round", async () => {
     core.items()[10].dateMs = FIRST_DATE_MS - 60_000;
   });
   const lastSort = () =>
-    (callsTo(core, "get_view_items").at(-1)![1] as { sort: unknown }).sort;
+    (callsTo(core, "get_continuous_items").at(-1)![1] as { sort: unknown }).sort;
   const first = () => tileNames()[0];
 
   chooseSort("date-newest");
@@ -385,7 +385,7 @@ test("as files are read the status bar says how far it has got, and the date ord
     const core = await openApp();
     fireEvent.mouseDown(screen.getByRole("option", { name: "IMG_0012.jpg" }));
     await within(panel()).findByText("IMG_0012.jpg");
-    const viewCalls = () => callsTo(core, "get_view_items").length;
+    const viewCalls = () => callsTo(core, "get_continuous_items").length;
     const propertyCalls = () => callsTo(core, "get_item_properties").length;
     expect(viewCalls()).toBe(1);
     expect(propertyCalls()).toBe(1);
@@ -436,11 +436,11 @@ test("as files are read the status bar says how far it has got, and the date ord
 test("reading files does not fetch the list again when it is sorted by name", async () => {
   const core = await openApp();
   chooseSort("name-a-z");
-  await waitFor(() => expect(callsTo(core, "get_view_items")).toHaveLength(2));
+  await waitFor(() => expect(callsTo(core, "get_continuous_items")).toHaveLength(2));
 
   await act(() => emit("details-progress", { done: 50000, total: 50000 }));
   // Give a wrongly made request time to show itself.
   await new Promise((resolve) => setTimeout(resolve, 50));
 
-  expect(callsTo(core, "get_view_items")).toHaveLength(2);
+  expect(callsTo(core, "get_continuous_items")).toHaveLength(2);
 });

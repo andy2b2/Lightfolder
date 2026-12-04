@@ -583,6 +583,34 @@ button[aria-pressed="true"] {
   left: 0;
 }
 
+/* A folder's heading in the continuous scroll. The height matches
+   SECTION_HEADER_HEIGHT in gridLayout.ts. */
+.section-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 36px;
+  margin: 0;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 700;
+  z-index: 1;
+}
+
+.section-count {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Every tile is the same size, set once on the grid, so a tile only has to
    say where it goes. */
 .tile {

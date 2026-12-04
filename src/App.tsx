@@ -33,7 +33,9 @@ import ExportDialog from "./ExportDialog";
 import RotateDialog from "./RotateDialog";
 import DeleteDialog from "./DeleteDialog";
 import RenameDialog from "./RenameDialog";
+import { arrangeFolders, runAt } from "./continuous";
 import { countOf } from "./format";
+import { foldersInOrder, type FolderListing } from "./folderViews";
 import {
   acknowledgeFolder,
   baselineFolders,
@@ -41,7 +43,7 @@ import {
   folderById,
   type SeenFolders,
 } from "./folderSeen";
-import Grid from "./Grid";
+import Grid, { type GridJump } from "./Grid";
 import Viewer from "./Viewer";
 import PropertiesPanel from "./PropertiesPanel";
 import RemoveFolderDialog from "./RemoveFolderDialog";
@@ -137,7 +139,11 @@ function Window({ saved }: { saved: Settings }) {
   const [pendingExport, setPendingExport] = useState<number[] | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
-  const [openedView, setOpenedView] = useState<View>(ALL_PHOTOS);
+  const [listing, setListing] = useState<FolderListing>(saved.folderList ?? "date");
+  /** All photos is the place until a folder is clicked or scrolled to. */
+  const [pinnedAll, setPinnedAll] = useState(true);
+  const [activeFolderId, setActiveFolderId] = useState<number | null>(null);
+  const [jump, setJump] = useState<GridJump>({ token: 0, folderId: null });
   const [sortKey, setSortKey] = useState(() =>
     SORTS.some(({ key }) => key === saved.sort)
       ? (saved.sort as string)
@@ -163,14 +169,24 @@ function Window({ saved }: { saved: Settings }) {
   const [viewId, setViewId] = useState<number | null>(null);
 
   const libraryFolders = library?.libraryFolders ?? NO_FOLDERS;
-  // A folder that has just been removed from the library cannot stay open.
-  const view =
-    openedView.kind === "folder" &&
+  // A folder that has just been removed from the library cannot stay the
+  // one the list is marking. The photos of the folders that remain stay
+  // in the same scroll.
+  if (
+    library !== null &&
+    activeFolderId !== null &&
     !libraryFolders.some(({ folders }) =>
-      folders.some((folder) => folder.id === openedView.folderId),
+      folders.some((folder) => folder.id === activeFolderId),
     )
+  ) {
+    setActiveFolderId(null);
+    setPinnedAll(true);
+    setJump((current) => ({ token: current.token + 1, folderId: null }));
+  }
+  const listView: View =
+    pinnedAll || activeFolderId === null
       ? ALL_PHOTOS
-      : openedView;
+      : { kind: "folder", folderId: activeFolderId };
   const sort = (SORTS.find(({ key }) => key === sortKey) ?? SORTS[0]).sort;
   const filter: ViewFilter = {
     media,
@@ -178,7 +194,6 @@ function Window({ saved }: { saved: Settings }) {
     geotaggedOnly,
   };
   const { loaded, error: viewError } = useView(
-    view,
     sort,
     library === null ? null : changes,
     // Dates change as files are read, and with them the order by date.
@@ -186,7 +201,16 @@ function Window({ saved }: { saved: Settings }) {
     showHidden,
     filter,
   );
-  const ids = loaded?.ids;
+  const ordered = useMemo(() => {
+    if (!loaded || library === null) return null;
+    const folders = foldersInOrder(library.libraryFolders, listing, showHidden);
+    return arrangeFolders(
+      loaded.ids,
+      loaded.runs,
+      folders.map((folder) => ({ folderId: folder.folder.id, name: folder.name })),
+    );
+  }, [loaded, library, listing, showHidden]);
+  const ids = ordered?.ids;
 
   // Items that have left the view, because their folder was removed, cannot
   // stay selected. Checked once each time the list of items changes.
@@ -196,35 +220,65 @@ function Window({ saved }: { saved: Settings }) {
     if (ids) setSelection(keepOnlyInView(selection, ids));
   }
 
-  const onOpenView = useCallback((view: View) => {
-    setOpenedView(view);
-    setSelection(NO_SELECTION);
-    setViewId(null);
+  const onOpenView = useCallback((next: View) => {
+    if (next.kind === "all") {
+      setPinnedAll(true);
+      setActiveFolderId(null);
+      setJump((current) => ({ token: current.token + 1, folderId: null }));
+      return;
+    }
+    // Clicking a folder scrolls to it. The other folders stay in the scroll,
+    // so the selection stays too: those photos have not left the view.
+    setPinnedAll(false);
+    setActiveFolderId(next.folderId);
+    setJump((current) => ({ token: current.token + 1, folderId: next.folderId }));
+    setSeenFolders((current) => {
+      if (library === null || current === null) return current;
+      const folder = folderById(library, next.folderId);
+      if (!folder) return current;
+      const noted = acknowledgeFolder(current, folder);
+      if (noted !== current) remember("seenFolders", noted);
+      return noted;
+    });
+  }, [library]);
+
+  const onFolderAtTop = useCallback((folderId: number | null) => {
+    setPinnedAll(false);
+    setActiveFolderId(folderId);
+  }, []);
+
+  const onListing = useCallback((next: FolderListing) => {
+    setListing(next);
+    remember("folderList", next);
   }, []);
 
   // The first library the window is shown is noted as already seen, so an
   // existing library does not turn bold all at once. After that, a folder
-  // is bold until it is opened. The open folder is kept up to date, so
-  // photos that arrive while it is open are not marked as unseen. Adjusted
-  // while rendering, the same way a selection is kept inside the view.
+  // is bold until it is opened. Adjusted while rendering, the same way a
+  // selection is kept inside the view.
   if (library !== null && seenFolders === null) {
     const noted = baselineFolders(library);
     setSeenFolders(noted);
     remember("seenFolders", noted);
-  } else if (
-    library !== null &&
-    seenFolders !== null &&
-    view.kind === "folder"
-  ) {
-    const folder = folderById(library, view.folderId);
-    if (folder) {
-      const next = acknowledgeFolder(seenFolders, folder);
-      if (next !== seenFolders) {
-        setSeenFolders(next);
-        remember("seenFolders", next);
-      }
-    }
   }
+
+  // Resting on a folder, by scrolling to it, counts as opening it, so
+  // photos that arrive while it is the one at the top are not marked as
+  // unseen. A quick pass does not: the note waits until the scroll settles.
+  useEffect(() => {
+    if (pinnedAll || activeFolderId === null || library === null) return;
+    const folder = folderById(library, activeFolderId);
+    if (!folder) return;
+    const handle = window.setTimeout(() => {
+      setSeenFolders((current) => {
+        if (current === null) return current;
+        const noted = acknowledgeFolder(current, folder);
+        if (noted !== current) remember("seenFolders", noted);
+        return noted;
+      });
+    }, 400);
+    return () => window.clearTimeout(handle);
+  }, [pinnedAll, activeFolderId, library]);
 
   const changedFolders = useMemo(() => {
     if (library === null || seenFolders === null) return NO_CHANGED_FOLDERS;
@@ -367,8 +421,8 @@ function Window({ saved }: { saved: Settings }) {
           onClick={() => {
             setDuplicates(null);
             setDuplicateProgress({ done: 0, total: 1, name: "" });
-            const folderId = view.kind === "folder" ? view.folderId : null;
-            findDuplicates(folderId)
+            // The scroll shows every folder, so the search covers every folder.
+            findDuplicates(null)
               .then((report) => {
                 setDuplicateProgress(null);
                 if (report.cancelled) tell(report.sentence);
@@ -422,10 +476,11 @@ function Window({ saved }: { saved: Settings }) {
           <FolderList
             libraryFolders={libraryFolders}
             totalItems={library?.totalItems ?? 0}
-            view={view}
+            view={listView}
             changedFolders={changedFolders}
-            startListing={saved.folderList}
+            listing={listing}
             startClosed={saved.closedFolders}
+            onListing={onListing}
             onOpen={onOpenView}
             onRemove={setRemoving}
             onSetWatch={onSetWatch}
@@ -514,33 +569,37 @@ function Window({ saved }: { saved: Settings }) {
                 tell(sentence);
               }}
             />
-          ) : !loaded ? null : loaded.ids.length === 0 ? (
+          ) : !loaded || !ordered ? null : ordered.ids.length === 0 ? (
             <div className="empty-state">
               <h1>{scanning ? "Scanning…" : "No photos or videos here"}</h1>
             </div>
           ) : (
             <Grid
               viewKey={loaded.key}
-              ids={loaded.ids}
-              folderId={loaded.folderId}
+              ids={ordered.ids}
+              runs={ordered.runs}
+              names={ordered.names}
+              folderId={pinnedAll ? null : activeFolderId}
+              jump={jump}
+              onFolderAtTop={onFolderAtTop}
               tileSize={tileSize}
               selection={selection}
               onSelectionChange={setSelection}
               onNotice={tell}
               hold={viewId !== null}
               onOpen={setViewId}
-              onNewFolder={(ids) =>
+              onNewFolder={(itemIds, folderId) =>
                 setPendingMove({
                   kind: "newFolder",
-                  ids,
-                  suggested: `${folderLabel(libraryFolders, loaded.folderId)} 2`,
+                  ids: itemIds,
+                  suggested: `${folderLabel(libraryFolders, folderId)} 2`,
                 })
               }
-              onSplitHere={(ids) =>
+              onSplitHere={(itemIds, folderId) =>
                 setPendingMove({
                   kind: "newFolder",
-                  ids,
-                  suggested: `${folderLabel(libraryFolders, loaded.folderId)} 2`,
+                  ids: itemIds,
+                  suggested: `${folderLabel(libraryFolders, folderId)} 2`,
                 })
               }
               onUndo={() => {
@@ -557,15 +616,15 @@ function Window({ saved }: { saved: Settings }) {
           )}
         </main>
 
-        {viewId !== null && loaded && loaded.ids.indexOf(viewId) >= 0 && (
+        {viewId !== null && ordered && ordered.ids.indexOf(viewId) >= 0 && (
           <Viewer
-            ids={loaded.ids}
-            index={loaded.ids.indexOf(viewId)}
-            folderId={loaded.folderId}
-            onIndex={(index) => setViewId(loaded.ids[index])}
+            ids={ordered.ids}
+            index={ordered.ids.indexOf(viewId)}
+            folderId={runAt(ordered.runs, ordered.ids.indexOf(viewId))?.folderId ?? null}
+            onIndex={(index) => setViewId(ordered.ids[index])}
             onClose={() => {
-              const index = loaded.ids.indexOf(viewId);
-              if (index >= 0) setSelection(selectOnly(loaded.ids, index));
+              const index = ordered.ids.indexOf(viewId);
+              if (index >= 0) setSelection(selectOnly(ordered.ids, index));
               setViewId(null);
             }}
             onNotice={tell}

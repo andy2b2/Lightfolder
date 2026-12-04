@@ -29,16 +29,20 @@ import {
   type ThumbState,
 } from "./core";
 import { ITEM_DRAG } from "./dragging";
-import { fileManagerName, formatDuration } from "./format";
+import { fileManagerName, formatCount, formatDuration } from "./format";
 import {
-  cellPosition,
   contentTop,
-  itemsOnScreen,
-  layoutGrid,
-  moveFrom,
+  folderAt,
+  folderOffset,
+  layoutSections,
   scrollTopFor,
-  TILE_GAP,
-  topToReveal,
+  SECTION_HEADER_HEIGHT,
+  sectionAtIndex,
+  sectionCellPosition,
+  sectionItemsOnScreen,
+  sectionMoveFrom,
+  sectionTopToReveal,
+  type FolderSpan,
   type Move,
 } from "./gridLayout";
 import {
@@ -77,13 +81,32 @@ const MOVES: Record<string, Move> = {
   End: "last",
 };
 
-interface GridProps {
-  /** Different for every view and sort order; see `viewKey`. */
-  viewKey: string;
-  /** The item numbers to show, in order. */
-  ids: Uint32Array;
-  /** The folder the view shows, or `null` for a view across folders. */
+/** Asked for when a folder in the list is clicked, or All photos. */
+export interface GridJump {
+  /** Grows by one each time a jump is asked for. 0 means none yet. */
+  token: number;
+  /** The folder to put at the top, or null to go back to the top of the library. */
   folderId: number | null;
+}
+
+interface GridProps {
+  /** Different for every sort order and filter. A new one starts again. */
+  viewKey: string;
+  /** The item numbers to show, folder by folder. */
+  ids: Uint32Array;
+  /** Where each folder's items sit in `ids`, in the order they are shown. */
+  runs: readonly FolderSpan[];
+  /** The heading for each run, in the same order. */
+  names: readonly string[];
+  /**
+   * The folder whose thumbnails to make ahead of the rest, or null while
+   * the whole library is the place being looked at.
+   */
+  folderId: number | null;
+  /** Scroll this folder's heading to the top. Does not hide the other folders. */
+  jump: GridJump;
+  /** The folder the top of the window is in, after the person scrolls. */
+  onFolderAtTop: (folderId: number | null) => void;
   /** The width and height of a tile's picture, in pixels. */
   tileSize: number;
   selection: Selection;
@@ -97,10 +120,10 @@ interface GridProps {
   hold: boolean;
   /** Enter or Space on the selected tile. */
   onOpen: (id: number) => void;
-  /** Move these items into a new folder next to the open one. */
-  onNewFolder: (ids: number[]) => void;
-  /** Move this item and everything after it, in the current order. */
-  onSplitHere: (ids: number[]) => void;
+  /** Move these items into a new folder next to `folderId`. */
+  onNewFolder: (ids: number[], folderId: number) => void;
+  /** Move this item and everything after it in its folder, in the current order. */
+  onSplitHere: (ids: number[], folderId: number) => void;
   /** Put the latest move back. */
   onUndo: () => void;
   /** Ask before renaming this one file. `name` is its name now. */
@@ -133,7 +156,11 @@ const ONE_AT_A_TIME = "Open, rename, and show in folder work on one item at a ti
 export default function Grid({
   viewKey,
   ids,
+  runs,
+  names,
   folderId,
+  jump,
+  onFolderAtTop,
   tileSize,
   selection,
   onSelectionChange,
@@ -170,17 +197,17 @@ export default function Grid({
   const [scrollTop, setScrollTop] = useState(0);
 
   const layout = useMemo(
-    () => layoutGrid(size.width, ids.length, tileSize),
-    [size.width, ids.length, tileSize],
+    () => layoutSections(size.width, runs, tileSize),
+    [size.width, runs, tileSize],
   );
   const top = contentTop(layout, scrollTop, size.height);
-  const range = itemsOnScreen(layout, top, size.height, EXTRA_ROWS);
+  const range = sectionItemsOnScreen(layout, top, size.height, EXTRA_ROWS);
   const detailsOf = useItemDetails(ids, range);
   // Thumbnails are made for the tiles in the window first, then for about a
   // screenful above and below, ready before they scroll in.
-  const visible = itemsOnScreen(layout, top, size.height, 0);
+  const visible = sectionItemsOnScreen(layout, top, size.height, 0);
   const rowsOnScreen = Math.ceil(size.height / layout.cellHeight);
-  const nearby = itemsOnScreen(
+  const nearby = sectionItemsOnScreen(
     layout,
     top,
     size.height,
@@ -188,35 +215,92 @@ export default function Grid({
   );
   const thumbOf = useThumbnails(ids, visible, nearby, folderId, hold);
 
+  // Set when scrollTo moves the bar, so that move is not also reported as
+  // the person scrolling to a different folder.
+  const ignoreScroll = useRef(false);
   function scrollTo(newTop: number) {
     const target = scrollTopFor(layout, newTop, size.height);
-    if (scroller.current) scroller.current.scrollTop = target;
-    setScrollTop(target);
+    const element = scroller.current;
+    if (!element || scrollTop === target) return;
+    // The scroll event is what records the position. A real browser sends
+    // it when the bar moves. The test browser does not, so it is sent here
+    // when the browser did not.
+    ignoreScroll.current = true;
+    let sent = false;
+    const mark = () => {
+      sent = true;
+    };
+    element.addEventListener("scroll", mark);
+    element.scrollTop = target;
+    element.removeEventListener("scroll", mark);
+    if (!sent) element.dispatchEvent(new Event("scroll"));
   }
 
-  // The item at the top left of the window, so it can be kept there when
-  // the tile size or the window width changes.
+  // The item at the top of the window, so it can be kept there when the
+  // tile size, the window width, or the folder order changes.
   const topItem = useRef(0);
-  const laidOut = useRef({ viewKey, layout });
+  const topId = useRef<number | null>(null);
+  // Starts at 0, not at the current token: the grid may mount after a folder
+  // was already chosen, and that jump still has to happen.
+  const appliedJump = useRef(0);
+  // The first measurement is the window appearing, not the person changing
+  // the tile size. Scrolling then would hide the first folder's heading.
+  const measured = useRef(false);
+  const laidOut = useRef({ viewKey, layout, ids });
   useLayoutEffect(() => {
     const previous = laidOut.current;
-    laidOut.current = { viewKey, layout };
+    laidOut.current = { viewKey, layout, ids };
+    if (jump.token !== appliedJump.current) {
+      appliedJump.current = jump.token;
+      if (jump.folderId === null) scrollTo(0);
+      else {
+        const place = folderOffset(layout, jump.folderId);
+        if (place !== null) scrollTo(place);
+      }
+      if (size.width > 0 && size.height > 0) measured.current = true;
+      return;
+    }
     if (previous.viewKey !== viewKey) {
-      // A different view or sort: go to the keyboard's item, or the top.
+      // A different sort or filter: stay on the keyboard's item. Otherwise
+      // stay on the folder being looked at, so a sort does not jump back
+      // to the start of the library.
       const cursor = selection.cursor === null ? -1 : ids.indexOf(selection.cursor);
-      scrollTo(cursor < 0 ? 0 : topToReveal(layout, cursor, 0, size.height));
-    } else if (
+      if (cursor >= 0) {
+        scrollTo(sectionTopToReveal(layout, cursor, 0, size.height));
+      } else if (folderId !== null) {
+        const place = folderOffset(layout, folderId);
+        if (place !== null) scrollTo(place);
+      } else {
+        scrollTo(0);
+      }
+      if (size.width > 0 && size.height > 0) measured.current = true;
+      return;
+    }
+    if (
       previous.layout.columns !== layout.columns ||
       previous.layout.cellHeight !== layout.cellHeight
     ) {
-      scrollTo(cellPosition(layout, topItem.current).y - TILE_GAP);
+      if (!measured.current) {
+        measured.current = size.width > 0 && size.height > 0;
+      } else {
+        const place = sectionCellPosition(layout, topItem.current);
+        scrollTo(place.y);
+      }
+      return;
     }
-    // Runs when the view or the layout changes, not on every selection.
+    // The same photos in a new folder order: stay on the photo that was at the top.
+    if (previous.ids !== ids && topId.current !== null) {
+      const index = ids.indexOf(topId.current);
+      if (index >= 0) scrollTo(sectionCellPosition(layout, index).y);
+    }
+    // Runs when the list or the layout changes, not on every selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewKey, layout]);
+  }, [viewKey, layout, ids, jump]);
   useLayoutEffect(() => {
-    const firstRow = Math.max(0, Math.floor((top - TILE_GAP) / layout.cellHeight));
-    topItem.current = Math.min(firstRow * layout.columns, Math.max(0, ids.length - 1));
+    if (visible.end > visible.first) {
+      topItem.current = visible.first;
+      topId.current = ids[visible.first] ?? null;
+    }
   });
 
   function onMouseDown(event: MouseEvent<HTMLDivElement>) {
@@ -296,7 +380,13 @@ export default function Grid({
       ? Array.from(ids).filter((item) => selection.ids.has(item))
       : [id];
     const start = ids.indexOf(id);
-    const fromHere = start < 0 ? [id] : Array.from(ids.subarray(start));
+    const section = start < 0 ? null : sectionAtIndex(layout, start);
+    // Split stays inside this folder. The photos after this one in later
+    // folders are a different folder, and stay where they are.
+    const fromHere =
+      section === null || start < 0
+        ? [id]
+        : Array.from(ids.subarray(start, section.start + section.count));
     return [
       {
         label: "Open",
@@ -341,12 +431,14 @@ export default function Grid({
       },
       {
         label: "Move to new folder…",
-        onChoose: () => onNewFolder(chosen),
+        onChoose: () => onNewFolder(chosen, section?.folderId ?? 0),
       },
       {
         label: "Split folder here",
-        disabled: folderId === null || fromHere.length === 0,
-        onChoose: () => onSplitHere(fromHere),
+        disabled: section === null || fromHere.length === 0,
+        onChoose: () => {
+          if (section) onSplitHere(fromHere, section.folderId);
+        },
       },
       {
         label: several ? "Save the selected as…" : video ? "Save video as…" : "Save image as…",
@@ -486,34 +578,60 @@ export default function Grid({
     if (!move || event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
     const from = selection.cursor === null ? -1 : ids.indexOf(selection.cursor);
-    const to = moveFrom(layout, from, move, size.height);
+    const to = sectionMoveFrom(layout, from, move, size.height);
     if (to < 0) return;
     onSelectionChange(
       event.shiftKey ? selectTo(selection, ids, to) : selectOnly(ids, to),
     );
-    const newTop = topToReveal(layout, to, top, size.height);
+    const newTop = sectionTopToReveal(layout, to, top, size.height);
     if (newTop !== top) scrollTo(newTop);
   }
 
   // See ROWS_PER_BLOCK. In a grid too tall for the browser, `top` runs ahead
-  // of `scrollTop`, and the difference is taken off here.
-  const firstRow = Math.floor(range.first / layout.columns);
-  const blockRow = firstRow - (firstRow % ROWS_PER_BLOCK);
-  const blockY = blockRow * layout.cellHeight - (top - scrollTop);
+  // of `scrollTop`, and the difference is taken off here. The block is
+  // measured in pixels, because a folder heading means rows are not one
+  // unbroken grid.
+  const blockPixels = ROWS_PER_BLOCK * layout.cellHeight;
+  const anchor = range.end > range.first ? sectionCellPosition(layout, range.first).y : top;
+  const blockOrigin = blockPixels > 0 ? Math.floor(anchor / blockPixels) * blockPixels : 0;
+  const blockY = blockOrigin - (top - scrollTop);
+
+  const headers = [];
+  const paddedTop = top - EXTRA_ROWS * layout.cellHeight;
+  const paddedBottom = top + size.height + EXTRA_ROWS * layout.cellHeight;
+  for (let index = 0; index < layout.sections.length; index++) {
+    const section = layout.sections[index];
+    const headingBottom = section.top + SECTION_HEADER_HEIGHT;
+    if (headingBottom <= paddedTop || section.top >= paddedBottom) continue;
+    headers.push(
+      <h2
+        key={section.folderId}
+        className="section-header"
+        aria-label={names[index] ?? "Folder"}
+        style={{
+          width: size.width,
+          transform: `translateY(${section.top - blockOrigin}px)`,
+        }}
+      >
+        <span className="section-name">{names[index] ?? "Folder"}</span>
+        <span className="section-count">{formatCount(section.count)}</span>
+      </h2>,
+    );
+  }
 
   const tiles = [];
   for (let index = range.first; index < range.end; index++) {
     const id = ids[index];
     const details = detailsOf(id);
     const thumb = thumbOf(id);
-    const { x, y } = cellPosition(layout, index);
+    const { x, y } = sectionCellPosition(layout, index);
     tiles.push(
       <Tile
         key={index}
         index={index}
         id={id}
         x={x}
-        y={y - blockRow * layout.cellHeight}
+        y={y - blockOrigin}
         count={ids.length}
         name={details?.name}
         video={details?.kind === "video"}
@@ -556,8 +674,13 @@ export default function Grid({
         onScroll={(event) => {
           // Straight away, not when React next gets round to it: the new
           // tiles must be in place before this frame is drawn.
-          const { scrollTop } = event.currentTarget;
-          flushSync(() => setScrollTop(scrollTop));
+          const next = event.currentTarget.scrollTop;
+          const fromUs = ignoreScroll.current;
+          ignoreScroll.current = false;
+          flushSync(() => setScrollTop(next));
+          if (!fromUs) {
+            onFolderAtTop(folderAt(layout, contentTop(layout, next, size.height)));
+          }
         }}
         onMouseDown={onMouseDown}
         onDoubleClick={onDoubleClick}
@@ -577,6 +700,7 @@ export default function Grid({
             className="grid-window"
             style={{ transform: `translateY(${blockY}px)` }}
           >
+            {headers}
             {tiles}
           </div>
         </div>

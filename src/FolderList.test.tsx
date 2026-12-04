@@ -226,27 +226,21 @@ test("a folder opens from either listing, and stays marked in both", async () =>
 
   fireEvent.click(within(list).getByRole("button", { name: /^Day 2/ }));
 
-  expect(await screen.findByText("40 items")).toBeInTheDocument();
-  expect(marked()).toEqual(["Day 240"]);
+  await waitFor(() => expect(marked()).toEqual(["Day 240"]));
+  // Clicking a folder scrolls to it. It does not hide the other folders.
+  expect(screen.getByText("1,370 items")).toBeInTheDocument();
 
   fireEvent.click(listing(list, "Tree"));
 
   expect(marked()).toEqual(["Day 240"]);
-  expect(screen.getByText("40 items")).toBeInTheDocument();
+  expect(screen.getByText("1,370 items")).toBeInTheDocument();
 
   fireEvent.click(within(list).getByRole("button", { name: /^Family/ }));
 
-  expect(await screen.findByText("11 items")).toBeInTheDocument();
-  expect(marked()).toEqual(["Family11"]);
-  expect(
-    callsTo(core, "get_view_items").map(
-      ([, asked]) => (asked as { view: unknown }).view,
-    ),
-  ).toEqual([
-    { kind: "all" },
-    { kind: "folder", folderId: 13 },
-    { kind: "folder", folderId: 14 },
-  ]);
+  await waitFor(() => expect(marked()).toEqual(["Family11"]));
+  expect(screen.getByText("1,370 items")).toBeInTheDocument();
+  // The continuous list is asked for once, not again for each folder.
+  expect(callsTo(core, "get_continuous_items")).toHaveLength(1);
 
   fireEvent.click(listing(list, "By date"));
   expect(marked()).toEqual(["Family11"]);
@@ -309,7 +303,7 @@ test("a view in name order is not fetched again just because folder dates were",
   fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
     target: { value: "name-a-z" },
   });
-  await waitFor(() => expect(callsTo(core, "get_view_items")).toHaveLength(2));
+  await waitFor(() => expect(callsTo(core, "get_continuous_items")).toHaveLength(2));
   const asked = callsTo(core, "get_library").length;
 
   await act(() => emit("details-progress", { done: 1370, total: 1370 }));
@@ -319,11 +313,11 @@ test("a view in name order is not fetched again just because folder dates were",
   // Give a needless request the chance to be made.
   await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 
-  expect(callsTo(core, "get_view_items")).toHaveLength(2);
+  expect(callsTo(core, "get_continuous_items")).toHaveLength(2);
 
   // News that the library changed does fetch it again.
   await act(() => emit("library-changed"));
-  await waitFor(() => expect(callsTo(core, "get_view_items")).toHaveLength(3));
+  await waitFor(() => expect(callsTo(core, "get_continuous_items")).toHaveLength(3));
 });
 
 test("a folder with no date at all is listed last", async () => {

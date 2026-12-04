@@ -101,34 +101,34 @@ test("builds only the tiles on screen, however many items there are", async () =
   expect(asked).toHaveLength(28);
 });
 
-test("items come in name order, in every folder at once", async () => {
+test("each folder stays together, newest folder first", async () => {
   await openApp();
 
-  // Both folders have an IMG_0001.jpg; they sit side by side.
-  expect(tileNames().slice(0, 5)).toEqual([
+  // Lisbon (2019) is before Skiing (2018). Its own photos are in name order.
+  expect(screen.getByRole("heading", { name: "Lisbon" })).toBeInTheDocument();
+  expect(tileNames().slice(0, 4)).toEqual([
     "IMG_0001.jpg",
-    "IMG_0001.jpg",
-    "IMG_0002.jpg",
     "IMG_0002.jpg",
     "IMG_0003.jpg",
+    "IMG_0004.jpg",
   ]);
 });
 
 test("scrolling shows the tiles for that part of the view, to the very end", async () => {
   const { grid } = await openApp();
 
-  // 12,500 rows of 168 pixels (a 160-pixel picture and the gap; no name).
-  // Row 6,000 starts just after the 8-pixel edge.
-  scrollTo(grid, 6_000 * 168 + 8);
+  // A heading of 36, then rows of 168 (a 160-pixel picture and the gap).
+  // Row 6,000 of the first folder starts just under that heading.
+  scrollTo(grid, 36 + 6_000 * 168);
   await waitForNames();
   expect(tile(24_001)).toBeInTheDocument();
   expect(tileNames()).not.toContain("IMG_0001.jpg");
   expect(tiles().length).toBeLessThan(50);
 
-  scrollTo(grid, 12_500 * 168 + 8 - 600);
+  // The last item is the last of the older folder, after every later folder.
+  scrollTo(grid, 72 + 12_500 * 168 - 600);
   await waitForNames();
-  // Videos are named MOV_, which sorts after every IMG_.
-  expect(tile(50_000)).toHaveAttribute("aria-label", "MOV_49980.mp4, video");
+  expect(tile(50_000)).toHaveAttribute("aria-label", "MOV_0010.mp4, video");
 });
 
 test("the Sort box reverses the order", async () => {
@@ -146,9 +146,9 @@ test("the Sort box reverses the order", async () => {
     "MOV_49970.mp4, video",
     "MOV_49960.mp4, video",
   ]);
-  expect(callsTo(core, "get_view_items").at(-1)).toEqual([
-    "get_view_items",
-    { view: { kind: "all" }, sort: { by: "name", descending: true }, showHidden: false, filter: { media: "all", starredOnly: false, geotaggedOnly: false } },
+  expect(callsTo(core, "get_continuous_items").at(-1)).toEqual([
+    "get_continuous_items",
+    { sort: { by: "name", descending: true }, showHidden: false, filter: { media: "all", starredOnly: false, geotaggedOnly: false } },
   ]);
 });
 
@@ -156,7 +156,7 @@ test("click selects one; Ctrl-click adds; Shift-click selects a range", async ()
   await openApp();
 
   fireEvent.mouseDown(tile(3));
-  expect(selectedNames()).toEqual(["IMG_0002.jpg"]);
+  expect(selectedNames()).toEqual(["IMG_0003.jpg"]);
   expect(screen.getByText("1 selected")).toBeInTheDocument();
 
   fireEvent.mouseDown(tile(6), { ctrlKey: true });
@@ -225,14 +225,14 @@ test("Photos, Videos, and Starred narrow what the grid asks for", async () => {
   const { core } = await openApp();
   fireEvent.click(screen.getByRole("button", { name: /^Photos$/ }));
   await waitFor(() => {
-    const last = callsTo(core, "get_view_items").at(-1)![1] as {
+    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
       filter: { media: string };
     };
     expect(last.filter.media).toBe("photos");
   });
   fireEvent.click(screen.getByRole("button", { name: /^Starred$/ }));
   await waitFor(() => {
-    const last = callsTo(core, "get_view_items").at(-1)![1] as {
+    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
       filter: { starredOnly: boolean };
     };
     expect(last.filter.starredOnly).toBe(true);
@@ -246,7 +246,7 @@ test("Show hidden asks for the hidden items", async () => {
   const { core } = await openApp();
   fireEvent.click(screen.getByRole("checkbox", { name: "Show hidden" }));
   await waitFor(() => {
-    const last = callsTo(core, "get_view_items").at(-1)![1] as {
+    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
       showHidden: boolean;
     };
     expect(last.showHidden).toBe(true);
@@ -280,7 +280,7 @@ test("End jumps to the last item and scrolls it into view; Home goes back", asyn
   fireEvent.keyDown(grid, { key: "End" });
   await waitForNames();
   expect(tile(50_000)).toHaveAttribute("aria-selected", "true");
-  expect(grid.scrollTop).toBe(12_500 * 168 + 8 - 600);
+  expect(grid.scrollTop).toBe(72 + 12_500 * 168 - 600);
 
   fireEvent.keyDown(grid, { key: "Home" });
   await waitForNames();
@@ -313,7 +313,7 @@ test("Ctrl+A selects everything in the view, and Escape lets go", async () => {
 
 test("the size slider makes tiles bigger or smaller and keeps the place", async () => {
   const { grid } = await openApp();
-  scrollTo(grid, 6_000 * 168 + 8);
+  scrollTo(grid, 36 + 6_000 * 168);
   await waitForNames();
   expect(tile(24_001)).toBeInTheDocument();
 
@@ -322,66 +322,66 @@ test("the size slider makes tiles bigger or smaller and keeps the place", async 
   });
   await waitForNames();
 
-  // 96-pixel tiles: 7 across, in rows of 104 pixels.
+  // 96-pixel tiles: 7 across, in rows of 104 pixels, under the same heading.
   expect(grid.style.getPropertyValue("--tile-size")).toBe("96px");
   expect(tile(24_002).style.transform).not.toBe(tile(24_001).style.transform);
   // Item 24,001 was at the top left. Its row is still the top one.
-  expect(grid.scrollTop).toBe(Math.floor(24_000 / 7) * 104);
+  expect(grid.scrollTop).toBe(36 + Math.floor(24_000 / 7) * 104);
   expect(tile(24_001)).toBeInTheDocument();
 });
 
 test("the selection survives a change of sort order, and stays in view", async () => {
   const { grid } = await openApp();
   fireEvent.mouseDown(tile(3));
-  expect(selectedNames()).toEqual(["IMG_0002.jpg"]);
+  expect(selectedNames()).toEqual(["IMG_0003.jpg"]);
 
   fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
     target: { value: "name-z-a" },
   });
 
-  // Reversed, the third item is third from the end.
+  // Reversed, the third item of the first folder is third from that folder's end.
   await waitFor(() => expect(grid.scrollTop).toBeGreaterThan(0));
   await waitForNames();
   expect(screen.getByText("1 selected")).toBeInTheDocument();
-  expect(tile(49_998)).toHaveAttribute("aria-selected", "true");
-  expect(tile(49_998)).toHaveAttribute("aria-label", "IMG_0002.jpg");
+  expect(tile(49_986)).toHaveAttribute("aria-selected", "true");
+  expect(tile(49_986)).toHaveAttribute("aria-label", "IMG_0003.jpg");
 });
 
-test("clicking a folder shows just that folder and starts a fresh selection", async () => {
-  const { core } = await openApp();
+test("clicking a folder scrolls to it and leaves every other folder in the list", async () => {
+  const { core, grid } = await openApp();
   fireEvent.mouseDown(tile(1));
+  const asked = callsTo(core, "get_continuous_items").length;
 
   fireEvent.click(screen.getByRole("button", { name: /^Skiing/ }));
 
-  expect(await screen.findByText("12 items")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Skiing" })).toBeInTheDocument(),
+  );
   await waitForNames();
-  expect(tiles()).toHaveLength(12);
-  expect(tileNames().slice(-2)).toEqual([
-    "IMG_0012.jpg",
-    "MOV_0010.mp4, video",
-  ]);
-  expect(screen.queryByText(/selected$/)).toBeNull();
+  // The status stays the whole library. The other folder was not filtered out.
+  expect(screen.getByText("50,000 items")).toBeInTheDocument();
+  expect(screen.queryByText("12 items")).toBeNull();
+  expect(tileNames()).toContain("MOV_0010.mp4, video");
+  expect(screen.getByText("1 selected")).toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: /^Skiing/ }),
   ).toHaveAttribute("aria-current", "true");
-  expect(callsTo(core, "get_view_items").at(-1)).toEqual([
-    "get_view_items",
-    {
-      view: { kind: "folder", folderId: 11 },
-      sort: { by: "date", descending: false },
-      showHidden: false,
-      filter: { media: "all", starredOnly: false, geotaggedOnly: false },
-    },
-  ]);
+  expect(callsTo(core, "get_continuous_items")).toHaveLength(asked);
 
   fireEvent.click(screen.getByRole("button", { name: /^All photos/ }));
-  expect(await screen.findByText("50,000 items")).toBeInTheDocument();
+  await waitFor(() => expect(grid.scrollTop).toBe(0));
+  expect(screen.getByRole("heading", { name: "Lisbon" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: /^All photos/ }),
+  ).toHaveAttribute("aria-current", "true");
 });
 
 test("videos are marked, so they can be told from photos before thumbnails exist", async () => {
   await openApp();
   fireEvent.click(screen.getByRole("button", { name: /^Skiing/ }));
-  await screen.findByText("12 items");
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Skiing" })).toBeInTheDocument(),
+  );
   await waitForNames();
 
   const video = screen.getByRole("option", { name: "MOV_0010.mp4, video" });
@@ -419,12 +419,14 @@ test("the grid follows a scan: new items appear and the selection stays", async 
   expect(screen.getByText("1 selected")).toBeInTheDocument();
 });
 
-test("when the open folder is removed from the library, All photos takes its place", async () => {
+test("when the folder at the top is removed from the library, All photos takes its place", async () => {
   const { core } = await openApp();
   fireEvent.click(screen.getByRole("button", { name: /^Skiing/ }));
-  await screen.findByText("12 items");
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Skiing" })).toBeInTheDocument(),
+  );
   await waitForNames();
-  fireEvent.mouseDown(tile(1));
+  fireEvent.mouseDown(screen.getByRole("option", { name: "IMG_0001.jpg" }));
 
   core.library = {
     totalItems: 49_988,
@@ -483,7 +485,9 @@ async function openSkiing(prepare?: (core: FakeCore) => void) {
   fireEvent.click(
     await screen.findByRole("button", { name: /^Skiing/ }),
   );
-  await screen.findByText("12 items");
+  await waitFor(() =>
+    expect(screen.getByRole("heading", { name: "Skiing" })).toBeInTheDocument(),
+  );
   await waitForNames();
   return core;
 }
@@ -525,8 +529,8 @@ test("the core is told which tiles are on screen, which are near, and the open f
   expect(first.folderId).toBeNull();
   expect(new Set([...first.visible, ...first.nearby]).size).toBe(32);
 
-  // Row 1,001 exactly at the top: each row is 168 pixels, after an 8 pixel edge.
-  scrollTo(grid, 168 * 1000 + 8);
+  // Row 1,000 of the first folder exactly at the top, under its heading.
+  scrollTo(grid, 36 + 168 * 1000);
   await waitFor(() =>
     expect(thumbnailRequests(core).length).toBeGreaterThan(1),
   );
@@ -552,7 +556,7 @@ test("a tile that scrolls out of the grid lets go of its picture", async () => {
   );
   const image = grid.querySelector("img")!;
 
-  scrollTo(grid, 168 * 1000 + 8);
+  scrollTo(grid, 36 + 168 * 1000);
 
   // The old tile is gone from the window, and no longer holds a picture
   // for the web engine to keep in memory.
@@ -587,8 +591,10 @@ test("news that overtakes the answer it follows is not undone by that answer", a
   const core = await openSkiing((core) => {
     core.thumbStateOf = () => "pending";
   });
-  const damaged = () => screen.getByRole("option", { name: /^IMG_0003\.jpg/ });
-  const fine = () => screen.getByRole("option", { name: "IMG_0004.jpg" });
+  // The folder above ends with the same names once the order is reversed,
+  // so the item number, not the name, tells the two tiles apart.
+  const damaged = () => document.getElementById("tile-3") as HTMLElement;
+  const fine = () => document.getElementById("tile-4") as HTMLElement;
   await waitFor(() => expect(damaged()).toHaveAttribute("data-thumb", "pending"));
 
   // A new order makes the grid ask again. This answer is held back.
@@ -874,7 +880,7 @@ test("a tile that stops playing lets go of its film", async () => {
     const film = filmOf(tile(1))!;
     expect(film).toHaveAttribute("src", expect.stringContaining("anim://"));
 
-    scrollTo(grid, 168 * 1000 + 8);
+    scrollTo(grid, 36 + 168 * 1000);
 
     await waitFor(() => expect(film.isConnected).toBe(false));
     expect(film).not.toHaveAttribute("src");
@@ -899,7 +905,7 @@ test("only so many moving pictures play at once, and one that scrolls away gives
     expect(positionsPlaying()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
     // One row down: the top row leaves, and a new row comes in.
-    scrollTo(grid, 168 + 8);
+    scrollTo(grid, 36 + 168);
     await waitFor(() => expect(imageOf(tile(20))).not.toBeNull());
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
 
@@ -909,7 +915,7 @@ test("only so many moving pictures play at once, and one that scrolls away gives
     ]);
 
     // Far away, where nothing was playing: the places are all free again.
-    scrollTo(grid, 168 * 1000 + 8);
+    scrollTo(grid, 36 + 168 * 1000);
     await waitFor(() => expect(imageOf(tile(4_001))).not.toBeNull());
     expect(playingTiles()).toHaveLength(0);
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
@@ -951,7 +957,7 @@ test("a moving picture in the rows kept ready off screen does not play until it 
     await pass(WAIT_BEFORE_PLAYING_MS * 3);
     expect(playingTiles()).toHaveLength(0);
 
-    scrollTo(grid, 168 + 8);
+    scrollTo(grid, 36 + 168);
     await pass(WAIT_BEFORE_PLAYING_MS + 50);
     expect(positionsPlaying()).toEqual([17, 18, 19, 20]);
 
@@ -1087,8 +1093,11 @@ test("a video's length appears on its tile once the core has found it", async ()
   expect(
     await screen.findByRole("option", { name: "MOV_0010.mp4, video, 0:42" }),
   ).toBeInTheDocument();
-  // …and only the video was asked about again, not the eleven photos.
-  expect(asked().slice(before)).toEqual([10]);
+  // The photos of this folder are not asked about again. The video is.
+  // Videos of the folder above, still in the window, are asked too.
+  const again = asked().slice(before);
+  expect(again).toContain(10);
+  expect(again).not.toContain(9);
 
   // Now that it is known, later news does not ask again.
   await emit("details-progress", { done: 12, total: 12 });
@@ -1096,7 +1105,7 @@ test("a video's length appears on its tile once the core has found it", async ()
     { id: 10, state: "ready", version: 5, seq: core.newsSeq() },
   ]);
   await waitFor(() => expect(imageOf(videoTile())).not.toBeNull());
-  expect(asked().slice(before)).toEqual([10]);
+  expect(asked().slice(before)).toEqual(again);
 });
 
 test("a length found while the thumbnail was made appears with the thumbnail", async () => {
@@ -1207,7 +1216,7 @@ test("Enter or Space opens the selected photo fitted to the window, and Esc retu
     "src",
     expect.stringContaining("view://localhost/9-"),
   );
-  expect(dialog).toHaveTextContent("9 of 12");
+  expect(dialog).toHaveTextContent("49997 of 50000");
 
   fireEvent.keyDown(dialog, { key: "ArrowRight" });
   expect(screen.getByRole("dialog", { name: "IMG_0011.jpg" })).toBeInTheDocument();

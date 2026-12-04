@@ -429,6 +429,71 @@ export const OPEN_FILTER: ViewFilter = {
   geotaggedOnly: false,
 };
 
+/** One folder's items inside a continuous list, before the window reorders folders. */
+export interface FolderRun {
+  folderId: number;
+  /** Where this folder's first item sits in `ids`. */
+  start: number;
+  count: number;
+}
+
+/**
+ * Reads the bytes from `get_continuous_items`: how many folders, then each
+ * folder's number and count, then the item numbers folder by folder.
+ */
+export function decodeContinuous(bytes: Uint8Array): {
+  ids: Uint32Array;
+  runs: FolderRun[];
+} {
+  if (bytes.byteLength < 4) return { ids: new Uint32Array(), runs: [] };
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sectionCount = view.getUint32(0, true);
+  const headerBytes = 4 + sectionCount * 8;
+  if (headerBytes > bytes.byteLength || sectionCount > bytes.byteLength) {
+    throw new Error("The list of folders was incomplete.");
+  }
+  const runs: FolderRun[] = [];
+  let start = 0;
+  for (let index = 0; index < sectionCount; index++) {
+    const at = 4 + index * 8;
+    const folderId = view.getUint32(at, true);
+    const count = view.getUint32(at + 4, true);
+    runs.push({ folderId, start, count });
+    start += count;
+  }
+  const idBytes = bytes.byteLength - headerBytes;
+  if (idBytes !== start * 4) {
+    throw new Error("The list of photos was the wrong length.");
+  }
+  const ids = new Uint32Array(start);
+  for (let index = 0; index < start; index++) {
+    ids[index] = view.getUint32(headerBytes + index * 4, true);
+  }
+  return { ids, runs };
+}
+
+/**
+ * Every folder's items. Each folder is sorted on its own. The bytes are
+ * read by `decodeContinuous`. The window then puts the folders into the
+ * order of the folder list.
+ */
+export async function getContinuousItems(
+  sort: Sort,
+  showHidden = false,
+  filter: ViewFilter = OPEN_FILTER,
+): Promise<{ ids: Uint32Array; runs: FolderRun[] }> {
+  const answer = await invoke<ArrayBuffer | number[]>("get_continuous_items", {
+    sort,
+    showHidden,
+    filter,
+  });
+  const bytes =
+    answer instanceof ArrayBuffer
+      ? new Uint8Array(answer)
+      : Uint8Array.from(answer);
+  return decodeContinuous(bytes);
+}
+
 /**
  * The item numbers of everything in a view, in the order asked for.
  * They arrive as raw bytes, four per item, so a view of 50,000 items is

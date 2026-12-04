@@ -133,6 +133,51 @@ function itemsOf(library: Library): FakeItem[] {
 /** Name order with numbers in number order, as the real core sorts. */
 const byName = new Intl.Collator("en", { numeric: true });
 
+function passesFilter(
+  item: FakeItem,
+  filter?: { media?: string; starredOnly?: boolean; geotaggedOnly?: boolean },
+): boolean {
+  if (filter?.media === "photos" && item.kind !== "photo") return false;
+  if (filter?.media === "videos" && item.kind !== "video") return false;
+  if (filter?.starredOnly && item.starred !== true) return false;
+  // The stand-in treats every photo as placed on a map, and no video.
+  if (filter?.geotaggedOnly && item.kind !== "photo") return false;
+  return true;
+}
+
+function sortItems(items: FakeItem[], sort: Sort) {
+  const inNameOrder = (a: FakeItem, b: FakeItem) =>
+    byName.compare(a.name, b.name) || a.id - b.id;
+  items.sort((a, b) =>
+    sort.by === "date"
+      ? a.dateMs - b.dateMs || inNameOrder(a, b)
+      : sort.by === "size"
+        ? a.size - b.size || inNameOrder(a, b)
+        : inNameOrder(a, b),
+  );
+  if (sort.descending) items.reverse();
+}
+
+/** The same bytes `decodeContinuous` reads. */
+function encodeContinuous(runs: { folderId: number; ids: number[] }[]): ArrayBuffer {
+  const itemCount = runs.reduce((sum, run) => sum + run.ids.length, 0);
+  const bytes = new Uint8Array(4 + runs.length * 8 + itemCount * 4);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(0, runs.length, true);
+  runs.forEach((run, index) => {
+    view.setUint32(4 + index * 8, run.folderId, true);
+    view.setUint32(8 + index * 8, run.ids.length, true);
+  });
+  let at = 4 + runs.length * 8;
+  for (const run of runs) {
+    for (const id of run.ids) {
+      view.setUint32(at, id, true);
+      at += 4;
+    }
+  }
+  return bytes.buffer;
+}
+
 export function fakeCore(library: Library): FakeCore {
   const core: FakeCore = {
     library,
@@ -223,23 +268,34 @@ export function fakeCore(library: Library): FakeCore {
           };
           const inView = currentItems().filter((item) => {
             if (view.kind !== "all" && item.folderId !== view.folderId) return false;
-            if (filter?.media === "photos" && item.kind !== "photo") return false;
-            if (filter?.media === "videos" && item.kind !== "video") return false;
-            if (filter?.starredOnly && item.starred !== true) return false;
-            if (filter?.geotaggedOnly && item.kind !== "photo") return false;
-            return true;
+            return passesFilter(item, filter);
           });
-          const inNameOrder = (a: FakeItem, b: FakeItem) =>
-            byName.compare(a.name, b.name) || a.id - b.id;
-          inView.sort((a, b) =>
-            sort.by === "date"
-              ? a.dateMs - b.dateMs || inNameOrder(a, b)
-              : sort.by === "size"
-                ? a.size - b.size || inNameOrder(a, b)
-                : inNameOrder(a, b),
-          );
-          if (sort.descending) inView.reverse();
+          sortItems(inView, sort);
           return new Uint32Array(inView.map((item) => item.id)).buffer;
+        }
+        case "get_continuous_items": {
+          const { sort, filter } = args as {
+            sort: Sort;
+            filter?: {
+              media?: string;
+              starredOnly?: boolean;
+              geotaggedOnly?: boolean;
+            };
+          };
+          const groups = new Map<number, FakeItem[]>();
+          for (const item of currentItems()) {
+            if (!passesFilter(item, filter)) continue;
+            const group = groups.get(item.folderId) ?? [];
+            group.push(item);
+            groups.set(item.folderId, group);
+          }
+          const runs = [...groups.entries()]
+            .sort((a, b) => a[0] - b[0])
+            .map(([folderId, group]) => {
+              sortItems(group, sort);
+              return { folderId, ids: group.map((item) => item.id) };
+            });
+          return encodeContinuous(runs);
         }
         case "get_item_details": {
           const { ids } = args as { ids: number[] };
