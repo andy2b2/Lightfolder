@@ -1,7 +1,7 @@
 //! The complete list of things the UI can ask the core to do.
 //! `src/core.ts` is the matching list on the UI side.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -399,9 +399,117 @@ pub enum ExportResult {
     },
 }
 
+/// One chosen frame: which Live Photo, and how far into it, in milliseconds.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameChoice {
+    pub id: u32,
+    pub at_ms: u64,
+}
+
+/// What the export window shows for one frame of a Live Photo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveFrame {
+    pub state: LiveFrameState,
+    pub duration_ms: Option<i64>,
+    /// JPEG bytes as base64, when `state` is `ok`.
+    pub jpeg: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveFrameState {
+    Ok,
+    Cloud,
+    Failed,
+}
+
+/// The Live Photo movies among the selection. Names and lengths come from
+/// the index. A file that is online only is marked and not opened.
+#[tauri::command]
+pub fn live_photos_for_export(
+    state: State<'_, AppState>,
+    ids: Vec<u32>,
+) -> Result<Vec<export::LivePhoto>, String> {
+    let ids_i64: Vec<i64> = ids.iter().map(|id| i64::from(*id)).collect();
+    let sources = library(&state)?
+        .export_sources(&ids_i64)
+        .map_err(|error| error.to_string())?;
+    let thumbnailer = state.thumbnailer.as_ref().map_err(Clone::clone)?;
+    let mut photos = Vec::new();
+    for source in sources {
+        let Some(mut photo) = export::live_photo_of(&source) else {
+            continue;
+        };
+        if !photo.offline && thumbnailer.cloud_only(&source.path) {
+            photo.offline = true;
+        }
+        photos.push(photo);
+    }
+    Ok(photos)
+}
+
+/// One frame of a Live Photo, for the slider. An ordinary video is refused
+/// and not opened. An online-only file is not opened.
+#[tauri::command(async)]
+pub fn live_photo_frame(
+    state: State<'_, AppState>,
+    id: u32,
+    at_ms: u64,
+) -> Result<LiveFrame, String> {
+    let sources = library(&state)?
+        .export_sources(&[i64::from(id)])
+        .map_err(|error| error.to_string())?;
+    let Some(source) = sources.into_iter().find(|source| source.live_photo) else {
+        return Ok(LiveFrame {
+            state: LiveFrameState::Failed,
+            duration_ms: None,
+            jpeg: None,
+        });
+    };
+    if source.offline {
+        return Ok(cloud_frame(source.duration_ms));
+    }
+    let thumbnailer = state.thumbnailer.as_ref().map_err(Clone::clone)?;
+    if thumbnailer.cloud_only(&source.path) {
+        return Ok(cloud_frame(source.duration_ms));
+    }
+    let at = export::frame_instant(at_ms, source.duration_ms);
+    match thumbnailer.export_video_frame(&source.path, at, PREVIEW_SIDE, PREVIEW_QUALITY) {
+        Ok((jpeg, length_ms)) => Ok(LiveFrame {
+            state: LiveFrameState::Ok,
+            duration_ms: length_ms
+                .and_then(|ms| i64::try_from(ms).ok())
+                .or(source.duration_ms),
+            jpeg: Some(export::base64(&jpeg)),
+        }),
+        Err(error) if error == "online only" => Ok(cloud_frame(source.duration_ms)),
+        Err(_) => Ok(LiveFrame {
+            state: LiveFrameState::Failed,
+            duration_ms: source.duration_ms,
+            jpeg: None,
+        }),
+    }
+}
+
+fn cloud_frame(duration_ms: Option<i64>) -> LiveFrame {
+    LiveFrame {
+        state: LiveFrameState::Cloud,
+        duration_ms,
+        jpeg: None,
+    }
+}
+
+/// The preview in the export window, on its long side.
+const PREVIEW_SIDE: u32 = 480;
+/// Sharp enough to choose a frame, and small enough to send quickly.
+const PREVIEW_QUALITY: u8 = 80;
+
 /// Asks for a folder and writes a smaller JPEG of each selected photo into
 /// it. An ordinary video is skipped. A Live Photo's `.mov`, or another
-/// short `.mov`, is saved as a JPEG of its first frame. A name already
+/// short `.mov`, is saved as a JPEG of the frame chosen in `frames`
+/// (the opening frame when that movie was not chosen). A name already
 /// there is left alone. The originals are only read. An online-only file
 /// is not opened.
 #[tauri::command(async)]
@@ -411,6 +519,7 @@ pub fn export_photos(
     ids: Vec<u32>,
     side: u32,
     quality: u8,
+    frames: Option<Vec<FrameChoice>>,
 ) -> Result<ExportResult, String> {
     let Some(chosen) = window
         .dialog()
@@ -429,51 +538,99 @@ pub fn export_photos(
     let sources = library(&state)?
         .export_sources(&ids_i64)
         .map_err(|error| error.to_string())?;
+    let moments: HashMap<i64, u64> = frames
+        .unwrap_or_default()
+        .into_iter()
+        .map(|frame| (i64::from(frame.id), frame.at_ms))
+        .collect();
     let thumbnailer = state.thumbnailer.as_ref().map_err(|error| error.clone())?;
     let cancel = state.begin_save();
     let mut saved = 0u32;
     let mut skipped = 0u32;
     let count = sources.len() as u32;
-    for (place, source) in sources.into_iter().enumerate() {
+    let mut saved_pairs: HashSet<String> = HashSet::new();
+    let mut saved_movies: HashSet<i64> = HashSet::new();
+    // Movies first, so a still can stand in when its movie cannot be read,
+    // and is left out when the chosen frame was written under the same name.
+    for (place, source) in sources
+        .iter()
+        .enumerate()
+        .filter(|(_, source)| source.live_photo && !source.offline)
+    {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(finished(&folder, saved, skipped, true));
         }
-        let copy_name = export::jpeg_name(&source.name);
-        let index = place as u32 + 1;
-        let _ = window.emit(
-            SAVE_PROGRESS,
-            SaveProgress {
-                name: copy_name.clone(),
-                index,
-                count,
-                done: 0,
-                total: 1,
-            },
+        emit_save(&window, &export::jpeg_name(&source.name), place, count);
+        let at = export::frame_instant(
+            moments.get(&source.id).copied().unwrap_or(0),
+            source.duration_ms,
         );
-        if source.offline || (source.video && !source.live_photo) {
-            skipped += 1;
+        let copy_name = export::jpeg_name(&source.name);
+        let wrote = match thumbnailer.export_video_frame(&source.path, at, side, quality) {
+            Ok((jpeg, _)) => match export::write_copy(&folder, &copy_name, &jpeg, source.date_ms) {
+                Ok(file) => file.saved,
+                Err(error) => return Err(format!("{error}\n{saved} had already been saved.")),
+            },
+            Err(_) => false,
+        };
+        if wrote {
+            saved += 1;
+            saved_movies.insert(source.id);
+            saved_pairs.insert(export::pair_key(&source.path));
+        }
+    }
+    for (place, source) in sources.iter().enumerate() {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(finished(&folder, saved, skipped, true));
+        }
+        if source.live_photo && !source.offline {
+            if !saved_movies.contains(&source.id) {
+                skipped += 1;
+            }
             continue;
         }
-        let jpeg = match thumbnailer.export_jpeg(
-            &source.path,
-            &source.name,
-            side,
-            quality,
-            source.shown,
-        ) {
-            Ok(jpeg) => jpeg,
-            Err(_) => {
-                skipped += 1;
-                continue;
+        let copy_name = export::jpeg_name(&source.name);
+        emit_save(&window, &copy_name, place, count);
+        let at = moments.get(&source.id).copied();
+        let pair_saved = saved_pairs.contains(&export::pair_key(&source.path));
+        match export::action(source, at, pair_saved) {
+            export::ExportAction::Skip | export::ExportAction::Frame { .. } => skipped += 1,
+            export::ExportAction::Photo => {
+                let jpeg = match thumbnailer.export_jpeg(
+                    &source.path,
+                    &source.name,
+                    side,
+                    quality,
+                    source.shown,
+                ) {
+                    Ok(jpeg) => jpeg,
+                    Err(_) => {
+                        skipped += 1;
+                        continue;
+                    }
+                };
+                match export::write_copy(&folder, &copy_name, &jpeg, source.date_ms) {
+                    Ok(file) if file.saved => saved += 1,
+                    Ok(_) => skipped += 1,
+                    Err(error) => return Err(format!("{error}\n{saved} had already been saved.")),
+                }
             }
-        };
-        match export::write_copy(&folder, &copy_name, &jpeg, source.date_ms) {
-            Ok(file) if file.saved => saved += 1,
-            Ok(_) => skipped += 1,
-            Err(error) => return Err(format!("{error}\n{saved} had already been saved.")),
         }
     }
     Ok(finished(&folder, saved, skipped, false))
+}
+
+fn emit_save(window: &Window, name: &str, place: usize, count: u32) {
+    let _ = window.emit(
+        SAVE_PROGRESS,
+        SaveProgress {
+            name: name.to_owned(),
+            index: place as u32 + 1,
+            count,
+            done: 0,
+            total: 1,
+        },
+    );
 }
 
 fn finished(folder: &Path, saved: u32, skipped: u32, stopped: bool) -> ExportResult {

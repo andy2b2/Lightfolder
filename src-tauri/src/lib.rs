@@ -118,6 +118,8 @@ pub fn run() {
             commands::preview_rotate,
             commands::commit_rotate,
             commands::export_photos,
+            commands::live_photos_for_export,
+            commands::live_photo_frame,
             commands::remove_library_folder,
             commands::get_view_items,
             commands::get_continuous_items,

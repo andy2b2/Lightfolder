@@ -385,13 +385,56 @@ export type ExportResult =
       sentence: string;
     };
 
+/** A Live Photo movie in the selection, recognised from the index alone. */
+export interface LivePhotoExport {
+  id: number;
+  name: string;
+  durationMs: number | null;
+  /** The furthest moment the slider may choose, in milliseconds. */
+  maxMs: number;
+  offline: boolean;
+  /** A still with the same name is already listed in that folder. */
+  paired: boolean;
+}
+
+/** One frame of a Live Photo, for the slider in Export. */
+export interface LiveFrame {
+  state: "ok" | "cloud" | "failed";
+  durationMs: number | null;
+  /** JPEG bytes as base64, when `state` is `ok`. */
+  jpeg: string | null;
+}
+
+/** Which frame of a Live Photo to write. `atMs` is how far into the movie. */
+export interface FrameChoice {
+  id: number;
+  atMs: number;
+}
+
+/**
+ * The Live Photo movies among the selection. A file that is online only
+ * is marked and not opened.
+ */
+export function livePhotosForExport(ids: number[]): Promise<LivePhotoExport[]> {
+  return invoke<LivePhotoExport[]>("live_photos_for_export", { ids });
+}
+
+/**
+ * One frame of a Live Photo. An ordinary video is refused. An online-only
+ * file is not opened.
+ */
+export function livePhotoFrame(id: number, atMs: number): Promise<LiveFrame> {
+  return invoke<LiveFrame>("live_photo_frame", { id, atMs });
+}
+
 /** Asks for a folder and writes a smaller JPEG of each selected photo. */
 export function exportPhotos(
   ids: number[],
   side: number,
   quality: number,
+  frames: FrameChoice[] = [],
 ): Promise<ExportResult> {
-  return invoke<ExportResult>("export_photos", { ids, side, quality });
+  return invoke<ExportResult>("export_photos", { ids, side, quality, frames });
 }
 
 /** Turns the photos the preview described. */

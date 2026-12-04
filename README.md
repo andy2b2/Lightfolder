@@ -246,7 +246,7 @@ Right-clicking a tile opens a menu. Open, Open with, Rename, and Show in folder 
 | **Copy full path** | Copies the file's path. The file is not opened. |
 | **Delete** | Sends the selected files to the Recycle Bin or Trash, after a sentence says how many. Undo does not bring them back; restore them from the bin. On a drive with no bin, nothing is deleted. |
 | **Rotate right** / **Rotate left** | Turns the selected photos a quarter turn. A camera JPEG has its orientation note changed and nothing else. Every other photo is left untouched and the turn is remembered. A video is not turned. Nothing changes until you choose Turn. |
-| **Export…** | Writes a smaller JPEG copy of each selected photo into a folder you pick. You choose the longest side and the quality. An ordinary video is skipped. A Live Photo's `.mov`, or another `.mov` of at most 8 seconds, is saved as a JPEG of its first frame. A name already there is left. The originals are not changed. A file that is online only is not opened. |
+| **Export…** | Writes a smaller JPEG copy of each selected photo into a folder you pick. You choose the longest side and the quality. An ordinary video is skipped. A Live Photo's `.mov` (a still with the same name beside it, or any `.mov` of at most 8 seconds) is saved as a JPEG of a frame you choose: the window shows the movie and a slider, starting on the opening frame. When the still is selected as well, that frame is the copy that is saved. A name already there is left. The originals are not changed. A file that is online only is not opened. |
 | **Undo** | Puts the latest move or rename back. |
 
 ### Finding duplicates
