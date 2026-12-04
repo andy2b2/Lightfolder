@@ -7,6 +7,8 @@ export interface TileMenuItem {
   onChoose: () => void;
   /** A menu that opens beside this item. */
   children?: TileMenuItem[];
+  /** Called when that menu is opened, so its contents can be filled in. */
+  onExpand?: () => void;
 }
 
 interface TileMenuProps {
@@ -106,6 +108,7 @@ export default function TileMenu({
       top: Math.max(MARGIN, Math.min(area.top, window.innerHeight - MARGIN)),
     });
     setSubmenu(index);
+    item.onExpand?.();
   }
 
   function onKeyDown(event: React.KeyboardEvent) {
@@ -173,7 +176,6 @@ export default function TileMenu({
             if (item.children && item.children.length > 0) openSubmenu(index);
             else setSubmenu(null);
           }}
-          onMouseLeave={() => setActive(-1)}
           onClick={() => {
             if (item.children && item.children.length > 0) openSubmenu(index);
             else choose(item);

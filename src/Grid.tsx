@@ -1,7 +1,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -156,21 +155,17 @@ export default function Grid({
     id: number;
     list: OpenWithProgram[];
   } | null>(null);
-  useEffect(() => {
-    if (!menu || menu.several) return;
-    const id = menu.id;
-    let gone = false;
+
+  // Asked only when Open with is opened. Listing the programs looks them
+  // up by the file's ending, and doing that as the menu appears would
+  // start a helper program that takes the window's focus on Windows, so
+  // the keys that follow would miss the menu.
+  function loadPrograms(id: number) {
+    if (programs?.id === id) return;
     programsFor(id)
-      .then((list) => {
-        if (!gone) setPrograms({ id, list });
-      })
-      .catch(() => {
-        if (!gone) setPrograms({ id, list: [] });
-      });
-    return () => {
-      gone = true;
-    };
-  }, [menu]);
+      .then((list) => setPrograms({ id, list }))
+      .catch(() => setPrograms({ id, list: [] }));
+  }
   const size = useElementSize(scroller);
   const [scrollTop, setScrollTop] = useState(0);
 
@@ -315,6 +310,9 @@ export default function Grid({
         disabled: several,
         onChoose: () => {
           openWith(id).catch((error) => onNotice(String(error)));
+        },
+        onExpand: () => {
+          if (!several) loadPrograms(id);
         },
         children: [
           ...(several || programs?.id !== id ? [] : programs.list).map((program) => ({

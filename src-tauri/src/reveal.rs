@@ -511,12 +511,17 @@ fn program_from_exe(exe: &str) -> Option<Program> {
 
 #[cfg(windows)]
 fn reg_query(key: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+
     let reg = std::env::var_os("SystemRoot")
         .map(|windows| Path::new(&windows).join("System32").join("reg.exe"))
         .filter(|reg| reg.is_file())
         .unwrap_or_else(|| "reg.exe".into());
+    // No console window. One flashing up would take the focus from
+    // Lightfolder, and the menu that asked for this list would close.
     let output = std::process::Command::new(reg)
         .args(["query", key])
+        .creation_flags(0x0800_0000)
         .output()
         .ok()?;
     if !output.status.success() {

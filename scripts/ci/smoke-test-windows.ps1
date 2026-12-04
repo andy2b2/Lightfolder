@@ -329,13 +329,25 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       foreach ($step in 0..9) {
         $px = [int]($area.Left + $width * (0.32 + 0.045 * $step))
         $py = [int]($area.Top + $height * (0.34 + 0.035 * $step))
+        # A miss can leave the full-window view open, and the next keys
+        # would then move that view instead of the menu.
+        Press '{ESC}' 150
+        Press '{ESC}' 150
         Click-At $px $py
         Click-At $px $py -Right
         Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '1-right-click-on-a-tile.png')
+        # Off the menu, so the pointer is not resting on a row while the
+        # keys move the highlight.
+        [void][Lightfolder.Desktop]::SetCursorPos([int]($area.Left + 8), [int]($area.Top + 40))
+        Start-Sleep -Milliseconds 200
 
         # "Show in Explorer" follows open, open with, rename, batch rename,
-        # move, split, and save. These seven downs land on show.
-        Press '{HOME}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'
+        # move, split, and save. Home, then these seven downs, land on show.
+        # One key at a time: a single burst can arrive before the menu has
+        # the highlight.
+        Press '{HOME}' 150
+        foreach ($down in 1..7) { Press '{DOWN}' 80 }
+        Press '{ENTER}'
         $explorer = $null
         foreach ($wait in 1..20) {
           $explorer = Find-ExplorerWindow
@@ -363,7 +375,12 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         # dialog, where a name is typed without its ending.
         Click-At $px $py
         Click-At $px $py -Right
-        Press '{HOME}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'
+        [void][Lightfolder.Desktop]::SetCursorPos([int]($area.Left + 8), [int]($area.Top + 40))
+        Start-Sleep -Milliseconds 200
+        # Home, then six downs, land on Save image as.
+        Press '{HOME}' 150
+        foreach ($down in 1..6) { Press '{DOWN}' 80 }
+        Press '{ENTER}'
         $dialog = Wait-ForSaveDialog
         if ($dialog -eq [IntPtr]::Zero) {
           # An online-only photo: the window says so and no dialog opens.
@@ -411,7 +428,11 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       Set-Content -LiteralPath $taken -Value 'This file was here first.' -NoNewline
       Click-At $px $py
       Click-At $px $py -Right
-      Press '{HOME}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{DOWN}{ENTER}'
+      [void][Lightfolder.Desktop]::SetCursorPos([int]($area.Left + 8), [int]($area.Top + 40))
+      Start-Sleep -Milliseconds 200
+      Press '{HOME}' 150
+      foreach ($down in 1..6) { Press '{DOWN}' 80 }
+      Press '{ENTER}'
       if ((Wait-ForSaveDialog) -eq [IntPtr]::Zero) { throw 'The save dialog did not open a second time.' }
       Type-Path (Join-Path $saveInto 'taken')
       Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS '5-windows-asks-whether-to-replace.png')
@@ -488,7 +509,10 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       Press '{RIGHT}' 400
       Press '{ESC}' 500
       Click-At $px $py -Right
-      Press '{HOME}{ENTER}'
+      [void][Lightfolder.Desktop]::SetCursorPos([int]($area.Left + 8), [int]($area.Top + 40))
+      Start-Sleep -Milliseconds 200
+      Press '{HOME}' 150
+      Press '{ENTER}'
       $fromLightfolder = @(Find-ProgramsShowing $original $runningBefore)
       Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS 'open-opened-from-lightfolder.png')
       if ($fromLightfolder.Count -eq 0) {

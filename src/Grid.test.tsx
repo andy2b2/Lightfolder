@@ -1318,9 +1318,10 @@ test("Open with lists programs for the file, and Copy full path copies its path"
   });
 
   rightClick(photoTile());
+  expect(callsTo(core, "programs_for_item")).toHaveLength(0);
+  fireEvent.click(menuItem(/^Open with/));
   await waitFor(() => expect(callsTo(core, "programs_for_item")).toHaveLength(1));
   expect(callsTo(core, "programs_for_item")[0][1]).toEqual({ id: 9 });
-  fireEvent.click(menuItem(/^Open with/));
   const programs = await screen.findByRole("menu", { name: "Open with" });
   fireEvent.click(within(programs).getByRole("menuitem", { name: "Photos" }));
   await waitFor(() => expect(callsTo(core, "open_with_program")).toHaveLength(1));
