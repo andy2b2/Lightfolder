@@ -289,6 +289,110 @@ impl Library {
             Ok(details)
         })
     }
+
+    /// Every folder's items, each folder sorted on its own. The window lays
+    /// the folders out in one continuous list, in whatever order the folder
+    /// list is showing, and scrolls to a folder instead of asking for only
+    /// that folder. Nothing here opens a file, so an online-only file is
+    /// never downloaded.
+    pub fn continuous_items(
+        &self,
+        sort: Sort,
+        show_hidden: bool,
+        filter: Filter,
+    ) -> Result<Vec<FolderItems>> {
+        let rows = self.continuous_rows(sort, show_hidden, &filter)?;
+        group_by_folder(rows, sort)
+    }
+
+    /// Every item in the library, with the folder it is in, for
+    /// `continuous_items`.
+    fn continuous_rows(
+        &self,
+        sort: Sort,
+        show_hidden: bool,
+        filter: &Filter,
+    ) -> Result<Vec<(i64, i64, String, i64)>> {
+        let sort_value = match sort.by {
+            SortBy::Name => "0".to_owned(),
+            SortBy::Date => item_date_sql(),
+            SortBy::Size => "items.size".to_owned(),
+        };
+        let row =
+            |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?));
+        let narrow = narrow_clause(filter);
+        self.index.read(|connection| {
+            let (from, hidden) = listing_clause(connection, show_hidden)?;
+            connection
+                .prepare_cached(&format!(
+                    "SELECT items.id, items.folder_id, items.name, {sort_value}
+                     {from} WHERE 1 = 1{hidden}{narrow}"
+                ))?
+                .query_map([], row)?
+                .collect()
+        })
+    }
+}
+
+/// The items of one folder, already in the order the grid should show them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderItems {
+    pub folder_id: u32,
+    pub ids: Vec<u32>,
+}
+
+/// Groups `rows` of `(item id, folder id, name, sort number)` by folder and
+/// sorts each folder. Folders come out in folder-number order; the window
+/// rearranges them to match the folder list.
+fn group_by_folder(mut rows: Vec<(i64, i64, String, i64)>, sort: Sort) -> Result<Vec<FolderItems>> {
+    rows.sort_by_key(|row| row.1);
+    let mut sections = Vec::new();
+    while !rows.is_empty() {
+        let folder_id = rows[0].1;
+        let end = rows
+            .iter()
+            .position(|row| row.1 != folder_id)
+            .unwrap_or(rows.len());
+        let group = rows
+            .drain(..end)
+            .map(|(id, _, name, number)| (id, name, number))
+            .collect();
+        let ids = match sort.by {
+            SortBy::Name => sorted_by_name(group, sort.descending)?,
+            SortBy::Date | SortBy::Size => sorted_by_number(group, sort.descending)?,
+        };
+        if ids.is_empty() {
+            continue;
+        }
+        let folder_id = u32::try_from(folder_id).map_err(|_| Error::TooManyItems)?;
+        sections.push(FolderItems { folder_id, ids });
+    }
+    Ok(sections)
+}
+
+/// The bytes the window reads for a continuous list. First how many folders,
+/// then each folder's number and how many items it has, then every item
+/// number, folder by folder. Four bytes each, lowest byte first, which is
+/// how the window reads them.
+pub fn continuous_item_bytes(sections: &[FolderItems]) -> Result<Vec<u8>> {
+    let items = sections
+        .iter()
+        .map(|section| section.ids.len())
+        .sum::<usize>();
+    let mut bytes = Vec::with_capacity(4 + sections.len() * 8 + items * 4);
+    let folders = u32::try_from(sections.len()).map_err(|_| Error::TooManyItems)?;
+    bytes.extend(folders.to_le_bytes());
+    for section in sections {
+        bytes.extend(section.folder_id.to_le_bytes());
+        let count = u32::try_from(section.ids.len()).map_err(|_| Error::TooManyItems)?;
+        bytes.extend(count.to_le_bytes());
+    }
+    for section in sections {
+        for id in &section.ids {
+            bytes.extend(id.to_le_bytes());
+        }
+    }
+    Ok(bytes)
 }
 
 /// Orders items the way a file manager does: ignoring upper and lower case,
@@ -889,6 +993,40 @@ mod tests {
             .into_iter()
             .map(|item| item.name)
             .collect()
+    }
+
+    #[test]
+    fn continuous_items_keep_each_folder_together() {
+        let (_home, library) = library_with(&[
+            "2019/Lisbon/b.jpg",
+            "2019/Lisbon/a.jpg",
+            "2018/Skiing/c.jpg",
+            "2018/Skiing/a.jpg",
+        ]);
+        let sections = library
+            .continuous_items(BY_NAME, false, Filter::default())
+            .unwrap();
+        let names_of = |ids: &[u32]| {
+            library
+                .item_details(ids)
+                .unwrap()
+                .into_iter()
+                .map(|item| item.name)
+                .collect::<Vec<_>>()
+        };
+        // Each folder is sorted on its own. They are not woven into one
+        // name order, which would put both a.jpg together.
+        assert_eq!(sections.len(), 2);
+        assert!(
+            sections
+                .iter()
+                .all(|section| names_of(&section.ids) == ["a.jpg", "b.jpg"]
+                    || names_of(&section.ids) == ["a.jpg", "c.jpg"])
+        );
+        let bytes = continuous_item_bytes(&sections).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 2);
+        let first_count = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        assert_eq!(first_count, 2);
     }
 
     fn names_showing(library: &Library, show_hidden: bool) -> Vec<String> {

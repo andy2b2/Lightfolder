@@ -146,12 +146,12 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
   $online = @()
   if ($env:GRID_LIBRARY) {
     # Every second photo among the first 16 of every folder, where it is a
-    # JPEG, an iPhone photo (HEIC) or a camera RAW file. The grid opens in
-    # date order, which shows one folder after another, so whichever
-    # folder is oldest has some of these on the first screen. The iPhone
-    # photos and RAW files are there because they are opened another way
-    # than JPEGs (the first by the helper program), which must not open an
-    # online-only file either.
+    # JPEG, an iPhone photo (HEIC) or a camera RAW file. The grid opens
+    # with the newest folder first, so that folder's first photos are on
+    # the first screen, and they are among the files marked here. The
+    # iPhone photos and RAW files are there because they are opened another
+    # way than JPEGs (the first by the helper program), which must not
+    # open an online-only file either.
     $marked = @(Get-ChildItem $env:GRID_LIBRARY -Recurse -File -Filter 'IMG_00*' |
       Where-Object {
         $_.BaseName -match '^IMG_00(0[2468]|1[0246])$' -and

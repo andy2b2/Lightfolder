@@ -120,6 +120,7 @@ pub fn run() {
             commands::export_photos,
             commands::remove_library_folder,
             commands::get_view_items,
+            commands::get_continuous_items,
             commands::get_item_details,
             commands::request_thumbnails,
             commands::get_animation,

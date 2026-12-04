@@ -3,11 +3,16 @@ import {
   CAPTION_HEIGHT,
   cellPosition,
   contentTop,
+  folderAt,
   itemsOnScreen,
   layoutGrid,
+  layoutSections,
   MAX_SCROLL_HEIGHT,
   moveFrom,
   scrollTopFor,
+  SECTION_HEADER_HEIGHT,
+  sectionItemsOnScreen,
+  sectionMoveFrom,
   TILE_GAP,
   topToReveal,
 } from "./gridLayout";
@@ -141,6 +146,51 @@ test("a grid taller than the browser allows is scrolled proportionally", () => {
   const scrollTop = scrollTopFor(layout, somewhere, viewport);
   expect(scrollTop).toBeLessThanOrEqual(bottom);
   expect(contentTop(layout, scrollTop, viewport)).toBeCloseTo(somewhere, 3);
+});
+
+test("two folders do not share a row, and a heading sits above each", () => {
+  const layout = layoutSections(
+    548,
+    [
+      { folderId: 1, start: 0, count: 7 },
+      { folderId: 2, start: 7, count: 3 },
+    ],
+    100,
+  );
+  // 5 columns. The first folder takes two rows, then a heading, then the next.
+  expect(layout.sections[0].rows).toBe(2);
+  expect(layout.sections[1].top).toBe(SECTION_HEADER_HEIGHT + 2 * CELL);
+  expect(layout.sections[1].rows).toBe(1);
+  // Down from the last row of the first folder enters the second, same column.
+  expect(sectionMoveFrom(layout, 5, "down", 600)).toBe(7);
+  expect(sectionMoveFrom(layout, 6, "down", 600)).toBe(8);
+  // And stops at the end of the last folder.
+  expect(sectionMoveFrom(layout, 9, "down", 600)).toBe(9);
+  expect(sectionMoveFrom(layout, 9, "right", 600)).toBe(9);
+  // The folder at the top of the window is the one the window is in.
+  expect(folderAt(layout, 0)).toBe(1);
+  expect(folderAt(layout, layout.sections[1].top)).toBe(2);
+});
+
+test("a continuous list taller than the browser still reaches the last item", () => {
+  const layout = layoutSections(
+    400,
+    [{ folderId: 1, start: 0, count: 2_000_000 }],
+    320,
+  );
+  expect(layout.scrollHeight).toBe(MAX_SCROLL_HEIGHT);
+  const viewport = 800;
+  const bottom = layout.scrollHeight - viewport;
+  const range = sectionItemsOnScreen(
+    layout,
+    contentTop(layout, bottom, viewport),
+    viewport,
+    0,
+  );
+  expect(range.end).toBe(2_000_000);
+  // How many tiles are built does not grow with the library.
+  const screen = sectionItemsOnScreen(layout, 0, viewport, 3);
+  expect(screen.end - screen.first).toBeLessThan(20);
 });
 
 test("an ordinary grid scrolls one pixel per pixel", () => {

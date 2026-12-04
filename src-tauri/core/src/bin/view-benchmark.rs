@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lightfolder_core::library::Library;
-use lightfolder_core::views::{Sort, SortBy, View};
+use lightfolder_core::views::{Filter, Sort, SortBy, View};
 
 const REPEATS: usize = 5;
 /// About as many tiles as fit in a large window at the smallest size.
@@ -159,6 +159,31 @@ fn ask(
         (
             format!("Biggest folder ({} items), by name", biggest.item_count),
             Box::new(|| view(in_biggest, by_name(false))),
+        ),
+        (
+            "Every folder in one list, by name".into(),
+            Box::new(|| {
+                library
+                    .continuous_items(by_name(false), false, Filter::default())
+                    .map(|sections| sections.iter().map(|section| section.ids.len()).sum())
+                    .map_err(|error| error.to_string())
+            }),
+        ),
+        (
+            "Every folder in one list, by date".into(),
+            Box::new(|| {
+                library
+                    .continuous_items(
+                        Sort {
+                            by: SortBy::Date,
+                            descending: false,
+                        },
+                        false,
+                        Filter::default(),
+                    )
+                    .map(|sections| sections.iter().map(|section| section.ids.len()).sum())
+                    .map_err(|error| error.to_string())
+            }),
         ),
         (
             "The folder list, with each folder's date".into(),

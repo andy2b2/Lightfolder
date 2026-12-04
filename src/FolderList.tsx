@@ -27,6 +27,8 @@ import {
   foldersByDate,
   rowsInView,
   treeRows,
+  withoutHiddenFolders,
+  type FolderListing,
   type ListedFolder,
   type RowRange,
   type TreeRow,
@@ -35,10 +37,7 @@ import { droppedFolder, droppedIds, FOLDER_DRAG, isOurDrag } from "./dragging";
 import { countOf, fileManagerName, formatCount } from "./format";
 import { remember } from "./settings";
 
-/** The two ways the folders can be listed. */
-type Listing = "date" | "tree";
-
-const LISTINGS: { listing: Listing; label: string; title: string }[] = [
+const LISTINGS: { listing: FolderListing; label: string; title: string }[] = [
   {
     listing: "date",
     label: "By date",
@@ -64,10 +63,11 @@ interface FolderListProps {
   view: View;
   /** Folders with photos added or changed since they were last opened. */
   changedFolders: ReadonlySet<number>;
-  /** How the list was laid out last time, or `null` for the usual way. */
-  startListing: Listing | null;
+  /** How the list is laid out. The grid uses the same order. */
+  listing: FolderListing;
   /** The folders of the tree that were closed last time, by their keys. */
   startClosed: string[];
+  onListing: (listing: FolderListing) => void;
   onOpen: (view: View) => void;
   onRemove: (libraryFolder: LibraryFolder) => void;
   onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
@@ -85,8 +85,8 @@ interface FolderListProps {
 
 /**
  * The left-hand list: "All photos", then the folders that hold photos or
- * videos, either by date or as a tree. Clicking a folder shows it in the
- * grid.
+ * videos, either by date or as a tree. Clicking a folder scrolls the grid
+ * to that folder. It does not hide the other folders.
  *
  * A library can have thousands of folders, so only the rows in view (and a
  * few either side) are drawn; see `Rows`. And the list is only drawn again
@@ -98,8 +98,9 @@ export default memo(function FolderList({
   totalItems,
   view,
   changedFolders,
-  startListing,
+  listing,
   startClosed,
+  onListing,
   onOpen,
   onRemove,
   onSetWatch,
@@ -110,7 +111,6 @@ export default memo(function FolderList({
   onDropItems,
   onMergeFolder,
 }: FolderListProps) {
-  const [listing, setListing] = useState<Listing>(startListing ?? "date");
   const [menu, setMenu] = useState<{ x: number; y: number; folder: Folder; name: string } | null>(
     null,
   );
@@ -138,7 +138,7 @@ export default memo(function FolderList({
     };
   }, [pinFor]);
 
-  const listed = showHidden ? libraryFolders : visibleFolders(libraryFolders);
+  const listed = showHidden ? libraryFolders : withoutHiddenFolders(libraryFolders);
   if (listed.length === 0) return null;
 
   const openFolderId = view.kind === "folder" ? view.folderId : null;
@@ -157,9 +157,8 @@ export default memo(function FolderList({
       [...next].filter((key) => stillThere.has(key.split("/", 1)[0])),
     );
   };
-  const choose = (chosen: Listing) => {
-    setListing(chosen);
-    remember("folderList", chosen);
+  const choose = (chosen: FolderListing) => {
+    onListing(chosen);
   };
   const openMenu = (folder: Folder, name: string, x: number, y: number) =>
     setMenu({ folder, name, x, y });
@@ -774,25 +773,4 @@ function paceNote(libraryFolder: LibraryFolder) {
     );
   }
   return null;
-}
-
-/** A hidden folder, and everything inside it, leaves the list until shown. */
-function visibleFolders(libraryFolders: LibraryFolder[]): LibraryFolder[] {
-  return libraryFolders.map((libraryFolder) => ({
-    ...libraryFolder,
-    folders: libraryFolder.folders.filter(
-      (folder) => !folderIsHidden(folder, libraryFolder.folders),
-    ),
-  }));
-}
-
-function folderIsHidden(folder: Folder, folders: Folder[]): boolean {
-  if (folder.hidden === true) return true;
-  return folders.some(
-    (other) =>
-      other.hidden === true &&
-      other.relPath !== folder.relPath &&
-      (other.relPath === "" ||
-        folder.relPath.startsWith(`${other.relPath}/`)),
-  );
 }

@@ -363,11 +363,13 @@ function timeUntilShown(action, done) {
           Number(row.querySelector(".folder-count").textContent.replaceAll(",", ""));
         rows.sort((a, b) => count(b) - count(a))[0].click();
       },
-      changes: status,
+      // A folder click scrolls. It does not change how many items are shown.
+      changes: () => `${grid()?.scrollTop ?? ""}`,
     },
     openAllPhotos: {
       run: () => document.querySelector(".folder.all-photos").click(),
-      changes: status,
+      changes: () =>
+        `${grid()?.scrollTop ?? ""}|${document.querySelector(".folder.all-photos")?.getAttribute("aria-current") ?? ""}`,
     },
     selectAll: {
       run: () => {

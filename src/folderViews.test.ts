@@ -3,6 +3,7 @@ import type { Folder, LibraryFolder } from "./core";
 import {
   folderTree,
   foldersByDate,
+  foldersInOrder,
   rowsInView,
   treeRows,
   type TreeNode,
@@ -223,6 +224,34 @@ test("only the rows in view, and some either side, are to be drawn", () => {
   // A short list is drawn whole.
   expect(rows(0, 7)).toEqual({ first: 0, end: 7 });
   expect(rows(0, 0)).toEqual({ first: 0, end: 0 });
+});
+
+test("the continuous scroll follows the list, including a closed branch", () => {
+  const pictures = libraryFolder(1, "/Users/me/Pictures", [
+    ["Trips/2019/Lisbon", at(2019)],
+    ["Trips/2018/Skiing", at(2018)],
+    ["Family", at(2020)],
+  ]);
+  const hidden = {
+    ...pictures,
+    folders: pictures.folders.map((folder) =>
+      folder.relPath === "Family" ? { ...folder, hidden: true } : folder,
+    ),
+  };
+  expect(foldersInOrder([pictures], "date", false).map((folder) => folder.name)).toEqual([
+    "Family",
+    "Lisbon",
+    "Skiing",
+  ]);
+  expect(foldersInOrder([hidden], "date", false).map((folder) => folder.name)).toEqual([
+    "Lisbon",
+    "Skiing",
+  ]);
+  expect(foldersInOrder([pictures], "tree", false).map((folder) => folder.name)).toEqual([
+    "Family",
+    "Skiing",
+    "Lisbon",
+  ]);
 });
 
 test("a list that is out of view has no rows to draw", () => {

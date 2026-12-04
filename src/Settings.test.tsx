@@ -61,7 +61,7 @@ const treeRows = (list: HTMLElement) =>
     .queryAllByRole("listitem")
     .map((row) => row.textContent ?? "");
 const sortsAskedFor = (core: FakeCore) =>
-  callsTo(core, "get_view_items").map(
+  callsTo(core, "get_continuous_items").map(
     ([, args]) => (args as { sort: Sort }).sort,
   );
 /** What the window has asked to be remembered under `name`. */

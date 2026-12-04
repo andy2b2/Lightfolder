@@ -16,7 +16,7 @@ use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
 use lightfolder_core::rotate::{RotatePreview, Turn};
 use lightfolder_core::thumbs::{Film, ThumbInfo};
-use lightfolder_core::views::{Filter, ItemDetails, Sort, View};
+use lightfolder_core::views::{Filter, ItemDetails, Sort, View, continuous_item_bytes};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{Emitter, State, Window};
@@ -548,6 +548,24 @@ pub fn get_view_items(
         .items_in_view(view, sort, show_hidden, filter.unwrap_or_default())
         .map_err(|error| error.to_string())?;
     Ok(Response::new(item_numbers_as_bytes(&ids)))
+}
+
+/// Every folder's items, each folder in its own order, for the one
+/// continuous grid. The bytes are described by `continuous_item_bytes`.
+/// The window puts the folders into the order of the folder list.
+#[tauri::command(async)]
+pub fn get_continuous_items(
+    state: State<'_, AppState>,
+    sort: Sort,
+    show_hidden: bool,
+    filter: Option<Filter>,
+) -> Result<Response, String> {
+    let sections = library(&state)?
+        .continuous_items(sort, show_hidden, filter.unwrap_or_default())
+        .map_err(|error| error.to_string())?;
+    Ok(Response::new(
+        continuous_item_bytes(&sections).map_err(|error| error.to_string())?,
+    ))
 }
 
 /// What the tiles on screen show about their items.

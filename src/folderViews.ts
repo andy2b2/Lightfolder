@@ -34,6 +34,58 @@ export interface TreeNode {
   children: TreeNode[];
 }
 
+/** How the left-hand list, and the continuous grid, order the folders. */
+export type FolderListing = "date" | "tree";
+
+/**
+ * The folders in the order the list shows them. "By date" is newest first.
+ * "Tree" is top to bottom as they sit on disk, including folders inside a
+ * closed row: closing a row only hides it in the list, it does not take
+ * that folder's photos out of the scroll. Hidden folders are left out
+ * unless `showHidden` is set.
+ */
+export function foldersInOrder(
+  libraryFolders: LibraryFolder[],
+  listing: FolderListing,
+  showHidden: boolean,
+): ListedFolder[] {
+  const source = showHidden ? libraryFolders : withoutHiddenFolders(libraryFolders);
+  if (listing === "date") {
+    return foldersByDate(source).flatMap((group) => group.folders);
+  }
+  const ordered: ListedFolder[] = [];
+  const walk = (nodes: TreeNode[]) => {
+    for (const node of nodes) {
+      if (node.folder) {
+        ordered.push({ folder: node.folder, name: node.name, path: node.path });
+      }
+      walk(node.children);
+    }
+  };
+  for (const libraryFolder of source) walk(folderTree(libraryFolder));
+  return ordered;
+}
+
+/** Drops hidden folders, and folders inside a hidden one. */
+export function withoutHiddenFolders(libraryFolders: LibraryFolder[]): LibraryFolder[] {
+  return libraryFolders.map((libraryFolder) => ({
+    ...libraryFolder,
+    folders: libraryFolder.folders.filter(
+      (folder) => !folderIsHidden(folder, libraryFolder.folders),
+    ),
+  }));
+}
+
+function folderIsHidden(folder: Folder, folders: Folder[]): boolean {
+  if (folder.hidden === true) return true;
+  return folders.some(
+    (other) =>
+      other.hidden === true &&
+      other.relPath !== folder.relPath &&
+      (other.relPath === "" || folder.relPath.startsWith(`${other.relPath}/`)),
+  );
+}
+
 /** Orders names the way a file manager does: "Day 9" before "Day 10". */
 const byName = new Intl.Collator(undefined, {
   numeric: true,
