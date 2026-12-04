@@ -9,7 +9,8 @@
 //! whole library takes longer than `--max-seconds`, or if sorting by date or
 //! size is slower than `--sort-target-seconds` (v1 plan, section 17:
 //! metadata for the whole library in under 2 minutes; changing the sort in
-//! under 0.2 second).
+//! under 0.2 second). It also prints the index size. The plan's target is
+//! under 100 MB, and a larger index fails the run.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -26,6 +27,8 @@ const WHOLE_LIBRARY_SECONDS: f64 = 120.0;
 const SORT_SECONDS: f64 = 0.2;
 /// How long one item's properties may take to come back.
 const PROPERTIES_SECONDS: f64 = 0.1;
+/// The plan's target for the index, at either library size.
+const INDEX_LIMIT_BYTES: u64 = 100 * 1_048_576;
 
 struct Arguments {
     folder: PathBuf,
@@ -313,10 +316,39 @@ fn measure(scratch: &Path, arguments: &Arguments) -> Result<bool, String> {
     reader.shutdown();
     drop(reader);
 
+    let index_bytes = index_file_bytes(&scratch.join("index.db"))?;
+    let index_mb = index_bytes as f64 / 1_048_576.0;
+    check(
+        &mut passed,
+        index_bytes <= INDEX_LIMIT_BYTES,
+        format!("the index is {index_mb:.1} MB against a target of under 100 MB"),
+    );
+
     // Wait for the scan thread to let go, so dropping the library closes
     // the index file before the scratch folder is deleted.
     while Arc::strong_count(&library) > 1 {
         std::thread::sleep(Duration::from_millis(1));
     }
     Ok(passed)
+}
+
+/// The index file, plus the extra files SQLite uses while it is writing.
+fn index_file_bytes(path: &Path) -> Result<u64, String> {
+    let mut total = 0_u64;
+    let mut found = false;
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{suffix}", path.display()));
+        match std::fs::metadata(&candidate) {
+            Ok(meta) => {
+                total = total.saturating_add(meta.len());
+                found = true;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !suffix.is_empty() => {}
+            Err(error) => return Err(format!("could not read the index: {error}")),
+        }
+    }
+    if !found {
+        return Err(format!("the index file {} is missing", path.display()));
+    }
+    Ok(total)
 }

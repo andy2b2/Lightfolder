@@ -38,6 +38,19 @@ note() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$1" >> "$GITHUB_STEP_SUMMARY"; fi
 }
 
+# How long the window's title took. The plan's 2 seconds is a usable grid
+# on a laptop. This is only the title, on a build machine, so a slower
+# title is written down and does not fail the build.
+note_window_appeared() {
+  local opened="$1" where="$2"
+  local line
+  line=$(OPENED="$opened" WHERE="$where" python3 -c 'import os, time
+took = time.time() - float(os.environ["OPENED"])
+where = os.environ["WHERE"]
+print("The window'\''s title appeared %.1f seconds after opening%s. The plan'\''s target for a usable grid is under 2 seconds; this line is the title, on this build machine, and a slower title does not fail the build." % (took, where))')
+  note "$line"
+}
+
 # The video helper (a small copy of FFmpeg, which opens videos so that they
 # can have thumbnails) is inside the app, beside its program. Like the app
 # it must run on both kinds of Mac, and be the LGPL build the plan requires.
@@ -72,8 +85,10 @@ wait_for_window() {
 }
 
 echo "Opening Lightfolder ..."
+opened=$(python3 -c 'import time; print(time.time())')
 open "$app"
 wait_for_window
+note_window_appeared "$opened" ""
 echo "A Lightfolder window is open: $("$work/list-windows" | grep -i "^lightfolder	" | head -n 1)"
 
 # Give the window time to draw, then make sure the app did not crash meanwhile.
@@ -356,8 +371,10 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
   rm -f "${cache}"*
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "### The installed app on a 50,000-file library: Mac" >> "$GITHUB_STEP_SUMMARY"
   started=$(date +%s)
+  opened=$(python3 -c 'import time; print(time.time())')
   open "$app"
   wait_for_window
+  note_window_appeared "$opened" " on the 50,000-file library"
   sleep 8
   pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself on the ready-made library."
   if screencapture -x "$GRID_SCREENSHOT_PATH"; then

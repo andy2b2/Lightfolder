@@ -83,9 +83,12 @@ function Wait-ForWindow($process) {
 $dataFolder = Join-Path $env:LOCALAPPDATA 'com.lightfolder.desktop'
 
 Write-Host 'Opening Lightfolder ...'
+$opened = Get-Date
 $app = Start-Process -FilePath $program -PassThru
 try {
   Wait-ForWindow $app
+  $appeared = [math]::Round(((Get-Date) - $opened).TotalSeconds, 1)
+  Write-Note "The window's title appeared $appeared seconds after opening. The plan's target for a usable grid is under 2 seconds; this line is the title, on this build machine, and a slower title does not fail the build."
 
   # Give the window time to draw, then make sure the app did not crash meanwhile.
   Start-Sleep -Seconds 5
@@ -173,6 +176,8 @@ if ($env:GRID_INDEX -and $env:GRID_SCREENSHOT_PATH) {
   $app = Start-Process -FilePath $program -PassThru -RedirectStandardError $said
   try {
     Wait-ForWindow $app
+    $appeared = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
+    Write-Note "On the 50,000-file library, the window's title appeared $appeared seconds after opening (plan: a usable grid in under 2 seconds; this is the title, and a slower title does not fail the build)."
     Start-Sleep -Seconds 8
     if ($app.HasExited) { throw "Lightfolder closed by itself with exit code $($app.ExitCode)." }
     Save-Screenshot $env:GRID_SCREENSHOT_PATH

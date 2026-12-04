@@ -265,6 +265,21 @@ test("the About box gives FFmpeg's licence notice and where its source is", asyn
     "Redistributions in binary form must reproduce the above copyright notice",
   );
 
+  // The other building blocks, added for release polish. The wording of
+  // each licence is in the app, not only named.
+  expect(about.querySelector("img.about-mark")).not.toBeNull();
+  expect(about).toHaveTextContent("The window is Tauri");
+  expect(about).toHaveTextContent("The layout of the window is React");
+  expect(about).toHaveTextContent("Tauri Apps Contributors");
+  expect(about).toHaveTextContent("Meta Platforms, Inc. and affiliates.");
+  expect(about).toHaveTextContent("Min Deng");
+  expect(about).toHaveTextContent("MIT License");
+  expect(about).toHaveTextContent("Apache License");
+  expect(about).toHaveTextContent("Version 2.0, January 2004");
+  expect(about).toHaveTextContent("CC0 1.0 Universal");
+  expect(about).toHaveTextContent("May you do good and not evil");
+  expect(about).toHaveTextContent("Jean-loup Gailly");
+
   // The source link opens in the web browser, through the core.
   fireEvent.click(
     within(about).getByRole("button", {

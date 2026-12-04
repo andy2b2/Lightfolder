@@ -235,6 +235,14 @@ jobs:
       # machines that answer has come back in about that, and once in
       # 115 ms, so the build fails only past a quarter of a second. The
       # line still says whether the tenth of a second was met.
+      # The scan and the details run also print the index size. The plan's
+      # target is under 100 MB, and a larger index fails the build.
+      # Opening a folder, changing the sort, and switching a filter are
+      # the same 0.2 second. At 200,000 files the build fails that group
+      # only past 0.8 second, and the line still says whether 0.2 was met.
+      # The installed app writes down how long its window's title took.
+      # That line does not fail the build: the plan's 2 seconds is a
+      # usable grid on a laptop, and this is only the title.
       - name: Measure the core's speed
         shell: bash
         run: |

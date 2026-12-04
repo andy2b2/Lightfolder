@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import iconUrl from "../src-tauri/icons/source.svg?url";
 import { openWebPage, type AppInfo, type WebPage } from "./core";
+import apache from "./licences/Apache-2.0.txt?raw";
+import cc0 from "./licences/CC0-1.0.txt?raw";
+import copyrights from "./licences/copyrights.txt?raw";
 import dav1dLicence from "./licences/dav1d-BSD-2-Clause.txt?raw";
 import lgpl from "./licences/LGPL-2.1.txt?raw";
+import mit from "./licences/MIT.txt?raw";
+import sqliteBlessing from "./licences/sqlite-blessing.txt?raw";
+import zlibLicence from "./licences/zlib.txt?raw";
 
 /** The version of FFmpeg that `scripts/ffmpeg/build.sh` builds. */
 export const FFMPEG_VERSION = "9.1";
@@ -14,10 +21,11 @@ interface AboutDialogProps {
 }
 
 /**
- * Says which version of Lightfolder this is, and gives the notice that
- * FFmpeg's licence asks for: that FFmpeg is included, under which licence,
- * and where its source code is. The same for dav1d, which is built into
- * that copy of FFmpeg and whose licence asks to be shown.
+ * Says which version of Lightfolder this is, and gives the notices the
+ * open-source pieces ask for. FFmpeg's licence asks that the app say
+ * FFmpeg is included, under which licence, and where its source code is.
+ * The same for dav1d, which is built into that copy of FFmpeg. The other
+ * building blocks are named here too, with the wording of their licences.
  */
 export default function AboutDialog({ appInfo, onClose }: AboutDialogProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -57,7 +65,10 @@ export default function AboutDialog({ appInfo, onClose }: AboutDialogProps) {
         aria-modal="true"
         aria-labelledby="about-title"
       >
-        <h2 id="about-title">About Lightfolder</h2>
+        <div className="about-heading">
+          <img className="about-mark" src={iconUrl} alt="" width={48} height={48} />
+          <h2 id="about-title">About Lightfolder</h2>
+        </div>
         <p>
           {appInfo ? `Version ${appInfo.version}. ` : ""}A lightweight photo
           and video folder viewer.
@@ -102,6 +113,57 @@ export default function AboutDialog({ appInfo, onClose }: AboutDialogProps) {
           <summary>dav1d’s licence in full</summary>
           <pre className="licence" tabIndex={0}>
             {dav1dLicence}
+          </pre>
+        </details>
+
+        <h3>The other building blocks</h3>
+        <p>
+          The rest of Lightfolder is open source too, and Lightfolder does
+          not change it. The window is Tauri. The layout of the window is
+          React. The index is SQLite, brought in by rusqlite. Pictures are
+          read by separate libraries: ordinary pictures, JPEG XL, SVG
+          drawings (resvg), the first page of a PDF (hayro), and the camera
+          details (nom-exif). Folder watching, and the cleaning up of
+          Windows paths, are given to the public domain under CC0. zlib is
+          linked into the video helper, so that helper can read a video
+          stored with that compression.
+        </p>
+        <p>
+          Those pieces are under the MIT licence, the Apache Licence 2.0,
+          or CC0, except SQLite, which is in the public domain, and zlib,
+          which has the notice below. Where a library offers a choice of
+          MIT or Apache 2.0, both wordings are here.
+        </p>
+        <details>
+          <summary>Copyright lines, and the MIT licence in full</summary>
+          <pre className="licence" tabIndex={0}>
+            {copyrights}
+            {"\n"}
+            {mit}
+          </pre>
+        </details>
+        <details>
+          <summary>The Apache Licence 2.0 in full</summary>
+          <pre className="licence" tabIndex={0}>
+            {apache}
+          </pre>
+        </details>
+        <details>
+          <summary>CC0 1.0 in full</summary>
+          <pre className="licence" tabIndex={0}>
+            {cc0}
+          </pre>
+        </details>
+        <details>
+          <summary>SQLite’s blessing</summary>
+          <pre className="licence" tabIndex={0}>
+            {sqliteBlessing}
+          </pre>
+        </details>
+        <details>
+          <summary>zlib’s notice in full</summary>
+          <pre className="licence" tabIndex={0}>
+            {zlibLicence}
           </pre>
         </details>
 

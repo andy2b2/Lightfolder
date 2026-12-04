@@ -1,12 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#4f9cf5"/>
-      <stop offset="1" stop-color="#2563c9"/>
+    <linearGradient id="bg" x1="0" y1="64" x2="0" y2="960" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8ec4ff"/>
+      <stop offset="0.48" stop-color="#3b86ea"/>
+      <stop offset="1" stop-color="#1b4eae"/>
+    </linearGradient>
+    <linearGradient id="folder" x1="0" y1="320" x2="0" y2="740" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.4" stop-color="#f5f8fc"/>
+      <stop offset="1" stop-color="#d5e1ef"/>
+    </linearGradient>
+    <linearGradient id="hills" x1="0" y1="500" x2="0" y2="690" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4b86db"/>
+      <stop offset="1" stop-color="#1d4f9e"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="444" x2="0" y2="528" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffe7a0"/>
+      <stop offset="1" stop-color="#f0ad28"/>
     </linearGradient>
   </defs>
   <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
-  <path d="M232 372c0-26.5 21.5-48 48-48h150c13 0 25.5 5.3 34.5 14.6L506 382h238c26.5 0 48 21.5 48 48v242c0 26.5-21.5 48-48 48H280c-26.5 0-48-21.5-48-48z" fill="#ffffff"/>
-  <circle cx="640" cy="486" r="42" fill="#f5b942"/>
-  <path d="M296 664l120-150 92 110 56-64 116 104z" fill="#2563c9"/>
+  <path d="M150 250c40-90 130-150 250-150h224c120 0 210 60 250 150" fill="none" stroke="#ffffff" stroke-opacity="0.4" stroke-width="22" stroke-linecap="round"/>
+  <path d="M248 392c0-26.5 21.5-48 48-48h150c13 0 25.5 5.3 34.5 14.6L522 402h222c26.5 0 48 21.5 48 48v242c0 26.5-21.5 48-48 48H296c-26.5 0-48-21.5-48-48z" fill="#12367f" opacity="0.32"/>
+  <path d="M232 372c0-26.5 21.5-48 48-48h150c13 0 25.5 5.3 34.5 14.6L506 382h238c26.5 0 48 21.5 48 48v242c0 26.5-21.5 48-48 48H280c-26.5 0-48-21.5-48-48z" fill="url(#folder)"/>
+  <path d="M292 390h186c10 0 18 4 24 12l22 28" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="12" stroke-linecap="round"/>
+  <circle cx="640" cy="486" r="42" fill="url(#sun)"/>
+  <path d="M296 664l120-150 92 110 56-64 116 104z" fill="url(#hills)"/>
 </svg>
