@@ -288,10 +288,18 @@ export default function Grid({
       }
       return;
     }
-    // The same photos in a new folder order: stay on the photo that was at the top.
+    // Dates arriving, or the folders being listed in a new order: keep the
+    // photo that was at the top where it already sits. Putting it at the
+    // top of the window would hide the folder heading and shift every
+    // photo, so the next click would land on a different one.
     if (previous.ids !== ids && topId.current !== null) {
-      const index = ids.indexOf(topId.current);
-      if (index >= 0) scrollTo(sectionCellPosition(layout, index).y);
+      const before = previous.ids.indexOf(topId.current);
+      const after = ids.indexOf(topId.current);
+      if (before >= 0 && after >= 0) {
+        const oldY = sectionCellPosition(previous.layout, before).y;
+        const newY = sectionCellPosition(layout, after).y;
+        if (newY !== oldY) scrollTo(top + (newY - oldY));
+      }
     }
     // Runs when the list or the layout changes, not on every selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps

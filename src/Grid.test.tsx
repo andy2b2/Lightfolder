@@ -419,6 +419,33 @@ test("the grid follows a scan: new items appear and the selection stays", async 
   expect(screen.getByText("1 selected")).toBeInTheDocument();
 });
 
+test("a date being read does not slide the photos out from under the pointer", async () => {
+  const { core, grid } = await openApp();
+  expect(grid.scrollTop).toBe(0);
+  const first = tile(1).getAttribute("aria-label");
+  const asked = callsTo(core, "get_continuous_items").length;
+  // Two photos in the middle of the first folder trade places. The photos
+  // at the top of the window do not.
+  const items = core.items();
+  const earlier = items.find(
+    (item) => item.folderId === 12 && item.name === "IMG_0101.jpg",
+  )!;
+  const later = items.find(
+    (item) => item.folderId === 12 && item.name === "IMG_0102.jpg",
+  )!;
+  const date = earlier.dateMs;
+  earlier.dateMs = later.dateMs;
+  later.dateMs = date;
+
+  await act(() => emit("details-progress", { done: 50_000, total: 50_000 }));
+  await waitFor(() =>
+    expect(callsTo(core, "get_continuous_items").length).toBeGreaterThan(asked),
+  );
+
+  expect(grid.scrollTop).toBe(0);
+  expect(tile(1)).toHaveAttribute("aria-label", first);
+});
+
 test("when the folder at the top is removed from the library, All photos takes its place", async () => {
   const { core } = await openApp();
   fireEvent.click(screen.getByRole("button", { name: /^Skiing/ }));
