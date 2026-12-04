@@ -17,8 +17,8 @@ const STRIP_CELL = 84;
 
 /**
  * One photo fitted to the window, with the current view's thumbnails along
- * the bottom (v1 plan, section 10). Opens with Enter or Space; a
- * double-click opens the original file instead.
+ * the bottom (v1 plan, section 10). Opens with Enter, Space, or a
+ * double-click on a photo. A video's double-click still opens the player.
  */
 export default function Viewer({
   ids,
@@ -41,6 +41,7 @@ export default function Viewer({
   const [stripScroll, setStripScroll] = useState(0);
   const [side, setSide] = useState(viewSide);
   const [failedId, setFailedId] = useState<number | null>(null);
+  const [photoReady, setPhotoReady] = useState<number | null>(null);
 
   const first = Math.max(0, Math.floor(stripScroll / STRIP_CELL) - 3);
   const visibleCount = Math.ceil(stripSize.width / STRIP_CELL) + 6;
@@ -210,7 +211,7 @@ export default function Viewer({
             </>
           ) : (
             <>
-              {readyThumb(thumb) && (
+              {readyThumb(thumb) && photoReady !== id && (
                 <img
                   className="viewer-placeholder"
                   alt=""
@@ -224,6 +225,7 @@ export default function Viewer({
                   alt=""
                   src={viewUrl(id, side)}
                   draggable={false}
+                  onLoad={() => setPhotoReady(id)}
                   onError={() => setFailedId(id)}
                 />
               )}

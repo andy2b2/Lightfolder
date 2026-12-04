@@ -500,6 +500,44 @@ export function openOriginal(id: number): Promise<void> {
   return invoke<void>("open_original", { id });
 }
 
+/** One program the Open with menu can offer. `token` is sent back to start it. */
+export interface OpenWithProgram {
+  name: string;
+  token: string;
+}
+
+/**
+ * Programs for this kind of file, from the extension alone. The file is
+ * not opened.
+ */
+export function programsFor(id: number): Promise<OpenWithProgram[]> {
+  return invoke<OpenWithProgram[]>("programs_for_item", { id });
+}
+
+/** Opens the file in one program from `programsFor`. */
+export function openWithProgram(id: number, token: string): Promise<void> {
+  return invoke<void>("open_with_program", { id, token });
+}
+
+/**
+ * The file's path, as the file manager would show it. The file is not opened.
+ */
+export function itemPath(id: number): Promise<string> {
+  return invoke<string>("item_path", { id });
+}
+
+/** Copies that path. Fails with a sentence when it cannot. */
+export async function copyFullPath(id: number): Promise<void> {
+  const path = await itemPath(id);
+  const write = navigator.clipboard?.writeText;
+  if (!write) throw new Error("The path could not be copied.");
+  try {
+    await write.call(navigator.clipboard, path);
+  } catch {
+    throw new Error("The path could not be copied.");
+  }
+}
+
 /** Opens the system's list of programs for this photo or video. */
 export function openWith(id: number): Promise<void> {
   return invoke<void>("open_with", { id });
@@ -635,6 +673,14 @@ export function removeDuplicateCopies(sets: number[][], ticked: number[]): Promi
  */
 export function showInFolder(id: number): Promise<void> {
   return invoke<void>("show_in_folder", { id });
+}
+
+/**
+ * Opens a folder in Explorer or Finder. The folder is not read. Fails with
+ * a sentence to show.
+ */
+export function showFolder(folderId: number): Promise<void> {
+  return invoke<void>("show_folder", { folderId });
 }
 
 /** The web pages the About box links to. */

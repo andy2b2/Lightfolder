@@ -431,9 +431,11 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       }
       Write-Note 'Save image as, under a name that is taken, answering "Yes" to Windows''s question: that file is replaced by an identical copy of the original'
 
-      # Double-clicking the tile must open the original file in the program
-      # Windows uses for that kind of file, as double-clicking it in
-      # Explorer does. Told by the programs that start: one of them must be
+      # Double-clicking a photo opens it fitted to the window and must not
+      # start another program. Right moves to the next photo and Escape
+      # returns to the grid. Open, the first item of the right-click menu,
+      # then opens the original file in the program Windows uses for that
+      # kind of file. Told by the programs that start: one of them must be
       # handed the file, or Windows must ask which program to use (its
       # Open With dialog) because none is set. The same file is then opened
       # the way Explorer opens it, to see that the same program answers.
@@ -473,13 +475,27 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         [Lightfolder.Desktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 80
       }
-      $fromLightfolder = @(Find-ProgramsShowing $original $runningBefore)
-      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS 'double-click-1-opened-from-lightfolder.png')
-      if ($fromLightfolder.Count -eq 0) {
-        $saidSoFar = if (Test-Path $said) { (Get-Content $said -Raw) } else { '' }
-        throw "Double-clicking the tile of $($original.FullName) started no program that was handed that file. Programs started since: $(Get-NewPrograms $runningBefore). Lightfolder said: [$saidSoFar]"
+      Start-Sleep -Seconds 3
+      $fromDoubleClick = @(Get-CimInstance Win32_Process | Where-Object {
+        $runningBefore -notcontains $_.ProcessId -and $_.CommandLine -and
+          $_.CommandLine.IndexOf($original.Name, [StringComparison]::OrdinalIgnoreCase) -ge 0
+      })
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS 'double-click-opened-the-full-view.png')
+      if ($fromDoubleClick.Count -ne 0) {
+        throw "Double-clicking the tile of $($original.FullName) started a program ($($fromDoubleClick.Name -join ', ')). It should open the photo in Lightfolder."
       }
       if ($app.HasExited) { throw 'Lightfolder closed by itself when a tile was double-clicked.' }
+      Press '{RIGHT}' 400
+      Press '{ESC}' 500
+      Click-At $px $py -Right
+      Press '{HOME}{ENTER}'
+      $fromLightfolder = @(Find-ProgramsShowing $original $runningBefore)
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS 'open-opened-from-lightfolder.png')
+      if ($fromLightfolder.Count -eq 0) {
+        $saidSoFar = if (Test-Path $said) { (Get-Content $said -Raw) } else { '' }
+        throw "Open on the tile of $($original.FullName) started no program that was handed that file. Programs started since: $(Get-NewPrograms $runningBefore). Lightfolder said: [$saidSoFar]"
+      }
+      if ($app.HasExited) { throw 'Lightfolder closed by itself when Open was chosen.' }
       Close-Programs $fromLightfolder
 
       $runningBefore = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
@@ -493,9 +509,9 @@ public struct RECT { public int Left, Top, Right, Bottom; }
       $ours = @($fromLightfolder | ForEach-Object { $_.Name } | Sort-Object -Unique)
       $theirs = @($fromExplorer | ForEach-Object { $_.Name } | Sort-Object -Unique)
       if (-not ($ours | Where-Object { $theirs -contains $_ })) {
-        throw "Double-clicking $($original.Name) in Lightfolder started $($ours -join ', '), but Explorer's way of opening it starts $($theirs -join ', ')."
+        throw "Open on $($original.Name) in Lightfolder started $($ours -join ', '), but Explorer's way of opening it starts $($theirs -join ', ')."
       }
-      Write-Note "Double-clicking the tile of $($original.Name) started $($ours -join ', ') with the original file ($($original.FullName)), the same program that opening the file from Explorer starts"
+      Write-Note "Open on the tile of $($original.Name) started $($ours -join ', ') with the original file ($($original.FullName)), the same program that opening the file from Explorer starts"
 
       # What a web browser would do with these: reload, print, find, view
       # source, zoom, and a menu on a right-click away from the tiles. The

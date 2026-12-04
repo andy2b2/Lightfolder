@@ -46,8 +46,9 @@ export default function ExportDialog({ ids, onCancel, onDone }: ExportDialogProp
       <form className="dialog" role="dialog" aria-modal="true" aria-labelledby="export-title" onSubmit={onSubmit}>
         <h2 id="export-title">Export copies?</h2>
         <p>
-          Smaller JPEG copies will be written into a folder you pick. Videos are skipped. A name
-          already there is left as it is. The originals are not changed.
+          Smaller JPEG copies will be written into a folder you pick. An ordinary video is
+          skipped. A Live Photo movie, or another short .mov, is saved as a JPEG of its first
+          frame. A name already there is left as it is. The originals are not changed.
         </p>
         <label className="toolbar-control">
           Longest side

@@ -1139,16 +1139,18 @@ test("a video that no picture could be had from shows a strip of film and says i
   expect(video.querySelector(".tile-video")).toHaveTextContent("0:42");
 });
 
-test("double-clicking a tile, photo or video, opens the original file in the computer's program for it", async () => {
+test("double-clicking a photo opens it in the window, and a video still opens in the player", async () => {
   const core = await openSkiing();
 
   fireEvent.doubleClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
-  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(1));
-  expect(callsTo(core, "open_original")[0][1]).toEqual({ id: 9 });
+  expect(await screen.findByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+  expect(callsTo(core, "open_original")).toHaveLength(0);
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
   fireEvent.doubleClick(videoTile().querySelector(".tile-picture")!);
-  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(2));
-  expect(callsTo(core, "open_original")[1][1]).toEqual({ id: 10 });
+  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(1));
+  expect(callsTo(core, "open_original")[0][1]).toEqual({ id: 10 });
   expect(screen.queryByText(/could not be opened/)).toBeNull();
 });
 
@@ -1156,22 +1158,27 @@ test("double-clicking between the tiles opens nothing", async () => {
   const core = await openSkiing();
 
   fireEvent.doubleClick(screen.getByRole("listbox"));
-  fireEvent.doubleClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(callsTo(core, "open_original")).toHaveLength(0);
 
-  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(1));
-  expect(callsTo(core, "open_original")[0][1]).toEqual({ id: 9 });
+  fireEvent.doubleClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  expect(await screen.findByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+  expect(callsTo(core, "open_original")).toHaveLength(0);
 });
 
-test("a photo or video that is online only, or that Lightfolder could not read, is opened all the same", async () => {
+test("a photo that is online only opens in the window, and a video still opens in the player", async () => {
   const core = await openSkiing((core) => {
     core.thumbStateOf = (item) => (item.kind === "video" ? "failed" : "cloud");
   });
 
   fireEvent.doubleClick(await screen.findByRole("option", { name: /^IMG_0009\.jpg/ }));
+  expect(await screen.findByRole("dialog", { name: /^IMG_0009\.jpg/ })).toBeInTheDocument();
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+
   fireEvent.doubleClick(await screen.findByRole("option", { name: /^MOV_0010\.mp4/ }));
 
-  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(2));
-  expect(callsTo(core, "open_original").map((call) => call[1])).toEqual([{ id: 9 }, { id: 10 }]);
+  await waitFor(() => expect(callsTo(core, "open_original")).toHaveLength(1));
+  expect(callsTo(core, "open_original")[0][1]).toEqual({ id: 10 });
 });
 
 test("a video that cannot be opened says why", async () => {
@@ -1247,17 +1254,20 @@ test("an online-only photo is shown full-window without being opened", async () 
   expect(dialog.querySelector("[src*='view:']")).toBeNull();
 });
 
-test("a photo that cannot be opened says why", async () => {
+test("Open says why a photo could not be opened", async () => {
   await openSkiing((core) => {
     core.openOriginalProblem = "C:\\Pictures\\IMG_0009.jpg is no longer there.";
   });
 
-  fireEvent.doubleClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  fireEvent.contextMenu(screen.getByRole("option", { name: "IMG_0009.jpg" }), {
+    button: 2,
+    clientX: 300,
+    clientY: 200,
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open" }));
 
   expect(
-    await screen.findByText(
-      "The photo could not be opened. C:\\Pictures\\IMG_0009.jpg is no longer there.",
-    ),
+    await screen.findByText("C:\\Pictures\\IMG_0009.jpg is no longer there."),
   ).toBeInTheDocument();
 });
 
@@ -1281,13 +1291,14 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
       .map((item) => item.textContent),
   ).toEqual([
     "Open",
-    "Open with…",
+    "Open with ›",
     "Rename…",
     "Batch rename…",
     "Move to new folder…",
     "Split folder here",
     "Save image as…",
     "Show in folder",
+    "Copy full path",
     "Delete",
     "Rotate right",
     "Rotate left",
@@ -1296,6 +1307,33 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
   ]);
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
   expect(menu).toHaveFocus();
+});
+
+test("Open with lists programs for the file, and Copy full path copies its path", async () => {
+  const core = await openSkiing();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+
+  rightClick(photoTile());
+  await waitFor(() => expect(callsTo(core, "programs_for_item")).toHaveLength(1));
+  expect(callsTo(core, "programs_for_item")[0][1]).toEqual({ id: 9 });
+  fireEvent.click(menuItem(/^Open with/));
+  const programs = await screen.findByRole("menu", { name: "Open with" });
+  fireEvent.click(within(programs).getByRole("menuitem", { name: "Photos" }));
+  await waitFor(() => expect(callsTo(core, "open_with_program")).toHaveLength(1));
+  expect(callsTo(core, "open_with_program")[0][1]).toEqual({ id: 9, token: "photos" });
+  expect(callsTo(core, "open_with")).toHaveLength(0);
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Copy full path"));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith("C:\\Pictures\\Skiing\\IMG_0009.jpg"),
+  );
+  expect(await screen.findByText("Copied the path.")).toBeInTheDocument();
+  expect(callsTo(core, "item_path")[0][1]).toEqual({ id: 9 });
 });
 
 test("moving to a new folder shows what will happen, and waits for a yes", async () => {

@@ -98,7 +98,7 @@ const NO_FOLDERS: LibraryFolder[] = [];
 const NO_CHANGED_FOLDERS = new Set<number>();
 
 /** Thumbnail sizes the slider offers, in pixels. */
-const TILE_SIZE = { smallest: 96, largest: 320, step: 8, initial: 160 };
+const TILE_SIZE = { smallest: 48, largest: 640, step: 8, initial: 160 };
 
 /**
  * The window. It is drawn once what was remembered from last time has
@@ -431,6 +431,7 @@ function Window({ saved }: { saved: Settings }) {
             onSetWatch={onSetWatch}
             onRescan={onRescan}
             showHidden={showHidden}
+            onNotice={tell}
             onHideFolder={(folderId, hidden) => {
               setFolderHidden(folderId, hidden).catch((error: unknown) =>
                 tell(String(error)),

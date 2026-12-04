@@ -1,14 +1,27 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type DragEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
-import type { Folder, LibraryFolder, View } from "./core";
+import { createPortal } from "react-dom";
+import {
+  getSettings,
+  rememberSetting,
+  showFolder,
+  type Folder,
+  type LibraryFolder,
+  type View,
+} from "./core";
+import { HIDE_PIN_SETTING, readStoredPin, type StoredPin } from "./hidePin";
+import PinDialog from "./PinDialog";
+import TileMenu from "./TileMenu";
 import {
   folderTree,
   foldersByDate,
@@ -19,7 +32,7 @@ import {
   type TreeRow,
 } from "./folderViews";
 import { droppedFolder, droppedIds, FOLDER_DRAG, isOurDrag } from "./dragging";
-import { countOf, formatCount } from "./format";
+import { countOf, fileManagerName, formatCount } from "./format";
 import { remember } from "./settings";
 
 /** The two ways the folders can be listed. */
@@ -62,6 +75,8 @@ interface FolderListProps {
   /** Hidden folders stay in the list, dimmed, when this is on. */
   showHidden: boolean;
   onHideFolder: (folderId: number, hidden: boolean) => void;
+  /** A sentence to show when showing the folder in Explorer or Finder fails. */
+  onNotice: (message: string) => void;
   /** Photos were dropped on a folder. */
   onDropItems?: (folderId: number, ids: number[]) => void;
   /** One folder was dropped on another, to merge them. */
@@ -91,15 +106,37 @@ export default memo(function FolderList({
   onRescan,
   showHidden,
   onHideFolder,
+  onNotice,
   onDropItems,
   onMergeFolder,
 }: FolderListProps) {
   const [listing, setListing] = useState<Listing>(startListing ?? "date");
+  const [menu, setMenu] = useState<{ x: number; y: number; folder: Folder; name: string } | null>(
+    null,
+  );
+  /** The hidden folder waiting for a PIN, and the PIN already stored, once known. */
+  const [pinFor, setPinFor] = useState<{ id: number; name: string } | null>(null);
+  const [storedPin, setStoredPin] = useState<StoredPin | null | undefined>(undefined);
   // Rows of the tree that have been closed. Everything starts open, the
   // first time.
   const [closed, setClosed] = useState<ReadonlySet<string>>(
     () => new Set(startClosed),
   );
+
+  useEffect(() => {
+    if (pinFor === null) return;
+    let stale = false;
+    getSettings()
+      .then((saved) => {
+        if (!stale) setStoredPin(readStoredPin(saved[HIDE_PIN_SETTING]));
+      })
+      .catch(() => {
+        if (!stale) setStoredPin(null);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [pinFor]);
 
   const listed = showHidden ? libraryFolders : visibleFolders(libraryFolders);
   if (listed.length === 0) return null;
@@ -124,6 +161,8 @@ export default memo(function FolderList({
     setListing(chosen);
     remember("folderList", chosen);
   };
+  const openMenu = (folder: Folder, name: string, x: number, y: number) =>
+    setMenu({ folder, name, x, y });
 
   return (
     <nav className="folder-list" aria-label="Folders">
@@ -162,7 +201,7 @@ export default memo(function FolderList({
           onRemove={onRemove}
           onSetWatch={onSetWatch}
           onRescan={onRescan}
-          onHideFolder={onHideFolder}
+          onMenu={openMenu}
           onDropItems={onDropItems}
           onMergeFolder={onMergeFolder}
         />
@@ -182,13 +221,82 @@ export default memo(function FolderList({
               closed={closed}
               onOpen={openFolder}
               onToggle={toggle}
-              onHideFolder={onHideFolder}
+              onMenu={openMenu}
               onDropItems={onDropItems}
               onMergeFolder={onMergeFolder}
             />
           </section>
         ))
       )}
+      {menu &&
+        createPortal(
+          <TileMenu
+            x={menu.x}
+            y={menu.y}
+            label="For this folder"
+            items={
+              menu.folder.hidden === true
+                ? [
+                    {
+                      label: `Show in ${fileManagerName()}`,
+                      onChoose: () => {
+                        showFolder(menu.folder.id).catch((error: unknown) =>
+                          onNotice(String(error)),
+                        );
+                      },
+                    },
+                    {
+                      label: "Unhide",
+                      onChoose: () => {
+                        setStoredPin(undefined);
+                        setPinFor({ id: menu.folder.id, name: menu.name });
+                      },
+                    },
+                  ]
+                : [
+                    {
+                      label: `Show in ${fileManagerName()}`,
+                      onChoose: () => {
+                        showFolder(menu.folder.id).catch((error: unknown) =>
+                          onNotice(String(error)),
+                        );
+                      },
+                    },
+                    {
+                      label: "Hide",
+                      onChoose: () => onHideFolder(menu.folder.id, true),
+                    },
+                  ]
+            }
+            unavailable={null}
+            onClose={() => setMenu(null)}
+          />,
+          document.body,
+        )}
+      {pinFor &&
+        storedPin !== undefined &&
+        createPortal(
+          <PinDialog
+            stored={storedPin}
+            folderName={pinFor.name}
+            onCancel={() => setPinFor(null)}
+            onAccept={(created) => {
+              const folderId = pinFor.id;
+              const finish = () => {
+                onHideFolder(folderId, false);
+                setPinFor(null);
+              };
+              if (created === null) {
+                finish();
+                return;
+              }
+              rememberSetting(HIDE_PIN_SETTING, JSON.stringify(created))
+                .then(finish)
+                .catch((error: unknown) => onNotice(String(error)));
+            }}
+          />,
+          document.body,
+        )}
     </nav>
   );
 });
@@ -201,7 +309,7 @@ interface FoldersByDateProps {
   onRemove: (libraryFolder: LibraryFolder) => void;
   onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
   onRescan: (libraryFolder: LibraryFolder) => void;
-  onHideFolder: (folderId: number, hidden: boolean) => void;
+  onMenu: (folder: Folder, name: string, x: number, y: number) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
   onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
@@ -214,7 +322,7 @@ function FoldersByDate({
   onRemove,
   onSetWatch,
   onRescan,
-  onHideFolder,
+  onMenu,
   onDropItems,
   onMergeFolder,
 }: FoldersByDateProps) {
@@ -247,7 +355,7 @@ function FoldersByDate({
                   open={listed.folder.id === openFolderId}
                   changed={changedFolders.has(listed.folder.id)}
                   onOpen={onOpen}
-                  onHide={onHideFolder}
+                  onMenu={onMenu}
                   onDropItems={onDropItems}
                   onMergeFolder={onMergeFolder}
                 />
@@ -267,7 +375,7 @@ interface FolderTreeProps {
   closed: ReadonlySet<string>;
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
-  onHideFolder: (folderId: number, hidden: boolean) => void;
+  onMenu: (folder: Folder, name: string, x: number, y: number) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
   onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
@@ -279,7 +387,7 @@ function FolderTree({
   closed,
   onOpen,
   onToggle,
-  onHideFolder,
+  onMenu,
   onDropItems,
   onMergeFolder,
 }: FolderTreeProps) {
@@ -302,7 +410,7 @@ function FolderTree({
           }
           onOpen={onOpen}
           onToggle={onToggle}
-          onHideFolder={onHideFolder}
+          onMenu={onMenu}
           onDropItems={onDropItems}
           onMergeFolder={onMergeFolder}
         />
@@ -321,7 +429,7 @@ interface TreeRowContentProps {
   changed: boolean;
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
-  onHideFolder: (folderId: number, hidden: boolean) => void;
+  onMenu: (folder: Folder, name: string, x: number, y: number) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
   onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
@@ -333,7 +441,7 @@ function TreeRowContent({
   changed,
   onOpen,
   onToggle,
-  onHideFolder,
+  onMenu,
   onDropItems,
   onMergeFolder,
 }: TreeRowContentProps) {
@@ -378,7 +486,7 @@ function TreeRowContent({
         open={open}
         changed={changed}
         onOpen={onOpen}
-        onHide={onHideFolder}
+        onMenu={onMenu}
         onDropItems={onDropItems}
         onMergeFolder={onMergeFolder}
       />
@@ -475,7 +583,7 @@ interface FolderButtonProps {
   /** Photos were added or changed since this folder was last opened. */
   changed: boolean;
   onOpen: (folder: Folder) => void;
-  onHide: (folderId: number, hidden: boolean) => void;
+  onMenu: (folder: Folder, name: string, x: number, y: number) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
   onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
@@ -485,7 +593,7 @@ function FolderButton({
   open,
   changed,
   onOpen,
-  onHide,
+  onMenu,
   onDropItems,
   onMergeFolder,
 }: FolderButtonProps) {
@@ -538,6 +646,11 @@ function FolderButton({
         }
         onClick={() => onOpen(listed.folder)}
         onDragStart={onDragStart}
+        onContextMenu={(event: MouseEvent<HTMLButtonElement>) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onMenu(listed.folder, listed.name, event.clientX, event.clientY);
+        }}
       >
         <span className="folder-name" title={listed.path}>
           {listed.name}
@@ -545,17 +658,6 @@ function FolderButton({
         <span className="folder-count">
           {formatCount(listed.folder.itemCount)}
         </span>
-      </button>
-      <button
-        type="button"
-        className="folder-hide"
-        aria-label={hidden ? "Show folder" : "Hide folder"}
-        title={listed.name}
-        onClick={() => onHide(listed.folder.id, !hidden)}
-      >
-        <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-          <path d="M4 7h16v2H4zm0 4h16v2H4zm0 4h16v2H4z" fill="currentColor" />
-        </svg>
       </button>
     </div>
   );
