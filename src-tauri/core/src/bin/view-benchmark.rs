@@ -5,8 +5,9 @@
 //!
 //! The folder is scanned into a throwaway index first. Each question is then
 //! asked several times and the slowest answer is reported. Fails if any is
-//! slower than the target (v1 plan, section 17: opening a folder or changing
-//! the sort takes under 0.2 second).
+//! slower than the target (v1 plan, section 17: opening a folder, changing
+//! the sort, or switching a filter takes under 0.2 second). When this run
+//! is held to a looser limit, the line still says whether 0.2 second was met.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,9 +15,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lightfolder_core::library::Library;
-use lightfolder_core::views::{Filter, Sort, SortBy, View};
+use lightfolder_core::views::{Filter, MediaFilter, Sort, SortBy, View};
 
 const REPEATS: usize = 5;
+/// The plan's target for opening a folder, changing the sort, or switching
+/// a filter. A build machine may be held to a looser limit.
+const PLAN_SECONDS: f64 = 0.2;
 /// About as many tiles as fit in a large window at the smallest size.
 const SCREENFUL: usize = 400;
 
@@ -68,6 +72,21 @@ fn usage(problem: &str) -> ExitCode {
     eprintln!("error: {problem}");
     eprintln!("usage: view-benchmark <folder> [--expect 50000] [--target-seconds 0.2]");
     ExitCode::FAILURE
+}
+
+/// Says how a result stands against the plan's 0.2 second when this run
+/// was held to a different limit.
+fn against_the_plan(limit: f64, met: bool) -> String {
+    if (limit - PLAN_SECONDS).abs() < 0.000_001 {
+        format!("against a target of {:.0} ms", PLAN_SECONDS * 1000.0)
+    } else {
+        format!(
+            "against this run's limit of {:.0} ms; the plan's target of {:.0} ms was {} on this machine",
+            limit * 1000.0,
+            PLAN_SECONDS * 1000.0,
+            if met { "met" } else { "NOT met" }
+        )
+    }
 }
 
 fn measure(folder: &Path, expect: Option<usize>, target_seconds: f64) -> Result<bool, String> {
@@ -186,6 +205,70 @@ fn ask(
             }),
         ),
         (
+            "Every folder, photos only".into(),
+            Box::new(|| {
+                library
+                    .continuous_items(
+                        by_name(false),
+                        false,
+                        Filter {
+                            media: MediaFilter::Photos,
+                            ..Filter::default()
+                        },
+                    )
+                    .map(|sections| sections.iter().map(|section| section.ids.len()).sum())
+                    .map_err(|error| error.to_string())
+            }),
+        ),
+        (
+            "Every folder, videos only".into(),
+            Box::new(|| {
+                library
+                    .continuous_items(
+                        by_name(false),
+                        false,
+                        Filter {
+                            media: MediaFilter::Videos,
+                            ..Filter::default()
+                        },
+                    )
+                    .map(|sections| sections.iter().map(|section| section.ids.len()).sum())
+                    .map_err(|error| error.to_string())
+            }),
+        ),
+        (
+            "Every folder, starred only".into(),
+            Box::new(|| {
+                library
+                    .continuous_items(
+                        by_name(false),
+                        false,
+                        Filter {
+                            starred_only: true,
+                            ..Filter::default()
+                        },
+                    )
+                    .map(|sections| sections.iter().map(|section| section.ids.len()).sum())
+                    .map_err(|error| error.to_string())
+            }),
+        ),
+        (
+            "Every folder, geotagged only".into(),
+            Box::new(|| {
+                library
+                    .continuous_items(
+                        by_name(false),
+                        false,
+                        Filter {
+                            geotagged_only: true,
+                            ..Filter::default()
+                        },
+                    )
+                    .map(|sections| sections.iter().map(|section| section.ids.len()).sum())
+                    .map_err(|error| error.to_string())
+            }),
+        ),
+        (
             "The folder list, with each folder's date".into(),
             Box::new(|| {
                 library
@@ -230,19 +313,19 @@ fn ask(
         slowest_overall = slowest_overall.max(slowest);
     }
 
+    let met = slowest_overall <= PLAN_SECONDS;
+    let words = against_the_plan(target_seconds, met);
     if slowest_overall > target_seconds {
         println!(
-            "FAIL: the slowest answer took {:.1} ms; the target is {:.0} ms.",
-            slowest_overall * 1000.0,
-            target_seconds * 1000.0
+            "FAIL: the slowest answer took {:.1} ms, {words}.",
+            slowest_overall * 1000.0
         );
         passed = false;
     }
     if passed {
         println!(
-            "PASS: slowest answer {:.1} ms against a target of {:.0} ms.",
-            slowest_overall * 1000.0,
-            target_seconds * 1000.0
+            "PASS: slowest answer {:.1} ms, {words}.",
+            slowest_overall * 1000.0
         );
     }
     Ok(passed)

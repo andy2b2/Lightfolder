@@ -5,8 +5,10 @@
 //!                    [--keep-index <new file>]
 //!
 //! Fails if any run is slower than the target (v1 plan, section 17: under 10
-//! seconds for 50,000 files) or finds a different number of files than
-//! expected.
+//! seconds) or finds a different number of files than expected. When this
+//! run is held to a looser limit, the line still says whether 10 seconds
+//! was met. It also prints the index size. The plan's target is under 100 MB,
+//! and a larger index fails the run.
 //!
 //! Each run uses a fresh throwaway index. `--keep-index` saves the last
 //! run's index to a file instead of throwing it away, so the app can be
@@ -23,7 +25,14 @@ struct Run {
     seconds: f64,
     files: u64,
     folders: usize,
+    index_bytes: u64,
 }
+
+/// The plan's target for the first scan. A build machine may be held to a
+/// looser limit at 200,000 files.
+const PLAN_SECONDS: f64 = 10.0;
+/// The plan's target for the index, at either library size.
+const INDEX_LIMIT_BYTES: u64 = 100 * 1_048_576;
 
 fn main() -> ExitCode {
     let mut folder: Option<PathBuf> = None;
@@ -84,11 +93,12 @@ fn main() -> ExitCode {
         match run(&folder, keep) {
             Ok(result) => {
                 println!(
-                    "  Run {number}: {} files in {} folders in {:.2} s ({:.0} files per second)",
+                    "  Run {number}: {} files in {} folders in {:.2} s ({:.0} files per second); index {:.1} MB",
                     result.files,
                     result.folders,
                     result.seconds,
-                    result.files as f64 / result.seconds
+                    result.files as f64 / result.seconds,
+                    result.index_bytes as f64 / 1_048_576.0
                 );
                 results.push(result);
             }
@@ -105,6 +115,8 @@ fn main() -> ExitCode {
 
     let slowest = results.iter().map(|run| run.seconds).fold(0.0, f64::max);
     let files = results[0].files;
+    let index_bytes = results.iter().map(|run| run.index_bytes).fold(0, u64::max);
+    let index_mb = index_bytes as f64 / 1_048_576.0;
     let mut passed = true;
     if results.iter().any(|run| run.files != files) {
         println!("FAIL: the runs did not all find the same number of files.");
@@ -116,17 +128,35 @@ fn main() -> ExitCode {
         println!("FAIL: found {files} files, expected {expect}.");
         passed = false;
     }
+    let time_words = against_the_plan(target_seconds, slowest <= PLAN_SECONDS);
     if slowest > target_seconds {
-        println!("FAIL: the slowest run took {slowest:.2} s; the target is {target_seconds} s.");
+        println!("FAIL: the slowest run took {slowest:.2} s, {time_words}.");
+        passed = false;
+    }
+    if index_bytes > INDEX_LIMIT_BYTES {
+        println!("FAIL: the index is {index_mb:.1} MB; the plan's target is under 100 MB.");
         passed = false;
     }
     if passed {
         println!(
-            "PASS: {files} files, slowest run {slowest:.2} s against a target of {target_seconds} s."
+            "PASS: {files} files, slowest run {slowest:.2} s, {time_words}. The index is {index_mb:.1} MB against a target of under 100 MB."
         );
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// Says how a scan stands against the plan's 10 seconds when this run was
+/// held to a different limit.
+fn against_the_plan(limit: f64, met: bool) -> String {
+    if (limit - PLAN_SECONDS).abs() < 0.000_001 {
+        format!("against a target of {PLAN_SECONDS:.0} s")
+    } else {
+        format!(
+            "against this run's limit of {limit:.0} s; the plan's target of {PLAN_SECONDS:.0} s was {} on this machine",
+            if met { "met" } else { "NOT met" }
+        )
     }
 }
 
@@ -179,6 +209,7 @@ fn run(folder: &Path, keep_index: Option<&Path>) -> Result<Run, String> {
             seconds,
             files: indexed,
             folders: scanned.folders.len(),
+            index_bytes: 0,
         };
         // Wait for the scan thread to let go, so dropping the library closes
         // the index file before the scratch folder is deleted.
@@ -189,7 +220,8 @@ fn run(folder: &Path, keep_index: Option<&Path>) -> Result<Run, String> {
     })();
 
     // The library is closed by now, so the index is complete in one file.
-    let outcome = outcome.and_then(|run| {
+    let outcome = outcome.and_then(|mut run| {
+        run.index_bytes = index_file_bytes(&scratch.join("index.db"))?;
         if let Some(keep_index) = keep_index {
             if let Some(parent) = keep_index.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -214,4 +246,26 @@ fn run(folder: &Path, keep_index: Option<&Path>) -> Result<Run, String> {
 
     let _ = std::fs::remove_dir_all(&scratch);
     outcome
+}
+
+/// The index file, plus the extra files SQLite uses while it is writing,
+/// if they are still there after the library has closed.
+fn index_file_bytes(path: &Path) -> Result<u64, String> {
+    let mut total = 0_u64;
+    let mut found = false;
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{suffix}", path.display()));
+        match std::fs::metadata(&candidate) {
+            Ok(meta) => {
+                total = total.saturating_add(meta.len());
+                found = true;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !suffix.is_empty() => {}
+            Err(error) => return Err(format!("could not read the index: {error}")),
+        }
+    }
+    if !found {
+        return Err(format!("the index file {} is missing", path.display()));
+    }
+    Ok(total)
 }

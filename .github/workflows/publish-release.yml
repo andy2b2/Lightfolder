@@ -1,0 +1,174 @@
+# Publishes one numbered release:
+#   https://github.com/andy2b2/Lightfolder/releases/tag/v0.1.0
+#   (the tag is whatever version the app is)
+#
+# The files keep the version in the name, Lightfolder_0.1.0_x64-setup.exe
+# and Lightfolder_0.1.0_universal.dmg (v1 plan, section 18). The newest
+# build stays on the latest-build page. This page is that one version.
+#
+# Runs when a version tag is pushed, or when someone starts it by hand
+# from the Actions tab and names the tag. The tag has to be the app's
+# version with a "v" in front, and that commit has to be one the Build
+# workflow already passed for, as a push to main. Tagging does not build
+# the installers again.
+name: Publish a numbered release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The version tag to publish, such as v0.1.0
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Publish the versioned installers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Check out that version
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Require the tag to be the app's version
+        id: version
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${{ github.ref_name }}"
+          fi
+          case "$tag" in
+            v*) ;;
+            *) echo "The tag must start with v, as in v0.1.0. Got: $tag" >&2; exit 1 ;;
+          esac
+          version="${tag#v}"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          package_version="$(sed -n 's/^  "version": "\(.*\)",/\1/p' package.json | head -n 1)"
+          if [ -z "$cargo_version" ] || [ "$version" != "$cargo_version" ]; then
+            echo "The tag is $tag, but src-tauri/Cargo.toml says $cargo_version." >&2
+            exit 1
+          fi
+          if [ "$package_version" != "$cargo_version" ]; then
+            echo "package.json says $package_version, but the app says $cargo_version." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "This is Lightfolder $version"
+
+      - name: Find the Build of this commit that passed on main
+        id: build
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          run_id="$(gh api "repos/$GH_REPO/actions/workflows/build.yml/runs?head_sha=$sha&status=success&per_page=20" \
+            --jq '[.workflow_runs[] | select(.event=="push" and .head_branch=="main")][0].id')"
+          if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
+            echo "No successful Build of main was found for $sha." >&2
+            echo "Push the commit to main, let Build pass, then tag that commit." >&2
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          echo "Publishing build $run_id of $sha"
+
+      - name: Fetch the two installers from that build
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          fetch() {
+            # $1: how the installer's name ends. The file keeps the name
+            # the build gave it, which includes the version.
+            local name id
+            name="$(gh api "repos/$GH_REPO/actions/runs/${{ steps.build.outputs.run_id }}/artifacts" \
+              --jq "[.artifacts[] | select(.name | endswith(\"$1\"))][0].name")"
+            id="$(gh api "repos/$GH_REPO/actions/runs/${{ steps.build.outputs.run_id }}/artifacts" \
+              --jq "[.artifacts[] | select(.name | endswith(\"$1\"))][0].id")"
+            if [ -z "$name" ] || [ "$name" = "null" ] || [ -z "$id" ] || [ "$id" = "null" ]; then
+              echo "The build has no file ending in $1." >&2
+              exit 1
+            fi
+            case "$name" in
+              "Lightfolder_${version}_"*) ;;
+              *) echo "Expected a file named Lightfolder_${version}_…, got $name." >&2; exit 1 ;;
+            esac
+            gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$name"
+            echo "$name" >> "$RUNNER_TEMP/installer-names"
+            ls -l "$name"
+          }
+          fetch "-setup.exe"
+          fetch ".dmg"
+          windows="$(grep -- '-setup.exe$' "$RUNNER_TEMP/installer-names")"
+          mac="$(grep -- '\.dmg$' "$RUNNER_TEMP/installer-names")"
+          # A Windows program starts with the letters MZ. A Mac disk image
+          # ends with a block that starts with "koly". Anything else means
+          # the download went wrong, and must not reach the page.
+          [ "$(head -c 2 "$windows")" = "MZ" ] || { echo "$windows is not a Windows program." >&2; exit 1; }
+          [ "$(tail -c 512 "$mac" | head -c 4)" = "koly" ] || { echo "$mac is not a Mac disk image." >&2; exit 1; }
+          echo "windows=$windows" >> "$GITHUB_ENV"
+          echo "mac=$mac" >> "$GITHUB_ENV"
+
+      - name: Write the text for the release page
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          tag="${{ steps.version.outputs.tag }}"
+          sha="$(git rev-parse HEAD)"
+          cat > notes.md <<EOF
+          Lightfolder ${version}.
+
+          | Your computer | File to download |
+          |---|---|
+          | Windows 10 or 11 | \`${windows}\` |
+          | Mac (macOS 12 or later, Apple Silicon or Intel) | \`${mac}\` |
+
+          Both files are listed under **Assets** below. No GitHub account is needed.
+
+          The newest build, replaced whenever \`main\` changes, stays at https://github.com/${GH_REPO}/releases/tag/latest-build. This page is version ${version} only.
+
+          The installers are not signed yet, so Windows and macOS each show a warning the first time. The [README](https://github.com/${GH_REPO}#2-install-and-open-it) explains how to get past it.
+
+          Built from commit [\`${sha:0:7}\`](https://github.com/${GH_REPO}/commit/${sha}) by [this build](https://github.com/${GH_REPO}/actions/runs/${{ steps.build.outputs.run_id }}).
+          EOF
+          cat notes.md
+
+      - name: Put the files on the release page
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          version="${{ steps.version.outputs.version }}"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            gh release upload "$tag" "$windows" "$mac" --clobber
+            gh release edit "$tag" --title "Lightfolder $version" --notes-file notes.md
+          else
+            gh release create "$tag" "$windows" "$mac" \
+              --title "Lightfolder $version" --notes-file notes.md --verify-tag
+          fi
+          {
+            echo "### Published"
+            echo "- Page: https://github.com/$GH_REPO/releases/tag/$tag"
+            echo "- Windows: https://github.com/$GH_REPO/releases/download/$tag/$windows"
+            echo "- Mac: https://github.com/$GH_REPO/releases/download/$tag/$mac"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check that both files download without signing in
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          for file in "$windows" "$mac"; do
+            url="https://github.com/$GH_REPO/releases/download/$tag/$file"
+            curl --fail --silent --show-error --location --retry 5 --retry-delay 5 --retry-all-errors \
+              --output "check-$file" "$url"
+            cmp "$file" "check-$file"
+            echo "OK: $url"
+          done

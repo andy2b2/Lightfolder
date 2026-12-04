@@ -94,6 +94,8 @@ jobs:
           cat > notes.md <<EOF
           The newest build of Lightfolder, replaced automatically every time the code on \`main\` changes. It is a work in progress, not a finished version.
 
+          A numbered release, when a version tag is published, is a separate page and its file names include the version. This page is always the newest build.
+
           | Your computer | File to download |
           |---|---|
           | Windows 10 or 11 | \`$WINDOWS_FILE\` |
