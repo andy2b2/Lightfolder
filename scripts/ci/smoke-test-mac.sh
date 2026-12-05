@@ -345,8 +345,9 @@ try_the_menu() {
   sleep 2
 
   # What a web browser would do with these: reload, print, find, zoom, back,
-  # and a menu on a right-click away from the tiles. The picture taken
-  # afterwards must show the grid where it was, and nothing else.
+  # and a right-click away from the tiles. That opens the sort orders,
+  # not the web engine's own menu. Escape closes it. The picture is taken
+  # while the sort menu is open.
   "$work/input" click "$across" "$down" key cmd+r key cmd+p key cmd+f key cmd+= key cmd+= key cmd+[ wait 1000 \
     rightclick 0.5 0.975 wait 1500
   picture 6-after-browser-keys-and-a-right-click-off-the-tiles.png
@@ -459,16 +460,65 @@ if [ -n "${GRID_INDEX:-}" ] && [ -n "${GRID_SCREENSHOT_PATH:-}" ]; then
       screencapture -x "$MENU_SCREENSHOTS/after-$pages-pages.png" || true
     fi
     # A round that keeps up costs the web engine 13 to 15 seconds of work
-    # on these machines. When the grid once stopped answering (it was
-    # waiting for a helper program of the web engine that kept closing),
-    # a round cost it under a second, and only a few of the keys arrived.
-    [ "$web_used" -ge 3 ] || fail "Lightfolder did not keep up with the Page Down key: the web engine did only $web_used seconds of work in a round of 500. See the pictures and the lists of threads uploaded by this job."
+    # on these machines. Under 3 seconds means the keys did not arrive.
+    # Return 3 for that, so the caller can open the app once more: a
+    # drawing helper that has just closed leaves the window blank and
+    # does not start answering, while the app itself is still idle.
+    if [ "$web_used" -lt 3 ]; then
+      return 3
+    fi
+  }
+
+  # The web engine's drawing helper closed on one run and the window went
+  # white. The app was idle, and the helper's process was waiting to be
+  # created again, so more keys at that window did nothing. Open the same
+  # library once more. The index and the thumbnail cache are left as they
+  # are.
+  reopen_after_a_stuck_web_engine() {
+    note "The web engine did almost no work, and its drawing helper had stopped. Opening Lightfolder again on the same library, then pressing the keys once more."
+    pkill -x lightfolder || true
+    for _ in $(seq 1 20); do
+      pgrep -x lightfolder >/dev/null || break
+      sleep 1
+    done
+    pgrep -x lightfolder >/dev/null && fail "Lightfolder did not close after its web engine stopped answering."
+    local opened
+    opened=$(python3 -c 'import time; print(time.time())')
+    open "$app"
+    wait_for_window
+    note_window_appeared "$opened" " again after the web engine stopped answering"
+    sleep 5
+    pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself when opened again after the web engine stopped answering."
+  }
+
+  # One round, and if the web engine did no work, one fresh open of the
+  # app and the same round again. Two quiet rounds means the grid has
+  # stopped answering. A Mac that will not press keys returns 2, as before.
+  press_page_down() {
+    local round="$1" status=0
+    round_of_paging "$round" || status=$?
+    if [ "$status" -eq 0 ]; then
+      return 0
+    fi
+    if [ "$status" -ne 3 ]; then
+      return "$status"
+    fi
+    reopen_after_a_stuck_web_engine
+    status=0
+    round_of_paging "$round" || status=$?
+    if [ "$status" -eq 0 ]; then
+      return 0
+    fi
+    if [ "$status" -ne 3 ]; then
+      return "$status"
+    fi
+    fail "Lightfolder did not keep up with the Page Down key: the web engine did almost no work in two rounds of 500, including once after the app was opened again. See the pictures and the lists of threads uploaded by this job."
   }
 
   # In rounds, to show whether memory keeps growing or levels off.
-  if round_of_paging 1; then
+  if press_page_down 1; then
     for round in 2 3 4; do
-      round_of_paging "$round" || fail "Could not press Page Down in round $round."
+      press_page_down "$round" || fail "Could not press Page Down in round $round."
     done
     pgrep -x lightfolder >/dev/null || fail "Lightfolder closed by itself while paging through the grid."
     if pgrep -f 'com[.]apple[.]WebKit[.]GPU' >/dev/null; then
