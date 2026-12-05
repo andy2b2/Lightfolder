@@ -220,7 +220,9 @@ test("a folder that could not be read says why", async () => {
   });
 
   render(<App />);
-  fireEvent.click(await screen.findByRole("button", { name: "Folder manager" }));
+  const openManager = await screen.findByRole("button", { name: "Folder manager" });
+  await waitFor(() => expect(openManager).toBeEnabled());
+  fireEvent.click(openManager);
 
   expect(
     await within(screen.getByRole("dialog", { name: "Folder manager" })).findByRole("alert"),
