@@ -1211,7 +1211,11 @@ mod tests {
             fs::read(tree.scratch.path().join("outside.txt")).unwrap(),
             b"outside"
         );
-        #[cfg(unix)]
+        // Linux puts the bin under XDG_DATA_HOME, which this test points at
+        // a private folder, so the bytes can be found there. macOS uses the
+        // real Trash, and that setting does not change it. The folder being
+        // gone, and the call succeeding, is what shows it was trashed.
+        #[cfg(target_os = "linux")]
         {
             let home = tree.scratch.path().join("trash-home");
             assert!(
