@@ -4,6 +4,11 @@ export interface TileMenuItem {
   label: string;
   /** Shown, but choosing it does nothing. */
   disabled?: boolean;
+  /**
+   * A mark beside this item, for a list of choices where one is in use.
+   * Absent means the item is an ordinary command and has no mark column.
+   */
+  checked?: boolean;
   onChoose: () => void;
   /** A menu that opens beside this item. */
   children?: TileMenuItem[];
@@ -167,7 +172,8 @@ export default function TileMenu({
           className={
             index === active || index === submenu ? "menu-item active" : "menu-item"
           }
-          role="menuitem"
+          role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+          aria-checked={item.checked}
           aria-haspopup={item.children ? "menu" : undefined}
           aria-expanded={item.children ? index === submenu : undefined}
           aria-disabled={unavailable !== null || item.disabled === true}
@@ -181,6 +187,11 @@ export default function TileMenu({
             else choose(item);
           }}
         >
+          {item.checked !== undefined && (
+            <span className="menu-mark" aria-hidden="true">
+              {item.checked ? "✓" : ""}
+            </span>
+          )}
           {item.label}
           {item.children && item.children.length > 0 ? " ›" : ""}
         </div>

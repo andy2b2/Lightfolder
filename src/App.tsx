@@ -339,6 +339,14 @@ function Window({ saved }: { saved: Settings }) {
   const onCloseManager = useCallback(() => setManagerOpen(false), []);
   const onDismissNotice = useCallback(() => setNotice(null), []);
 
+  /** The Sort box and the grid's background menu both come through here. */
+  function chooseSort(key: string) {
+    if (key === sortKey) return;
+    setSortKey(key);
+    setViewId(null);
+    remember("sort", key);
+  }
+
   const filesFoundSoFar = libraryFolders.reduce(
     (count, { scan }) =>
       scan.state === "scanning" ? count + scan.filesFound : count,
@@ -371,11 +379,7 @@ function Window({ saved }: { saved: Settings }) {
           Sort
           <select
             value={sortKey}
-            onChange={(event) => {
-              setSortKey(event.target.value);
-              setViewId(null);
-              remember("sort", event.target.value);
-            }}
+            onChange={(event) => chooseSort(event.target.value)}
           >
             {SORTS.map(({ key, label }) => (
               <option key={key} value={key}>
@@ -585,6 +589,9 @@ function Window({ saved }: { saved: Settings }) {
               jump={jump}
               onFolderAtTop={onFolderAtTop}
               tileSize={tileSize}
+              sorts={SORTS}
+              sortKey={sortKey}
+              onSort={chooseSort}
               selection={selection}
               onSelectionChange={setSelection}
               onNotice={tell}
