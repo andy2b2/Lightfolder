@@ -12,7 +12,7 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import App from "./App";
-import type { ItemProperties, Library } from "./core";
+import { OPEN_FILTER, type ItemProperties, type Library } from "./core";
 import { formatDateTime } from "./format";
 import {
   callsTo,
@@ -337,7 +337,7 @@ test("the app opens sorted by date taken, oldest first", async () => {
   ]);
   expect(callsTo(core, "get_continuous_items")[0]).toEqual([
     "get_continuous_items",
-    { sort: { by: "date", descending: false }, showHidden: false, filter: { media: "all", starredOnly: false, geotaggedOnly: false } },
+    { sort: { by: "date", descending: false }, showHidden: false, filter: OPEN_FILTER },
   ]);
 });
 

@@ -459,18 +459,53 @@ export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
 
 export type MediaChoice = "all" | "photos" | "videos";
 
+/** Landscape, portrait, or square, after the camera's turn. */
+export type ShapeChoice = "any" | "landscape" | "portrait" | "square";
+
 /** What the top bar is narrowing the open view to. */
 export interface ViewFilter {
   media: MediaChoice;
   starredOnly: boolean;
   geotaggedOnly: boolean;
+  /** Inclusive wall-clock milliseconds. Null leaves that end open. */
+  dateFromMs: number | null;
+  dateToMs: number | null;
+  /** Inclusive file size, in bytes. Null leaves that end open. */
+  sizeFrom: number | null;
+  sizeTo: number | null;
+  /** Type-menu ids. Empty means every kind. */
+  kinds: string[];
+  orientation: ShapeChoice;
+  /** A piece of the file name. Empty means every name. */
+  filename: string;
 }
 
 export const OPEN_FILTER: ViewFilter = {
   media: "all",
   starredOnly: false,
   geotaggedOnly: false,
+  dateFromMs: null,
+  dateToMs: null,
+  sizeFrom: null,
+  sizeTo: null,
+  kinds: [],
+  orientation: "any",
+  filename: "",
 };
+
+/** One kind the Type menu can offer. */
+export interface PresentKind {
+  id: string;
+  label: string;
+  count: number;
+}
+
+/** What Type and Size need in order to draw. */
+export interface FilterFacts {
+  kinds: PresentKind[];
+  smallest: number;
+  largest: number;
+}
 
 /** One folder's items inside a continuous list, before the window reorders folders. */
 export interface FolderRun {
@@ -535,6 +570,14 @@ export async function getContinuousItems(
       ? new Uint8Array(answer)
       : Uint8Array.from(answer);
   return decodeContinuous(bytes);
+}
+
+/** The kinds present, and the smallest and largest file. The index only. */
+export function getFilterFacts(
+  showHidden: boolean,
+  filter: ViewFilter,
+): Promise<FilterFacts> {
+  return invoke<FilterFacts>("get_filter_facts", { showHidden, filter });
 }
 
 /**

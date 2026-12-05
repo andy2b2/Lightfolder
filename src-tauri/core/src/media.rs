@@ -147,6 +147,79 @@ pub fn needs_helper(file_name: &str) -> bool {
         || has_extension_in(file_name, HELPER_PHOTO_EXTENSIONS)
 }
 
+/// Extensions that share one name in the Type menu. `.jpg` and `.jpeg` are
+/// both JPEG. Every other extension the app lists is its own kind.
+const KIND_GROUPS: &[(&str, &str, &[&str])] = &[
+    (
+        "jpeg",
+        "JPEG",
+        &["jpg", "jpeg", "jpe", "jfif", "jif", "mpo"],
+    ),
+    ("png", "PNG", &["png", "apng"]),
+    ("gif", "GIF", &["gif"]),
+    ("bmp", "BMP", &["bmp", "dib"]),
+    ("tiff", "TIFF", &["tif", "tiff"]),
+    ("webp", "WebP", &["webp"]),
+    ("heic", "HEIC", &["heic", "heif", "hif", "heics", "heifs"]),
+    ("avif", "AVIF", &["avif", "avifs"]),
+    ("jxl", "JPEG XL", &["jxl"]),
+    ("psd", "Photoshop", &["psd", "psb"]),
+    ("svg", "SVG", &["svg"]),
+    ("pdf", "PDF", &["pdf"]),
+    (
+        "jp2",
+        "JPEG 2000",
+        &["jp2", "j2k", "jpf", "jpx", "j2c", "jpc"],
+    ),
+    ("tga", "TGA", &["tga", "icb", "vda", "vst"]),
+];
+
+fn every_extension() -> impl Iterator<Item = &'static str> {
+    COMMON_PHOTO_EXTENSIONS
+        .iter()
+        .chain(HEIF_EXTENSIONS)
+        .chain(OWN_READER_EXTENSIONS)
+        .chain(HELPER_PHOTO_EXTENSIONS)
+        .chain(RAW_EXTENSIONS)
+        .chain(VIDEO_EXTENSIONS)
+        .copied()
+}
+
+/// The Type menu's id and label for a lower-case extension, if the app
+/// lists that extension. Grouped names (JPEG, HEIC) win over the raw ending.
+pub fn kind_of_extension(extension: &str) -> Option<(String, String)> {
+    let extension = extension.to_ascii_lowercase();
+    if let Some((id, label, _)) = KIND_GROUPS
+        .iter()
+        .find(|(_, _, extensions)| extensions.contains(&extension.as_str()))
+    {
+        return Some(((*id).to_owned(), (*label).to_owned()));
+    }
+    every_extension()
+        .find(|listed| *listed == extension)
+        .map(|listed| (listed.to_owned(), listed.to_ascii_uppercase()))
+}
+
+/// The extensions a Type-menu id covers. An unknown id covers nothing.
+/// A grouped id (JPEG) covers every ending in that group. A single ending
+/// that belongs to a group is treated as the group, so `jpg` and `jpeg`
+/// cannot be asked for separately.
+pub fn extensions_for_kind(id: &str) -> Option<Vec<&'static str>> {
+    if let Some((_, _, extensions)) = KIND_GROUPS.iter().find(|(kind_id, _, _)| *kind_id == id) {
+        return Some(extensions.to_vec());
+    }
+    let extension = id.to_ascii_lowercase();
+    if let Some((_, _, extensions)) = KIND_GROUPS
+        .iter()
+        .find(|(_, _, extensions)| extensions.contains(&extension.as_str()))
+    {
+        return Some(extensions.to_vec());
+    }
+    every_extension()
+        .find(|listed| *listed == extension)
+        .map(|listed| vec![listed])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +293,37 @@ mod tests {
         ] {
             assert_eq!(media_kind(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn groups_the_endings_people_treat_as_one_kind() {
+        assert_eq!(
+            kind_of_extension("JPG").unwrap(),
+            ("jpeg".to_owned(), "JPEG".to_owned())
+        );
+        assert_eq!(
+            kind_of_extension("heif").unwrap(),
+            ("heic".to_owned(), "HEIC".to_owned())
+        );
+        assert_eq!(
+            kind_of_extension("cr2").unwrap(),
+            ("cr2".to_owned(), "CR2".to_owned())
+        );
+        assert_eq!(
+            kind_of_extension("mp4").unwrap(),
+            ("mp4".to_owned(), "MP4".to_owned())
+        );
+        assert!(kind_of_extension("ts").is_none());
+        assert_eq!(
+            extensions_for_kind("jpeg").unwrap(),
+            vec!["jpg", "jpeg", "jpe", "jfif", "jif", "mpo"]
+        );
+        assert_eq!(
+            extensions_for_kind("jpg").unwrap(),
+            extensions_for_kind("jpeg").unwrap()
+        );
+        assert!(extensions_for_kind("ts").is_none());
+        assert!(extensions_for_kind("jpeg;drop").is_none());
     }
 
     #[test]
