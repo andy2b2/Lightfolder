@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import type { LibraryFolder } from "./core";
+import { useEffect, useRef, useState } from "react";
+import type { ChildFolder, LibraryFolder } from "./core";
 import { countOf, formatCount } from "./format";
 
 interface FolderManagerProps {
@@ -15,6 +15,14 @@ interface FolderManagerProps {
   onRescan: (folder: LibraryFolder) => void;
   onRemove: (folder: LibraryFolder) => void;
   onDismissNotice: () => void;
+  /** The folders directly inside an added folder. `relPath` is empty at the top. */
+  onListChildren: (folder: LibraryFolder, relPath: string) => Promise<ChildFolder[]>;
+  /** Include a folder, or leave it and everything inside it out. Nothing on disk changes. */
+  onSetIncluded: (
+    folder: LibraryFolder,
+    relPath: string,
+    included: boolean,
+  ) => Promise<void>;
 }
 
 /**
@@ -88,9 +96,8 @@ function detailsOf(folder: LibraryFolder): { text: string; alert: boolean }[] {
 }
 
 /**
- * The list of every folder that was added. The sidebar still has the same
- * controls on each folder; this is the place that shows all of them at once,
- * and whether each one is watched or was added once.
+ * The list of every folder that was added, and the folders inside each one.
+ * Watch, rescan, and remove live here, not in the list on the left.
  */
 export default function FolderManager({
   folders,
@@ -103,6 +110,8 @@ export default function FolderManager({
   onRescan,
   onRemove,
   onDismissNotice,
+  onListChildren,
+  onSetIncluded,
 }: FolderManagerProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const focused = useRef(false);
@@ -132,10 +141,14 @@ export default function FolderManager({
       >
         <h2 id="folder-manager-title">Folder manager</h2>
         <p>
-          Every folder you added is listed here. <strong>Watch always</strong>{" "}
-          keeps it up to date. <strong>Scan once</strong> means it was added
-          once, and is checked again only when you ask. Removing a folder
-          forgets it here and does not delete anything on disk.
+          Every folder you added is listed here, with the folders inside it.
+          Those start included. Clear a box to leave that folder, and
+          everything inside it, out. Nothing on disk is deleted, and listing
+          the folders does not download a file that is only online.{" "}
+          <strong>Watch always</strong> keeps an added folder up to date.{" "}
+          <strong>Scan once</strong> means it was added once, and is checked
+          again only when you ask. Removing a folder forgets it here and does
+          not delete anything on disk.
         </p>
         {notice && (
           <p className="manager-notice" role="status">
@@ -229,6 +242,13 @@ export default function FolderManager({
                         Remove
                       </button>
                     </div>
+                    {!folder.offline && (
+                      <InclusionTree
+                        folder={folder}
+                        onListChildren={onListChildren}
+                        onSetIncluded={onSetIncluded}
+                      />
+                    )}
                   </li>
                 );
               })}
@@ -250,5 +270,203 @@ export default function FolderManager({
         </div>
       </div>
     </div>
+  );
+}
+
+function parentRel(relPath: string): string {
+  const slash = relPath.lastIndexOf("/");
+  return slash === -1 ? "" : relPath.slice(0, slash);
+}
+
+function IncludeBox({
+  name,
+  included,
+  partial,
+  onChange,
+}: {
+  name: string;
+  included: boolean;
+  partial: boolean;
+  onChange: (included: boolean) => void;
+}) {
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (box.current) box.current.indeterminate = partial;
+  }, [partial]);
+  return (
+    <label className="include-box">
+      <input
+        ref={box}
+        type="checkbox"
+        checked={included && !partial}
+        onChange={() => onChange(!included)}
+      />
+      <span>{name}</span>
+    </label>
+  );
+}
+
+/**
+ * The folders inside one that was added. Every one starts included.
+ * Clearing a box leaves that folder, and everything inside it, out.
+ */
+function InclusionTree({
+  folder,
+  onListChildren,
+  onSetIncluded,
+}: {
+  folder: LibraryFolder;
+  onListChildren: (folder: LibraryFolder, relPath: string) => Promise<ChildFolder[]>;
+  onSetIncluded: (
+    folder: LibraryFolder,
+    relPath: string,
+    included: boolean,
+  ) => Promise<void>;
+}) {
+  const [nodes, setNodes] = useState<Record<string, ChildFolder[] | "error">>({});
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    onListChildren(folder, "")
+      .then((children) => {
+        if (!cancelled) setNodes((current) => ({ ...current, "": children }));
+      })
+      .catch(() => {
+        if (!cancelled) setNodes((current) => ({ ...current, "": "error" }));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [folder, onListChildren]);
+
+  async function reload(relPath: string) {
+    const children = await onListChildren(folder, relPath);
+    setNodes((current) => ({ ...current, [relPath]: children }));
+  }
+
+  async function onExpand(relPath: string) {
+    const willOpen = open[relPath] !== true;
+    setOpen((current) => ({ ...current, [relPath]: willOpen }));
+    if (willOpen && nodes[relPath] === undefined) {
+      try {
+        await reload(relPath);
+      } catch {
+        setNodes((current) => ({ ...current, [relPath]: "error" }));
+      }
+    }
+  }
+
+  async function onToggle(relPath: string, included: boolean) {
+    await onSetIncluded(folder, relPath, included);
+    const parent = parentRel(relPath);
+    try {
+      const children = await onListChildren(folder, parent);
+      setNodes((current) => {
+        const next = { ...current };
+        for (const key of Object.keys(next)) {
+          if (key === relPath || key.startsWith(`${relPath}/`)) delete next[key];
+        }
+        next[parent] = children;
+        return next;
+      });
+    } catch {
+      setNodes((current) => ({ ...current, [parent]: "error" }));
+    }
+  }
+
+  const top = nodes[""];
+  if (top === undefined) return null;
+  if (top === "error") {
+    return (
+      <p className="manager-detail warning" role="alert">
+        The folders inside could not be listed.
+      </p>
+    );
+  }
+  if (top.length === 0) return null;
+
+  return (
+    <div role="tree" aria-label={`Folders inside ${folder.name}`}>
+      <InclusionLevel
+        relPath=""
+        level={1}
+        nodes={nodes}
+        open={open}
+        onExpand={(relPath) => void onExpand(relPath)}
+        onToggle={(relPath, included) => void onToggle(relPath, included)}
+      />
+    </div>
+  );
+}
+
+function InclusionLevel({
+  relPath,
+  level,
+  nodes,
+  open,
+  onExpand,
+  onToggle,
+}: {
+  relPath: string;
+  level: number;
+  nodes: Record<string, ChildFolder[] | "error">;
+  open: Record<string, boolean>;
+  onExpand: (relPath: string) => void;
+  onToggle: (relPath: string, included: boolean) => void;
+}) {
+  const children = nodes[relPath];
+  if (!children || children === "error") return null;
+  return (
+    <>
+      {children.map((child) => {
+        const loaded = nodes[child.relPath];
+        const leaf = Array.isArray(loaded) && loaded.length === 0;
+        const expanded = open[child.relPath] === true;
+        return (
+          <div key={child.relPath} role="treeitem" aria-level={level}>
+            <div
+              className="manager-tree-row"
+              style={{ paddingLeft: (level - 1) * 16 }}
+            >
+              {leaf ? (
+                <span className="twist-spacer" />
+              ) : (
+                <button
+                  type="button"
+                  className="twist"
+                  aria-expanded={expanded}
+                  aria-label={`Show the folders inside ${child.name}`}
+                  onClick={() => onExpand(child.relPath)}
+                >
+                  {expanded ? "▾" : "▸"}
+                </button>
+              )}
+              <IncludeBox
+                name={child.name}
+                included={child.included}
+                partial={child.partial}
+                onChange={(included) => onToggle(child.relPath, included)}
+              />
+            </div>
+            {expanded && loaded === "error" && (
+              <p className="manager-detail warning" role="alert">
+                The folders inside could not be listed.
+              </p>
+            )}
+            {expanded && (
+              <InclusionLevel
+                relPath={child.relPath}
+                level={level + 1}
+                nodes={nodes}
+                open={open}
+                onExpand={onExpand}
+                onToggle={onToggle}
+              />
+            )}
+          </div>
+        );
+      })}
+    </>
   );
 }

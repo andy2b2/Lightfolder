@@ -24,7 +24,7 @@ import {
   type TreeRow,
 } from "./folderViews";
 import { droppedFolder, droppedIds, FOLDER_DRAG, isOurDrag } from "./dragging";
-import { countOf, fileManagerName, formatCount } from "./format";
+import { fileManagerName, formatCount } from "./format";
 import { remember } from "./settings";
 
 const LISTINGS: { listing: FolderListing; label: string; title: string }[] = [
@@ -59,9 +59,6 @@ interface FolderListProps {
   startClosed: string[];
   onListing: (listing: FolderListing) => void;
   onOpen: (view: View) => void;
-  onRemove: (libraryFolder: LibraryFolder) => void;
-  onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
-  onRescan: (libraryFolder: LibraryFolder) => void;
   /** Hidden folders stay in the list, dimmed, when this is on. */
   showHidden: boolean;
   onHideFolder: (folderId: number, hidden: boolean) => void;
@@ -92,9 +89,6 @@ export default memo(function FolderList({
   startClosed,
   onListing,
   onOpen,
-  onRemove,
-  onSetWatch,
-  onRescan,
   showHidden,
   onHideFolder,
   onNotice,
@@ -169,9 +163,6 @@ export default memo(function FolderList({
           openFolderId={openFolderId}
           changedFolders={changedFolders}
           onOpen={openFolder}
-          onRemove={onRemove}
-          onSetWatch={onSetWatch}
-          onRescan={onRescan}
           onMenu={openMenu}
           onDropItems={onDropItems}
           onMergeFolder={onMergeFolder}
@@ -179,12 +170,6 @@ export default memo(function FolderList({
       ) : (
         listed.map((libraryFolder) => (
           <section key={libraryFolder.id} aria-label={libraryFolder.name}>
-            <LibraryFolderHeader
-              libraryFolder={libraryFolder}
-              onRemove={onRemove}
-              onSetWatch={onSetWatch}
-              onRescan={onRescan}
-            />
             <FolderTree
               libraryFolder={libraryFolder}
               openFolderId={openFolderId}
@@ -250,9 +235,6 @@ interface FoldersByDateProps {
   openFolderId: number | null;
   changedFolders: ReadonlySet<number>;
   onOpen: (folder: Folder) => void;
-  onRemove: (libraryFolder: LibraryFolder) => void;
-  onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
-  onRescan: (libraryFolder: LibraryFolder) => void;
   onMenu: (folder: Folder, name: string, x: number, y: number) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
   onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
@@ -263,9 +245,6 @@ function FoldersByDate({
   openFolderId,
   changedFolders,
   onOpen,
-  onRemove,
-  onSetWatch,
-  onRescan,
   onMenu,
   onDropItems,
   onMergeFolder,
@@ -273,20 +252,6 @@ function FoldersByDate({
   const groups = useMemo(() => foldersByDate(libraryFolders), [libraryFolders]);
   return (
     <div className="by-date">
-      {/* This list mixes the folders of every library folder, so the
-          library folders themselves, with how their scan is going and the
-          way to remove them, are listed first. */}
-      <section aria-label="Library folders">
-        {libraryFolders.map((libraryFolder) => (
-          <LibraryFolderHeader
-            key={libraryFolder.id}
-            libraryFolder={libraryFolder}
-            onRemove={onRemove}
-            onSetWatch={onSetWatch}
-            onRescan={onRescan}
-          />
-        ))}
-      </section>
       {groups.map(({ year, folders }) => {
         const heading = year === null ? "No date" : String(year);
         return (
@@ -605,117 +570,4 @@ function FolderButton({
       </button>
     </div>
   );
-}
-
-interface LibraryFolderHeaderProps {
-  libraryFolder: LibraryFolder;
-  onRemove: (libraryFolder: LibraryFolder) => void;
-  onSetWatch: (libraryFolder: LibraryFolder, watch: boolean) => void;
-  onRescan: (libraryFolder: LibraryFolder) => void;
-}
-
-function LibraryFolderHeader({
-  libraryFolder,
-  onRemove,
-  onSetWatch,
-  onRescan,
-}: LibraryFolderHeaderProps) {
-  const watch = libraryFolder.watch !== false;
-  return (
-    <>
-      <header className="library-folder">
-        <span className="folder-name" title={libraryFolder.path}>
-          {libraryFolder.name}
-        </span>
-        <span className="folder-count">
-          {formatCount(libraryFolder.itemCount)}
-        </span>
-        <button
-          type="button"
-          className="folder-setting"
-          title={
-            watch
-              ? "Checked again every time Lightfolder starts. Choose this to scan only when asked."
-              : "Checked only when added or when you ask. Choose this to check it every time Lightfolder starts."
-          }
-          aria-pressed={watch}
-          onClick={() => onSetWatch(libraryFolder, !watch)}
-        >
-          {watch ? "Watch always" : "Scan once"}
-        </button>
-        <button
-          type="button"
-          className="folder-setting"
-          onClick={() => onRescan(libraryFolder)}
-        >
-          Rescan now
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          title="Remove from library"
-          aria-label={`Remove ${libraryFolder.name} from library`}
-          onClick={() => onRemove(libraryFolder)}
-        >
-          ×
-        </button>
-      </header>
-      <ScanLine libraryFolder={libraryFolder} />
-    </>
-  );
-}
-
-function ScanLine({ libraryFolder }: { libraryFolder: LibraryFolder }) {
-  const { scan } = libraryFolder;
-  if (scan.state === "scanning") {
-    return (
-      <p className="scan-line">
-        Scanning… {countOf(scan.filesFound, "file", "files")} found
-      </p>
-    );
-  }
-  if (libraryFolder.offline) {
-    return (
-      <p className="scan-line scan-failed" role="alert">
-        Offline. This folder could not be listed, so nothing was removed.
-      </p>
-    );
-  }
-  if (scan.state === "failed") {
-    return (
-      <p className="scan-line scan-failed" role="alert">
-        This folder could not be read. {scan.message}
-      </p>
-    );
-  }
-  if (libraryFolder.itemCount === 0) {
-    return (
-      <>
-        <p className="scan-line">No photos or videos found.</p>
-        {paceNote(libraryFolder)}
-      </>
-    );
-  }
-  return paceNote(libraryFolder);
-}
-
-function paceNote(libraryFolder: LibraryFolder) {
-  if (libraryFolder.watch === false || libraryFolder.offline) {
-    return null;
-  }
-  if (libraryFolder.pace === "timed") {
-    return <p className="scan-line">Checking every 15 minutes.</p>;
-  }
-  if (libraryFolder.pace === "live") {
-    return <p className="scan-line">Watching live.</p>;
-  }
-  if (libraryFolder.marksInIndexOnly) {
-    return (
-      <p className="scan-line">
-        Stars and hidden marks are kept in the index only. This folder could
-        not be written.
-      </p>
-    );
-  }
-  return null;
 }

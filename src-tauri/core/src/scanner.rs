@@ -56,26 +56,32 @@ struct Queue {
 /// Lists `root` and everything below it, calling `on_folder` on the calling
 /// thread for each folder that has photos or videos directly inside.
 ///
-/// Fails only when `root` itself cannot be listed. Setting `cancel` stops the
-/// walk early.
+/// `skip` names a folder, by its path below `root`, that is left out along
+/// with everything inside it. That folder is not listed: listing is the
+/// only look this walk takes, and a skipped folder is not even listed.
+/// Fails only when `root` itself cannot be listed. Setting `cancel` stops
+/// the walk early.
 pub fn scan(
     root: &Path,
     cancel: &AtomicBool,
+    skip: &(dyn Fn(&str) -> bool + Sync),
     mut on_folder: impl FnMut(ScannedFolder),
 ) -> io::Result<ScanSummary> {
     let root_listing = list_folder(root)?;
+    let waiting: VecDeque<Pending> = root_listing
+        .subfolders
+        .into_iter()
+        .filter(|folder| !skip(&folder.name))
+        .map(|folder| Pending {
+            rel_path: folder.name,
+            file_id: folder.file_id,
+        })
+        .collect();
 
     let walk = Walk {
         queue: Mutex::new(Queue {
-            unfinished: root_listing.subfolders.len(),
-            waiting: root_listing
-                .subfolders
-                .into_iter()
-                .map(|folder| Pending {
-                    rel_path: folder.name,
-                    file_id: folder.file_id,
-                })
-                .collect(),
+            unfinished: waiting.len(),
+            waiting,
         }),
         work_available: Condvar::new(),
         unreadable: Mutex::new(0),
@@ -104,7 +110,7 @@ pub fn scan(
         let walk = &walk;
         for _ in 0..workers {
             let found = found.clone();
-            scope.spawn(move || worker(root, cancel, walk, found));
+            scope.spawn(move || worker(root, cancel, skip, walk, found));
         }
         drop(found);
         for folder in results {
@@ -128,7 +134,13 @@ struct Walk {
     failed: Mutex<Vec<String>>,
 }
 
-fn worker(root: &Path, cancel: &AtomicBool, walk: &Walk, found: SyncSender<ScannedFolder>) {
+fn worker(
+    root: &Path,
+    cancel: &AtomicBool,
+    skip: &(dyn Fn(&str) -> bool + Sync),
+    walk: &Walk,
+    found: SyncSender<ScannedFolder>,
+) {
     loop {
         let Pending { rel_path, file_id } = {
             let mut queue = walk.queue.lock().unwrap();
@@ -149,39 +161,52 @@ fn worker(root: &Path, cancel: &AtomicBool, walk: &Walk, found: SyncSender<Scann
             }
         };
 
+        // The folder may have been excluded after it was queued. Leave it
+        // unlisted, so nothing inside it is opened or even named.
         let mut subfolders = Vec::new();
-        match list_folder(&absolute(root, &rel_path)) {
-            Ok(listing) => {
-                subfolders = listing.subfolders;
-                walk.listed.lock().unwrap().push(ListedFolder {
-                    rel_path: rel_path.clone(),
-                    file_id,
-                });
-                if !listing.files.is_empty() {
-                    let scanned = ScannedFolder {
+        if !skip(&rel_path) {
+            match list_folder(&absolute(root, &rel_path)) {
+                Ok(listing) => {
+                    subfolders = listing.subfolders;
+                    walk.listed.lock().unwrap().push(ListedFolder {
                         rel_path: rel_path.clone(),
                         file_id,
-                        files: listing.files,
-                    };
-                    if found.send(scanned).is_err() {
-                        cancel.store(true, Ordering::Relaxed);
+                    });
+                    if !listing.files.is_empty() {
+                        let scanned = ScannedFolder {
+                            rel_path: rel_path.clone(),
+                            file_id,
+                            files: listing.files,
+                        };
+                        if found.send(scanned).is_err() {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
-            }
-            Err(_) => {
-                *walk.unreadable.lock().unwrap() += 1;
-                walk.failed.lock().unwrap().push(rel_path.clone());
+                Err(_) => {
+                    *walk.unreadable.lock().unwrap() += 1;
+                    walk.failed.lock().unwrap().push(rel_path.clone());
+                }
             }
         }
 
+        let children: Vec<Pending> = subfolders
+            .into_iter()
+            .filter_map(|folder| {
+                let rel_path = format!("{rel_path}/{}", folder.name);
+                if skip(&rel_path) {
+                    None
+                } else {
+                    Some(Pending {
+                        rel_path,
+                        file_id: folder.file_id,
+                    })
+                }
+            })
+            .collect();
         let mut queue = walk.queue.lock().unwrap();
-        queue.unfinished = queue.unfinished.saturating_sub(1) + subfolders.len();
-        queue
-            .waiting
-            .extend(subfolders.into_iter().map(|folder| Pending {
-                rel_path: format!("{rel_path}/{}", folder.name),
-                file_id: folder.file_id,
-            }));
+        queue.unfinished = queue.unfinished.saturating_sub(1) + children.len();
+        queue.waiting.extend(children);
         walk.work_available.notify_all();
     }
 }
@@ -201,7 +226,7 @@ mod tests {
 
     fn scan_all(root: &Path) -> (BTreeMap<String, Vec<String>>, ScanSummary) {
         let mut folders = BTreeMap::new();
-        let summary = scan(root, &AtomicBool::new(false), |folder| {
+        let summary = scan(root, &AtomicBool::new(false), &|_| false, |folder| {
             let mut names: Vec<_> = folder.files.into_iter().map(|file| file.name).collect();
             names.sort();
             assert!(folders.insert(folder.rel_path, names).is_none());
@@ -293,6 +318,7 @@ mod tests {
         let outcome = scan(
             &root.path().join("not there"),
             &AtomicBool::new(false),
+            &|_| false,
             |_| {},
         );
         assert!(outcome.is_err());
@@ -307,7 +333,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut seen = 0;
 
-        let summary = scan(root.path(), &cancel, |_| {
+        let summary = scan(root.path(), &cancel, &|_| false, |_| {
             seen += 1;
             cancel.store(true, Ordering::Relaxed);
         })
@@ -315,5 +341,34 @@ mod tests {
 
         assert!(summary.cancelled);
         assert!(seen < 500, "saw all {seen} folders despite cancelling");
+    }
+
+    #[test]
+    fn leaves_out_an_excluded_folder_and_everything_inside_it() {
+        let root = tempfile::tempdir().unwrap();
+        touch(root.path().join("keep/a.jpg"));
+        touch(root.path().join("drop/b.jpg"));
+        touch(root.path().join("drop/nested/c.jpg"));
+
+        let mut folders = BTreeMap::new();
+        let summary = scan(
+            root.path(),
+            &AtomicBool::new(false),
+            &|rel| rel == "drop" || rel.starts_with("drop/"),
+            |folder| {
+                let mut names: Vec<_> = folder.files.into_iter().map(|file| file.name).collect();
+                names.sort();
+                folders.insert(folder.rel_path, names);
+            },
+        )
+        .unwrap();
+
+        assert_eq!(folders.keys().cloned().collect::<Vec<_>>(), vec!["keep"]);
+        assert!(
+            summary
+                .listed
+                .iter()
+                .all(|folder| folder.rel_path != "drop" && !folder.rel_path.starts_with("drop/"))
+        );
     }
 }
