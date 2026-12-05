@@ -16,7 +16,9 @@ use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
 use lightfolder_core::rotate::{RotatePreview, Turn};
 use lightfolder_core::thumbs::{Film, ThumbInfo};
-use lightfolder_core::views::{Filter, ItemDetails, Sort, View, continuous_item_bytes};
+use lightfolder_core::views::{
+    Filter, FilterFacts, ItemDetails, Sort, View, continuous_item_bytes,
+};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{Emitter, State, Window};
@@ -723,6 +725,19 @@ pub fn get_continuous_items(
     Ok(Response::new(
         continuous_item_bytes(&sections).map_err(|error| error.to_string())?,
     ))
+}
+
+/// The kinds present, and the smallest and largest file, for the top bar.
+/// Reads the index only. Runs off the window thread, the same as a view.
+#[tauri::command(async)]
+pub fn get_filter_facts(
+    state: State<'_, AppState>,
+    show_hidden: bool,
+    filter: Option<Filter>,
+) -> Result<FilterFacts, String> {
+    library(&state)?
+        .filter_facts(show_hidden, &filter.unwrap_or_default())
+        .map_err(|error| error.to_string())
 }
 
 /// What the tiles on screen show about their items.

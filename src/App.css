@@ -253,6 +253,109 @@ input[type="range"]::-moz-range-thumb {
   gap: 2px;
 }
 
+.top-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-pop {
+  position: relative;
+}
+
+.filter-panel {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+  max-height: 280px;
+  overflow: auto;
+  padding: 8px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--button-edge-light) var(--button-edge-dark) var(--button-edge-dark)
+    var(--button-edge-light);
+  border-radius: 6px;
+  background: #fff;
+  box-shadow:
+    inset 0 1px 0 #fff,
+    0 2px 8px rgb(0 0 0 / 18%);
+}
+
+.preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.kind-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.size-filter .size-readout {
+  min-width: 7em;
+  color: var(--text-muted);
+}
+
+.size-range {
+  position: relative;
+  width: 140px;
+  height: 18px;
+}
+
+.size-range input[type="range"] {
+  position: absolute;
+  left: 0;
+  width: 140px;
+  pointer-events: none;
+  background: transparent;
+}
+
+.size-range input[type="range"]:focus {
+  z-index: 2;
+}
+
+.size-range input[type="range"]::-webkit-slider-thumb {
+  pointer-events: auto;
+}
+
+.size-range input[type="range"]::-moz-range-thumb {
+  pointer-events: auto;
+}
+
+/* The two tracks sit on the same line. Only the first one is drawn. */
+.size-range input[type="range"]:last-child::-webkit-slider-runnable-track {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.size-range input[type="range"]:last-child::-moz-range-track {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.top-filters input[type="search"],
+.top-filters input[type="date"] {
+  font: inherit;
+  color: var(--text);
+  padding: 4px 8px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: var(--button-edge-light) var(--button-edge-dark) var(--button-edge-dark)
+    var(--button-edge-light);
+  border-radius: 6px;
+  background: #fff;
+}
+
 .workspace {
   flex: 1;
   display: flex;
