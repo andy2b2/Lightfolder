@@ -1177,6 +1177,11 @@ button.link:active:not(:disabled) {
   white-space: nowrap;
 }
 
+.menu-mark {
+  display: inline-block;
+  width: 1.15em;
+}
+
 .menu-item.active {
   background: var(--accent);
   color: var(--accent-text);

@@ -81,6 +81,12 @@ const MOVES: Record<string, Move> = {
   End: "last",
 };
 
+/** One order from the Sort box, in the words the box uses. */
+export interface GridSort {
+  key: string;
+  label: string;
+}
+
 /** Asked for when a folder in the list is clicked, or All photos. */
 export interface GridJump {
   /** Grows by one each time a jump is asked for. 0 means none yet. */
@@ -109,6 +115,12 @@ interface GridProps {
   onFolderAtTop: (folderId: number | null) => void;
   /** The width and height of a tile's picture, in pixels. */
   tileSize: number;
+  /** The Sort box's choices, in the order the box shows them. */
+  sorts: readonly GridSort[];
+  /** Which of `sorts` is in use. */
+  sortKey: string;
+  /** The same change the Sort box makes. */
+  onSort: (key: string) => void;
   selection: Selection;
   onSelectionChange: (selection: Selection) => void;
   /**
@@ -137,14 +149,22 @@ interface GridProps {
   onExport: (ids: number[]) => void;
 }
 
-/** The right-click menu that is open: where, and for which item. */
-interface OpenMenu {
-  x: number;
-  y: number;
-  id: number;
-  /** Several items are selected, this one among them. */
-  several: boolean;
-}
+/** The right-click menu that is open. */
+type OpenMenu =
+  | {
+      kind: "item";
+      x: number;
+      y: number;
+      id: number;
+      /** Several items are selected, this one among them. */
+      several: boolean;
+    }
+  | {
+      /** A right-click on empty space: the Sort box's orders. */
+      kind: "sort";
+      x: number;
+      y: number;
+    };
 
 const ONE_AT_A_TIME = "Open, rename, and show in folder work on one item at a time.";
 
@@ -162,6 +182,9 @@ export default function Grid({
   jump,
   onFolderAtTop,
   tileSize,
+  sorts,
+  sortKey,
+  onSort,
   selection,
   onSelectionChange,
   onNotice,
@@ -353,13 +376,17 @@ export default function Grid({
 
   // A right-click on a tile opens Lightfolder's own menu for that item.
   // Like a file manager, it first selects the tile, unless the tile is
-  // already part of what is selected.
+  // already part of what is selected. A right-click on empty space, a
+  // folder heading, or the gap between tiles opens the sort orders instead,
+  // and does not select or clear anything.
   function onContextMenu(event: MouseEvent<HTMLDivElement>) {
+    const element = event.currentTarget;
     let tile = (event.target as Element).closest<HTMLElement>("[data-index]");
     let { clientX: x, clientY: y } = event;
     if (!tile && event.button !== 2 && selection.cursor !== null) {
       // Asked for with the keyboard's menu key: the menu is for the item
-      // the keyboard is on, and opens on its tile.
+      // the keyboard is on, and opens on its tile. A right-click is never
+      // turned into that menu.
       tile = document.getElementById(`tile-${selection.cursor}`);
       if (tile) {
         const area = tile.getBoundingClientRect();
@@ -367,13 +394,23 @@ export default function Grid({
         y = area.top + area.height / 2;
       }
     }
-    if (!tile) return;
+    if (!tile) {
+      // The scroll bar is not the grid. Leaving its menu alone matches a
+      // press there, which also does not act on the photos.
+      const onScrollbar =
+        event.clientX >= element.getBoundingClientRect().left + element.clientWidth;
+      if (event.button === 2 && !onScrollbar) {
+        event.preventDefault();
+        setMenu({ kind: "sort", x, y });
+      }
+      return;
+    }
     event.preventDefault();
     const index = Number(tile.dataset.index);
     const id = ids[index];
     const selected = selection.ids.has(id);
     if (!selected) onSelectionChange(selectOnly(ids, index));
-    setMenu({ x, y, id, several: selected && selection.ids.size > 1 });
+    setMenu({ kind: "item", x, y, id, several: selected && selection.ids.size > 1 });
   }
 
   const closeMenu = useCallback(() => {
@@ -714,13 +751,27 @@ export default function Grid({
         </div>
       </div>
       {/* Beside the grid, not inside it: a press in the menu is not a press on the grid. */}
-      {menu && (
+      {menu?.kind === "item" && (
         <TileMenu
           x={menu.x}
           y={menu.y}
           items={menuItems(menu.id, menu.several)}
           unavailable={null}
           note={menu.several ? ONE_AT_A_TIME : null}
+          onClose={closeMenu}
+        />
+      )}
+      {menu?.kind === "sort" && (
+        <TileMenu
+          x={menu.x}
+          y={menu.y}
+          label="Sort"
+          items={sorts.map(({ key, label }) => ({
+            label,
+            checked: key === sortKey,
+            onChoose: () => onSort(key),
+          }))}
+          unavailable={null}
           onClose={closeMenu}
         />
       )}

@@ -1343,6 +1343,7 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
   ]);
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
   expect(menu).toHaveFocus();
+  expect(within(menu).queryByRole("menuitemradio")).toBeNull();
 });
 
 test("Open with lists programs for the file, and Copy full path copies its path", async () => {
@@ -1531,10 +1532,107 @@ test("a video's menu says video", async () => {
   expect(menuItem("Save video as…")).toBeInTheDocument();
 });
 
-test("right-clicking beside the tiles opens no menu", async () => {
-  await openSkiing();
+test("right-clicking empty space offers the Sort box's orders", async () => {
+  const { core, grid } = await openApp();
+  fireEvent.mouseDown(tile(3));
 
-  fireEvent.contextMenu(screen.getByRole("listbox"), { button: 2 });
+  const space = grid.querySelector(".grid-space");
+  expect(space).not.toBeNull();
+  // The web engine's own menu does not open.
+  expect(
+    fireEvent.contextMenu(space!, { button: 2, clientX: 12, clientY: 400 }),
+  ).toBe(false);
+
+  const menu = screen.getByRole("menu", { name: "Sort" });
+  const box = screen.getByRole("combobox", { name: "Sort" });
+  const orders = within(box)
+    .getAllByRole("option")
+    .map((option) => option.textContent);
+  expect(
+    within(menu)
+      .getAllByRole("menuitemradio")
+      .map((item) => item.textContent?.replace(/^✓/, "")),
+  ).toEqual(orders);
+  const current = within(box).getByRole("option", { selected: true });
+  expect(
+    within(menu).getByRole("menuitemradio", { name: current.textContent ?? "" }),
+  ).toHaveAttribute("aria-checked", "true");
+  expect(
+    within(menu)
+      .getAllByRole("menuitemradio")
+      .filter((item) => item.getAttribute("aria-checked") === "true"),
+  ).toHaveLength(1);
+  // A background click is not a tile, and it does not offer a new folder.
+  expect(within(menu).queryByRole("menuitem")).toBeNull();
+  expect(menu).not.toHaveTextContent(/folder/i);
+  expect(selectedNames()).toEqual(["IMG_0003.jpg"]);
+
+  fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Name, Z to A" }));
+
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(box).toHaveValue("name-z-a");
+  expect(grid).toHaveFocus();
+  // A sort keeps the selection, and the window stays on that photo, so the
+  // first photo of the new order is above the window until we scroll up.
+  await waitFor(() => expect(selectedNames()).toEqual(["IMG_0003.jpg"]));
+  expect(callsTo(core, "get_continuous_items").at(-1)?.[1]).toMatchObject({
+    sort: { by: "name", descending: true },
+  });
+  scrollTo(grid, 0);
+  await waitFor(() =>
+    expect(tile(1)).toHaveAttribute("aria-label", "MOV_49980.mp4, video"),
+  );
+  expect(tileNames().slice(0, 3)).toEqual([
+    "MOV_49980.mp4, video",
+    "MOV_49970.mp4, video",
+    "MOV_49960.mp4, video",
+  ]);
+  await waitFor(() => {
+    const saved = callsTo(core, "remember_setting").find(
+      ([, args]) => (args as { name: string }).name === "sort",
+    );
+    expect(saved?.[1]).toEqual({ name: "sort", value: '"name-z-a"' });
+  });
+});
+
+test("right-clicking a folder heading offers the sort, not the tile menu", async () => {
+  await openApp();
+
+  fireEvent.contextMenu(screen.getByRole("heading", { name: "Lisbon" }), {
+    button: 2,
+    clientX: 40,
+    clientY: 20,
+  });
+
+  expect(screen.getByRole("menu", { name: "Sort" })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Open" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: /folder/i })).toBeNull();
+});
+
+test("choosing the sort that is already in use leaves the order as it is", async () => {
+  const { core } = await openApp();
+  const before = callsTo(core, "get_continuous_items").length;
+
+  fireEvent.contextMenu(screen.getByRole("listbox").querySelector(".grid-space")!, {
+    button: 2,
+    clientX: 12,
+    clientY: 400,
+  });
+  fireEvent.click(
+    screen.getByRole("menuitemradio", { name: "Date taken, oldest first" }),
+  );
+
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.getByRole("combobox", { name: "Sort" })).toHaveValue("date-oldest");
+  expect(callsTo(core, "get_continuous_items")).toHaveLength(before);
+});
+
+test("a right-click on the scroll bar opens no menu", async () => {
+  const { grid } = await openApp();
+
+  expect(
+    fireEvent.contextMenu(grid, { button: 2, clientX: 800, clientY: 100 }),
+  ).toBe(true);
 
   expect(screen.queryByRole("menu")).toBeNull();
 });
@@ -1729,6 +1827,7 @@ test("the keyboard's menu key opens the menu for the item the keyboard is on", a
 
   expect(menuItem("Save image as…")).toBeInTheDocument();
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
+  expect(screen.queryByRole("menuitemradio")).toBeNull();
 });
 
 test("a click elsewhere closes the menu", async () => {
