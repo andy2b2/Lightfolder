@@ -3,12 +3,117 @@ import {
   getItemDetails,
   onDetailsProgress,
   onThumbnailsChanged,
+  setStarred,
   type ItemDetails,
 } from "./core";
 import type { ItemRange } from "./gridLayout";
 
 /** Details are remembered for about this many items; a few dozen screenfuls. */
 const REMEMBERED = 5_000;
+
+/**
+ * A star the window has just set. The core's answer for a tile is remembered,
+ * and it is not asked again merely because a star changed, so without this
+ * the star would stay as it was until that tile was forgotten. The grid and
+ * the full-window view share it: starring in one shows in the other.
+ */
+interface StarNote {
+  starred: boolean;
+  /** How many stars had been set when this one was. */
+  at: number;
+}
+
+let starNotes = new Map<number, StarNote>();
+let starClock = 0;
+let starVersion = 0;
+const starListeners = new Set<() => void>();
+
+function publishStars() {
+  starVersion += 1;
+  for (const listener of starListeners) listener();
+}
+
+function onStarNotes(listener: () => void): () => void {
+  starListeners.add(listener);
+  return () => {
+    starListeners.delete(listener);
+  };
+}
+
+function starNotesVersion(): number {
+  return starVersion;
+}
+
+function notedStar(id: number): boolean | undefined {
+  return starNotes.get(id)?.starred;
+}
+
+/** Remember a star the window just set, before the core has answered. */
+function noteStars(ids: number[], starred: boolean): number {
+  const at = ++starClock;
+  for (const id of ids) starNotes.set(id, { starred, at });
+  publishStars();
+  return at;
+}
+
+/**
+ * Forget a note from one attempt, and only if a later attempt has not
+ * replaced it. Used when the core refuses that attempt.
+ */
+function dropStarsFrom(ids: number[], at: number) {
+  let changed = false;
+  for (const id of ids) {
+    if (starNotes.get(id)?.at === at) {
+      starNotes.delete(id);
+      changed = true;
+    }
+  }
+  if (changed) publishStars();
+}
+
+/** Drops every star the window has set. Tests start from a clean library. */
+export function forgetStarNotes() {
+  starNotes = new Map();
+  starClock = 0;
+}
+
+/**
+ * An answer asked for after a note was taken already includes that star.
+ * The note can go, so a later change read from the core is not hidden.
+ */
+function takeStarsConfirmedBy(ids: number[], askedAt: number) {
+  for (const id of ids) {
+    const note = starNotes.get(id);
+    if (note !== undefined && note.at <= askedAt) starNotes.delete(id);
+  }
+}
+
+/**
+ * Puts a noted star onto details the core has already sent.
+ * `revision` is the count of star changes, read so a new star redraws a tile
+ * whose details are already remembered.
+ */
+function withStarNote(
+  details: ItemDetails | undefined,
+  revision: number,
+): ItemDetails | undefined {
+  if (details === undefined) return undefined;
+  const starred = revision < 0 ? undefined : notedStar(details.id);
+  if (starred === undefined || details.starred === starred) return details;
+  return { ...details, starred };
+}
+
+/**
+ * Stars or unstars items, and shows that star at once. If the core refuses,
+ * the star goes back to what the core last said.
+ */
+export function starItems(ids: number[], starred: boolean): Promise<void> {
+  const at = noteStars(ids, starred);
+  return setStarred(ids, starred).catch((error: unknown) => {
+    dropStarsFrom(ids, at);
+    throw error;
+  });
+}
 
 /**
  * Fetches details (the name, the kind, and a video's length) for the tiles
@@ -22,6 +127,8 @@ export function useItemDetails(
   const [fetcher] = useState(() => new DetailsFetcher());
   // Re-draws the grid each time a batch of details arrives.
   useSyncExternalStore(fetcher.onArrival, fetcher.arrivals);
+  // Re-draws when a star is set, which does not by itself fetch details again.
+  const starRevision = useSyncExternalStore(onStarNotes, starNotesVersion);
   useEffect(() => fetcher.listen(), [fetcher]);
 
   const { first, end } = range;
@@ -29,7 +136,7 @@ export function useItemDetails(
     fetcher.want(view, { first, end });
   }, [fetcher, view, first, end]);
 
-  return fetcher.detailsOf;
+  return (id: number) => withStarNote(fetcher.detailsOf(id), starRevision);
 }
 
 /**
@@ -100,11 +207,16 @@ class DetailsFetcher {
     if (missing.length === 0) return;
 
     this.asking = true;
+    const askedAt = starClock;
     getItemDetails(missing)
       .then((details) => {
         if (this.known.size + missing.length > REMEMBERED) this.forgetOffScreen();
         for (const id of missing) this.known.set(id, null);
         for (const item of details) this.known.set(item.id, item);
+        takeStarsConfirmedBy(
+          details.map((item) => item.id),
+          askedAt,
+        );
         this.asking = false;
         this.arrived += 1;
         for (const listener of this.listeners) listener();

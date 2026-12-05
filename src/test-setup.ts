@@ -3,12 +3,14 @@ import { cleanup } from "@testing-library/react";
 import { clearMocks } from "@tauri-apps/api/mocks";
 import { afterEach } from "vitest";
 import { forgetUnsavedSettings } from "./settings";
+import { forgetStarNotes } from "./useItemDetails";
 
 afterEach(() => {
   cleanup();
   // A setting changed at the end of one test must not be written during
-  // the next.
+  // the next. A star set in one test must not mark the next test's photos.
   forgetUnsavedSettings();
+  forgetStarNotes();
   clearMocks();
 });
 

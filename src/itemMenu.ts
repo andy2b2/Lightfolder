@@ -10,6 +10,7 @@ import {
 } from "./core";
 import { fileManagerName } from "./format";
 import type { TileMenuItem } from "./TileMenu";
+import { starItems } from "./useItemDetails";
 
 /** What a menu row asks the window to do. The grid and the full view share these. */
 export interface ItemMenuActions {
@@ -47,6 +48,11 @@ export function itemMenuItems(input: {
   /** Programs for Open with, once they have been asked for. Empty until then. */
   programs: OpenWithProgram[];
   onExpandOpenWith: () => void;
+  /**
+   * Every item the row would change is already starred, so the row says
+   * Unstar. Otherwise it says Star and stars each one that is not.
+   */
+  allStarred: boolean;
   actions: ItemMenuActions;
 }): TileMenuItem[] {
   const {
@@ -60,6 +66,7 @@ export function itemMenuItems(input: {
     canSplit,
     programs,
     onExpandOpenWith,
+    allStarred,
     actions,
   } = input;
   const { onNotice } = actions;
@@ -171,6 +178,14 @@ export function itemMenuItems(input: {
     {
       label: "Export…",
       onChoose: () => actions.onExport(chosen),
+    },
+    {
+      // Before Undo. The installer counts downs from the top to reach Save
+      // and Show, and End is Undo. Star sits where neither of those moves.
+      label: allStarred ? "Unstar" : "Star",
+      onChoose: () => {
+        starItems(chosen, !allStarred).catch((error: unknown) => onNotice(String(error)));
+      },
     },
     {
       label: "Undo",
