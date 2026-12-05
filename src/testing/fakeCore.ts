@@ -42,6 +42,8 @@ export interface FakeCore {
   lengthOf: (item: FakeItem) => number | null;
   /** Set to make opening a video fail, with this as the reason. */
   openOriginalProblem: string | null;
+  /** Set to make starring fail, with this as the reason. */
+  starProblem: string | null;
   /**
    * What "Save image as…" comes to: where the copy was saved, `null` if the
    * save dialog was closed, or a sentence saying why it failed. To begin
@@ -194,6 +196,7 @@ export function fakeCore(library: Library): FakeCore {
     thumbStateOf: (item) => (item.kind === "photo" ? "ready" : "unsupported"),
     lengthOf: () => null,
     openOriginalProblem: null,
+    starProblem: null,
     saveCopyOutcome: (item) => ({
       outcome: "saved",
       name: item.name,
@@ -325,6 +328,7 @@ export function fakeCore(library: Library): FakeCore {
                     kind: item.kind,
                     durationMs:
                       item.kind === "video" ? core.lengthOf(item) : null,
+                    starred: item.starred === true,
                   },
                 ]
               : [];
@@ -423,9 +427,17 @@ export function fakeCore(library: Library): FakeCore {
           core.settings[name] = value;
           return null;
         }
+        case "set_starred": {
+          if (core.starProblem !== null) throw core.starProblem;
+          const { ids, starred } = args as { ids: number[]; starred: boolean };
+          for (const id of ids) {
+            const item = currentItems()[id - 1];
+            if (item) item.starred = starred;
+          }
+          return null;
+        }
         case "set_library_folder_watch":
         case "rescan_library_folder":
-        case "set_starred":
         case "set_hidden":
         case "set_folder_hidden":
           return null;

@@ -215,6 +215,12 @@ test("S stars the selection and H hides it", async () => {
   };
   expect(starred.starred).toBe(true);
   expect(starred.ids).toHaveLength(1);
+  expect(selectedNames()[0]).toContain(", starred");
+  expect(
+    tiles()
+      .find((item) => item.getAttribute("aria-selected") === "true")
+      ?.querySelector(".tile-star"),
+  ).not.toBeNull();
   fireEvent.keyDown(grid, { key: "h" });
   expect(
     (callsTo(core, "set_hidden").at(-1)![1] as { hidden: boolean }).hidden,
@@ -1332,6 +1338,7 @@ test("right-clicking the photo in the full view offers the tile menu for that ph
     "Rotate right",
     "Rotate left",
     "Export…",
+    "Star",
     "Undo",
   ]);
   expect(menuItem("Batch rename…")).toHaveAttribute("aria-disabled", "true");
@@ -1523,11 +1530,137 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
     "Rotate right",
     "Rotate left",
     "Export…",
+    "Star",
     "Undo",
   ]);
   expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
   expect(menu).toHaveFocus();
   expect(within(menu).queryByRole("menuitemradio")).toBeNull();
+});
+
+test("a starred photo shows a star, and Star and Unstar in the menu change it", async () => {
+  const core = await openSkiing((prepared) => {
+    const photo = prepared.items().find((item) => item.name === "IMG_0009.jpg");
+    if (photo) photo.starred = true;
+  });
+
+  const starred = screen.getByRole("option", { name: "IMG_0009.jpg, starred" });
+  expect(starred.querySelector(".tile-star")).not.toBeNull();
+
+  rightClick(starred);
+  fireEvent.click(menuItem("Unstar"));
+
+  await waitFor(() =>
+    expect(screen.getByRole("option", { name: "IMG_0009.jpg" })).toBeInTheDocument(),
+  );
+  expect(screen.getByRole("option", { name: "IMG_0009.jpg" }).querySelector(".tile-star")).toBeNull();
+  expect(callsTo(core, "set_starred").at(-1)?.[1]).toEqual({
+    ids: [Number(starred.id.replace("tile-", ""))],
+    starred: false,
+  });
+
+  rightClick(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  fireEvent.click(menuItem("Star"));
+  expect(screen.getByRole("option", { name: "IMG_0009.jpg, starred" }).querySelector(".tile-star")).not.toBeNull();
+  expect(callsTo(core, "set_starred").at(-1)?.[1]).toMatchObject({ starred: true });
+});
+
+test("Star on several selected photos stars each of them", async () => {
+  const core = await openSkiing();
+  const [first, second] = tiles();
+  fireEvent.mouseDown(first);
+  fireEvent.mouseDown(second, { metaKey: true });
+
+  rightClick(second);
+  expect(menuItem("Star")).toBeInTheDocument();
+  fireEvent.click(menuItem("Star"));
+
+  const starred = callsTo(core, "set_starred").at(-1)?.[1] as {
+    ids: number[];
+    starred: boolean;
+  };
+  expect(starred.starred).toBe(true);
+  expect(starred.ids).toHaveLength(2);
+  expect(first).toHaveAttribute("aria-label", expect.stringContaining(", starred"));
+  expect(second).toHaveAttribute("aria-label", expect.stringContaining(", starred"));
+  expect(first.querySelector(".tile-star")).not.toBeNull();
+  expect(second.querySelector(".tile-star")).not.toBeNull();
+
+  rightClick(second);
+  expect(menuItem("Unstar")).toBeInTheDocument();
+});
+
+test("a star the core refuses does not stay on the photo", async () => {
+  await openSkiing((prepared) => {
+    prepared.starProblem = "The index could not be written.";
+  });
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Star"));
+
+  expect(await screen.findByText("The index could not be written.")).toBeInTheDocument();
+  expect(photoTile().querySelector(".tile-star")).toBeNull();
+});
+
+test("the full-window view shows a star, and its menu and Star button use the same star", async () => {
+  const core = await openSkiing();
+  const photo = photoTile();
+  fireEvent.doubleClick(photo);
+
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.querySelector(".viewer-star")).toBeNull();
+  const name = dialog.getAttribute("aria-label") ?? "";
+  expect(name).not.toContain("starred");
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Star" }));
+  expect(dialog.querySelector(".viewer-star")).not.toBeNull();
+  expect(dialog).toHaveAttribute("aria-label", `${name}, starred`);
+  expect(within(dialog).getByRole("button", { name: "Starred" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  expect(
+    fireEvent.contextMenu(dialog.querySelector(".viewer-picture")!, {
+      button: 2,
+      clientX: 400,
+      clientY: 300,
+    }),
+  ).toBe(false);
+  const menu = screen.getByRole("menu");
+  expect(within(menu).getByRole("menuitem", { name: "Unstar" })).toBeInTheDocument();
+  expect(within(menu).getByRole("menuitem", { name: "Open" })).toBeInTheDocument();
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Unstar" }));
+
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(dialog.querySelector(".viewer-star")).toBeNull();
+  expect(dialog).toHaveAttribute("aria-label", name);
+  expect(callsTo(core, "set_starred")).toHaveLength(2);
+
+  fireEvent.keyDown(dialog, { key: "s" });
+  expect(dialog.querySelector(".viewer-star")).not.toBeNull();
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(photo.querySelector(".tile-star")).not.toBeNull();
+  expect(photo).toHaveAttribute("aria-label", "IMG_0009.jpg, starred");
+});
+
+test("a starred photo's thumbnail along the bottom of the full view carries the star", async () => {
+  await openApp();
+  fireEvent.doubleClick(tile(1));
+
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.keyDown(dialog, { key: "s" });
+
+  const cell = dialog.querySelector(".strip-cell.current");
+  expect(cell).not.toBeNull();
+  expect(cell).toHaveAttribute("aria-label", expect.stringContaining(", starred"));
+  expect(cell?.querySelector(".strip-star")).not.toBeNull();
+
+  // The filmstrip is not the photo, so a right-click there opens no menu.
+  fireEvent.contextMenu(cell!, { button: 2, clientX: 40, clientY: 560 });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(cell?.querySelector(".strip-star")).not.toBeNull();
 });
 
 test("Open with lists programs for the file, and Copy full path copies its path", async () => {

@@ -17,7 +17,6 @@ import {
   openOriginal,
   programsFor,
   setHidden,
-  setStarred,
   thumbnailUrl,
   type OpenWithProgram,
   type ThumbState,
@@ -47,8 +46,9 @@ import {
   toggle,
   type Selection,
 } from "./selection";
+import StarBadge from "./StarBadge";
 import { useElementSize } from "./useElementSize";
-import { useItemDetails } from "./useItemDetails";
+import { starItems, useItemDetails } from "./useItemDetails";
 import { useThumbnails } from "./useThumbnails";
 import { itemMenuItems } from "./itemMenu";
 import TileMenu from "./TileMenu";
@@ -438,6 +438,7 @@ export default function Grid({
       canSplit: section !== null && fromHere.length > 0,
       programs: several || programs?.id !== id ? [] : programs.list,
       onExpandOpenWith: () => loadPrograms(id),
+      allStarred: chosen.every((item) => detailsOf(item)?.starred === true),
       actions: {
         onNotice,
         onRename,
@@ -500,9 +501,11 @@ export default function Grid({
     ) {
       event.preventDefault();
       const ids = [...selection.ids];
-      const mark = event.key === "s" ? "starred" : "hidden";
-      const on = ids.some((id) => !detailsOf(id)?.[mark]);
-      const command = event.key === "s" ? setStarred(ids, on) : setHidden(ids, on);
+      const on =
+        event.key === "s"
+          ? ids.some((id) => detailsOf(id)?.starred !== true)
+          : ids.some((id) => !detailsOf(id)?.hidden);
+      const command = event.key === "s" ? starItems(ids, on) : setHidden(ids, on);
       command.catch((error: unknown) => onNotice(String(error)));
       return;
     }
@@ -730,7 +733,8 @@ interface TileProps {
  * still the tile's label, for someone who cannot see the picture, and it
  * is shown in the properties panel. Until the thumbnail arrives, and for
  * files that have none, it is a neutral square
- * of the same size, so nothing ever moves. A video carries a badge in the
+ * of the same size, so nothing ever moves. A starred photo carries a small
+ * gold star in its corner. A video carries a badge in the
  * corner: a play triangle and, once it is known, how long the video lasts.
  * A file that went online only after its thumbnail was made keeps the
  * thumbnail and carries a small cloud in another corner. A file that
@@ -837,11 +841,7 @@ const Tile = memo(function Tile({
             side={pictureSide}
           />
         )}
-        {starred && (
-          <span className="tile-star" aria-hidden="true">
-            ★
-          </span>
-        )}
+        {starred && <StarBadge className="tile-star" />}
         {cloud && (
           <svg className="tile-mark" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M7 18.5h10a4 4 0 0 0 .6-7.96 5.5 5.5 0 0 0-10.6-1.3A4.75 4.75 0 0 0 7 18.5Z" />

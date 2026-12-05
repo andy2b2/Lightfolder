@@ -6,7 +6,6 @@ import {
   openOriginal,
   programsFor,
   setHidden,
-  setStarred,
   thumbnailUrl,
   viewSide,
   viewUrl,
@@ -16,9 +15,10 @@ import {
 } from "./core";
 import type { FolderSpan } from "./gridLayout";
 import { itemMenuItems, type ItemMenuActions } from "./itemMenu";
+import StarBadge from "./StarBadge";
 import TileMenu from "./TileMenu";
 import { useElementSize } from "./useElementSize";
-import { useItemDetails } from "./useItemDetails";
+import { starItems, useItemDetails } from "./useItemDetails";
 import { useThumbnails } from "./useThumbnails";
 
 const STRIP_CELL = 84;
@@ -162,7 +162,7 @@ export default function Viewer({
       event.preventDefault();
       const command =
         event.key === "s"
-          ? setStarred([id], !details?.starred)
+          ? starItems([id], details?.starred !== true)
           : setHidden([id], !details?.hidden);
       command.catch((error: unknown) => onNotice(String(error)));
     }
@@ -205,6 +205,7 @@ export default function Viewer({
           ...sliceFrom(ids, runs, menu.id),
           programs: programs?.id === menu.id ? programs.list : [],
           onExpandOpenWith: () => loadPrograms(menu.id),
+          allStarred: detailsOf(menu.id)?.starred === true,
           actions,
         });
 
@@ -213,6 +214,8 @@ export default function Viewer({
   for (let at = first; at < end; at++) {
     const item = ids[at];
     const itemThumb = thumbOf(item);
+    const itemDetails = detailsOf(item);
+    const itemName = itemDetails?.name;
     cells.push(
       <button
         key={item}
@@ -220,12 +223,19 @@ export default function Viewer({
         className={at === index ? "strip-cell current" : "strip-cell"}
         style={{ left: at * STRIP_CELL }}
         aria-current={at === index ? "true" : undefined}
-        aria-label={detailsOf(item)?.name ?? "Photo"}
+        aria-label={
+          itemName === undefined
+            ? "Photo"
+            : itemDetails?.starred
+              ? `${itemName}, starred`
+              : itemName
+        }
         onClick={() => onIndex(at)}
       >
         {itemThumb && (itemThumb.state === "ready" || itemThumb.state === "readyCloud") && (
           <img alt="" src={thumbnailUrl(item, itemThumb.version)} draggable={false} />
         )}
+        {itemDetails?.starred === true && <StarBadge className="strip-star" />}
       </button>,
     );
   }
@@ -235,7 +245,7 @@ export default function Viewer({
       ref={dialog}
       className="viewer"
       role="dialog"
-      aria-label={name || "Photo"}
+      aria-label={name ? (details?.starred ? `${name}, starred` : name) : "Photo"}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       onContextMenu={onContextMenu}
@@ -252,7 +262,7 @@ export default function Viewer({
           type="button"
           aria-pressed={details?.starred === true}
           onClick={() =>
-            setStarred([id], details?.starred !== true).catch((error: unknown) =>
+            starItems([id], details?.starred !== true).catch((error: unknown) =>
               onNotice(String(error)),
             )
           }
@@ -305,6 +315,7 @@ export default function Viewer({
           ‹
         </button>
         <div className="viewer-picture">
+          {details?.starred === true && <StarBadge className="viewer-star" />}
           {video ? (
             <>
               {blocked && <p className="viewer-note">{noteFor(thumb?.state)}</p>}
