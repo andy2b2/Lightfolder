@@ -1,6 +1,7 @@
 //! The Lightfolder app: the window, and the bridge between it and the core.
 //! The index and the scanner live in the `lightfolder-core` crate (`core/`).
 
+mod clipboard;
 mod commands;
 mod reveal;
 
@@ -132,6 +133,7 @@ pub fn run() {
             commands::programs_for_item,
             commands::open_with_program,
             commands::item_path,
+            commands::copy_item,
             commands::open_web_page,
             commands::save_copy,
             commands::save_selected,

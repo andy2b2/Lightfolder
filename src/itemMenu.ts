@@ -1,5 +1,6 @@
 import {
   copyFullPath,
+  copyItem,
   openOriginal,
   openWith,
   openWithProgram,
@@ -153,6 +154,18 @@ export function itemMenuItems(input: {
       onChoose: () => {
         copyFullPath(id)
           .then(() => onNotice("Copied the path."))
+          .catch((error) => onNotice(String(error)));
+      },
+    },
+    {
+      // After Copy full path, and before Delete. The installer counts downs
+      // from the top to reach Save and Show in Explorer or Finder, and End
+      // is Undo. Copy sits where neither of those moves.
+      label: "Copy",
+      disabled: several,
+      onChoose: () => {
+        copyItem(id)
+          .then((message) => onNotice(message))
           .catch((error) => onNotice(String(error)));
       },
     },
