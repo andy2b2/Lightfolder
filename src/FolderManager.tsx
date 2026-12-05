@@ -88,9 +88,9 @@ function detailsOf(folder: LibraryFolder): { text: string; alert: boolean }[] {
 }
 
 /**
- * The list of every folder that was added. The sidebar still has the same
- * controls on each folder; this is the place that shows all of them at once,
- * and whether each one is watched or was added once.
+ * The list of every folder that was added. Adding, removing, watching,
+ * rescanning, and each folder's status live only here. The list on the left
+ * is navigation: All photos, By date or Tree, and the folders that hold photos.
  */
 export default function FolderManager({
   folders,

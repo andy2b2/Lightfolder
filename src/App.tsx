@@ -488,9 +488,6 @@ function Window({ saved }: { saved: Settings }) {
             startClosed={saved.closedFolders}
             onListing={onListing}
             onOpen={onOpenView}
-            onRemove={setRemoving}
-            onSetWatch={onSetWatch}
-            onRescan={onRescan}
             showHidden={showHidden}
             onNotice={tell}
             onHideFolder={(folderId, hidden) => {

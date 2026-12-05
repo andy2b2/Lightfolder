@@ -122,11 +122,12 @@ test("lists every added folder and says which are watched and which were added o
     within(manager).getByRole("listitem", { name: "Broken, Added once" }),
   ).toHaveTextContent("This folder could not be read. The device is not ready.");
 
-  // The list on the left still has the same controls.
+  // Watch, rescan, remove, and status stay in this window.
   const sidebar = screen.getByRole("navigation", { name: "Folders" });
-  expect(
-    within(sidebar).getAllByRole("button", { name: "Rescan now" }),
-  ).toHaveLength(5);
+  expect(within(sidebar).queryByRole("button", { name: "Rescan now" })).toBeNull();
+  expect(within(sidebar).queryByRole("button", { name: "Watch always" })).toBeNull();
+  expect(within(sidebar).queryByRole("button", { name: /Remove .+ from library/ })).toBeNull();
+  expect(within(sidebar).queryByText(/Watching live/)).toBeNull();
 });
 
 test("watch, rescan, remove, and add are done from the manager", async () => {
