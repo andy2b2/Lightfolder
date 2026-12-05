@@ -503,17 +503,20 @@ test("a watched folder says whether it is live or checked on a timer", async () 
   expect(screen.getByText("Checking every 15 minutes.")).toBeTruthy();
 });
 
-test("a folder's right-click menu shows it in the file manager or hides it, and unhide asks for a PIN", async () => {
+test("a folder's right-click menu shows it in the file manager, hides it, or unhides it with no PIN", async () => {
   const core = fakeCore(library);
   render(<App />);
   const list = await folderList();
   const family = within(list).getByRole("button", { name: /^Family/ });
   expect(list.querySelector(".folder-hide")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Unhide" })).toBeNull();
+  expect(screen.getByRole("checkbox", { name: "Show hidden" })).toBeInTheDocument();
 
   fireEvent.contextMenu(family, { button: 2, clientX: 40, clientY: 80 });
   const menu = screen.getByRole("menu", { name: "For this folder" });
   expect(within(menu).getByRole("menuitem", { name: /Show in/ })).toBeInTheDocument();
   expect(within(menu).getByRole("menuitem", { name: "Hide" })).toBeInTheDocument();
+  expect(within(menu).queryByRole("menuitem", { name: "Unhide" })).toBeNull();
   fireEvent.click(within(menu).getByRole("menuitem", { name: /Show in/ }));
   await waitFor(() => expect(callsTo(core, "show_folder")).toHaveLength(1));
   expect(callsTo(core, "show_folder")[0][1]).toEqual({ folderId: 14 });
@@ -522,7 +525,7 @@ test("a folder's right-click menu shows it in the file manager or hides it, and 
   fireEvent.click(screen.getByRole("menuitem", { name: "Hide" }));
   await waitFor(() => expect(callsTo(core, "set_folder_hidden")).toHaveLength(1));
   expect(callsTo(core, "set_folder_hidden")[0][1]).toEqual({ folderId: 14, hidden: true });
-  expect(screen.queryByRole("dialog", { name: /PIN/ })).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
 
   fireEvent.click(screen.getByRole("checkbox", { name: "Show hidden" }));
   const hidden = {
@@ -538,20 +541,16 @@ test("a folder's right-click menu shows it in the file manager or hides it, and 
   await act(() => emit("library-changed"));
   const hiddenFamily = await within(await folderList()).findByRole("button", { name: /^Family/ });
   fireEvent.contextMenu(hiddenFamily, { button: 2, clientX: 40, clientY: 80 });
-  fireEvent.click(screen.getByRole("menuitem", { name: "Unhide" }));
-  const pin = await screen.findByRole("dialog", { name: "Choose a PIN" });
-  fireEvent.change(within(pin).getByLabelText("PIN"), { target: { value: "1234" } });
-  fireEvent.change(within(pin).getByLabelText("PIN again"), { target: { value: "1234" } });
-  fireEvent.click(within(pin).getByRole("button", { name: "Unhide" }));
+  const hiddenMenu = screen.getByRole("menu", { name: "For this folder" });
+  expect(within(hiddenMenu).queryByRole("menuitem", { name: "Hide" })).toBeNull();
+  fireEvent.click(within(hiddenMenu).getByRole("menuitem", { name: "Unhide" }));
   await waitFor(() => expect(callsTo(core, "set_folder_hidden")).toHaveLength(2));
   expect(callsTo(core, "set_folder_hidden")[1][1]).toEqual({ folderId: 14, hidden: false });
-  const saved = callsTo(core, "remember_setting").find(
-    ([, args]) => (args as { name: string }).name === "hidePin",
-  );
-  const stored = JSON.parse((saved?.[1] as { value: string }).value) as {
-    salt: string;
-    hash: string;
-  };
-  expect(stored.salt.length).toBeGreaterThan(8);
-  expect(stored.hash).toMatch(/^[0-9a-f]{64}$/);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Unhide" })).toBeNull();
+  expect(
+    callsTo(core, "remember_setting").some(
+      ([, args]) => (args as { name: string }).name === "hidePin",
+    ),
+  ).toBe(false);
 });
