@@ -11,8 +11,10 @@ import {
   onDuplicateProgress,
   type DuplicateProgress,
   type DuplicateReport,
+  listChildFolders,
   removeLibraryFolder,
   rescanLibraryFolder,
+  setFolderIncluded,
   undoMove,
   setFolderHidden,
   setLibraryFolderWatch,
@@ -313,6 +315,19 @@ function Window({ saved }: { saved: Settings }) {
       setNotice(`The folder could not be checked. ${String(error)}`),
     );
   }, []);
+  const onListChildren = useCallback(
+    (libraryFolder: LibraryFolder, relPath: string) =>
+      listChildFolders(libraryFolder.id, relPath),
+    [],
+  );
+  const onSetIncluded = useCallback(
+    (libraryFolder: LibraryFolder, relPath: string, included: boolean) =>
+      setFolderIncluded(libraryFolder.id, relPath, included).catch((error) => {
+        setNotice(`That folder could not be changed. ${String(error)}`);
+        throw error;
+      }),
+    [],
+  );
 
   async function onConfirmRemove() {
     if (!removing) return;
@@ -488,9 +503,6 @@ function Window({ saved }: { saved: Settings }) {
             startClosed={saved.closedFolders}
             onListing={onListing}
             onOpen={onOpenView}
-            onRemove={setRemoving}
-            onSetWatch={onSetWatch}
-            onRescan={onRescan}
             showHidden={showHidden}
             onNotice={tell}
             onHideFolder={(folderId, hidden) => {
@@ -844,6 +856,8 @@ function Window({ saved }: { saved: Settings }) {
           onRescan={onRescan}
           onRemove={setRemoving}
           onDismissNotice={onDismissNotice}
+          onListChildren={onListChildren}
+          onSetIncluded={onSetIncluded}
         />
       )}
       {removing && (

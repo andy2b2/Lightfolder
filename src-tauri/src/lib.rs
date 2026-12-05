@@ -99,6 +99,8 @@ pub fn run() {
             commands::get_library,
             commands::add_folder,
             commands::set_library_folder_watch,
+            commands::list_child_folders,
+            commands::set_folder_included,
             commands::rescan_library_folder,
             commands::set_starred,
             commands::set_hidden,

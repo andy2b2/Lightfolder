@@ -86,6 +86,13 @@ export interface FakeCore {
   livePhotos: LivePhotoExport[];
   /** The frame the export window is shown while its slider moves. */
   liveFrame: LiveFrame;
+  /**
+   * Folders directly inside an added folder, keyed by `${id}:${relPath}`.
+   * Empty until a test fills it in. The boxes are worked out from `excluded`.
+   */
+  childFolders: Record<string, { name: string; relPath: string }[]>;
+  /** Folders left out, keyed by the added folder's id. */
+  excluded: Record<number, string[]>;
   /** Every call the UI made, as [command, arguments]. */
   calls: [string, unknown][];
   /** The invented items, for tests that change one. */
@@ -245,6 +252,8 @@ export function fakeCore(library: Library): FakeCore {
       jpeg: "ok",
     },
     calls: [],
+    childFolders: {},
+    excluded: {},
     items: () => currentItems(),
   };
 
@@ -421,6 +430,37 @@ export function fakeCore(library: Library): FakeCore {
         case "remember_setting": {
           const { name, value } = args as { name: string; value: string };
           core.settings[name] = value;
+          return null;
+        }
+        case "list_child_folders": {
+          const { libraryFolderId, relPath } = args as {
+            libraryFolderId: number;
+            relPath: string;
+          };
+          const rows = core.childFolders[`${libraryFolderId}:${relPath}`] ?? [];
+          const excluded = core.excluded[libraryFolderId] ?? [];
+          return rows.map((row) => {
+            const included = !excluded.some(
+              (path) => row.relPath === path || row.relPath.startsWith(`${path}/`),
+            );
+            const partial =
+              included &&
+              excluded.some((path) => path.startsWith(`${row.relPath}/`));
+            return { ...row, included, partial };
+          });
+        }
+        case "set_folder_included": {
+          const { libraryFolderId, relPath, included } = args as {
+            libraryFolderId: number;
+            relPath: string;
+            included: boolean;
+          };
+          const current = core.excluded[libraryFolderId] ?? [];
+          const next = current.filter(
+            (path) => path !== relPath && !path.startsWith(`${relPath}/`),
+          );
+          if (!included) next.push(relPath);
+          core.excluded[libraryFolderId] = next;
           return null;
         }
         case "set_library_folder_watch":

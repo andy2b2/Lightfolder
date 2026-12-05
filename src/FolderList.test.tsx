@@ -81,7 +81,6 @@ test("to begin with, folders are listed by date: grouped by year, newest first",
   expect(listing(list, "By date")).toHaveAttribute("aria-pressed", "true");
   expect(listing(list, "Tree")).toHaveAttribute("aria-pressed", "false");
   expect(groups(list)).toEqual([
-    ["Library folders", []],
     // Folders of both library folders, by their own names.
     ["2021", ["Family11", "Pictures4"]],
     ["2019", ["2019 Lisbon1,100", "Day 240"]],
@@ -96,7 +95,7 @@ test("to begin with, folders are listed by date: grouped by year, newest first",
   ).toHaveTextContent("All photos1,370");
 });
 
-test("by date, each library folder is still there to be removed", async () => {
+test("the list on the left does not carry watch, rescan, or remove", async () => {
   fakeCore({
     ...library,
     libraryFolders: [
@@ -110,22 +109,12 @@ test("by date, each library folder is still there to be removed", async () => {
   render(<App />);
   const list = await folderList();
 
-  const libraryFolders = within(list).getByRole("region", {
-    name: "Library folders",
-  });
-  expect(libraryFolders).toHaveTextContent("Pictures1,360");
-  expect(libraryFolders).toHaveTextContent("Scans10");
-  expect(libraryFolders).toHaveTextContent("Scanning… 10 files found");
-
-  fireEvent.click(
-    within(libraryFolders).getByRole("button", {
-      name: "Remove Scans from library",
-    }),
-  );
-
-  expect(
-    screen.getByRole("dialog", { name: "Remove “Scans” from Lightfolder?" }),
-  ).toBeInTheDocument();
+  expect(within(list).queryByRole("region", { name: "Library folders" })).not.toBeInTheDocument();
+  expect(within(list).queryByRole("button", { name: "Rescan now" })).not.toBeInTheDocument();
+  expect(within(list).queryByRole("button", { name: "Watch always" })).not.toBeInTheDocument();
+  expect(within(list).queryByRole("button", { name: /Remove .* from library/ })).not.toBeInTheDocument();
+  expect(list).not.toHaveTextContent("Scanning…");
+  expect(list).not.toHaveTextContent("Watching live");
 });
 
 test("“Tree” lists folders inside one another, as they are on disk", async () => {
@@ -160,12 +149,12 @@ test("“Tree” lists folders inside one another, as they are on disk", async (
     ["Scans", ["Grandparents10"]],
   ]);
   const pictures = within(list).getByRole("region", { name: "Pictures" });
-  expect(pictures).toHaveTextContent("Pictures1,360");
   expect(
-    within(pictures).getByRole("button", {
+    within(pictures).queryByRole("button", {
       name: "Remove Pictures from library",
     }),
-  ).toBeInTheDocument();
+  ).not.toBeInTheDocument();
+  expect(pictures).not.toHaveTextContent("Watching live");
 });
 
 test("a folder of the tree can be closed and opened again, and stays as it was left", async () => {
@@ -265,7 +254,7 @@ test("folders move to their year as the core reads when their photos were taken"
   render(<App />);
   const list = await folderList();
   await screen.findByText("215 items");
-  expect(groups(list).slice(1)).toEqual([
+  expect(groups(list)).toEqual([
     ["2025", ["2018 Skiing205", "Family10"]],
   ]);
   const asked = callsTo(core, "get_library").length;
@@ -287,7 +276,7 @@ test("folders move to their year as the core reads when their photos were taken"
   await act(() => emit("details-progress", { done: 215, total: 215 }));
 
   await waitFor(() =>
-    expect(groups(list).slice(1)).toEqual([
+    expect(groups(list)).toEqual([
       ["2025", ["Family10"]],
       ["2018", ["2018 Skiing205"]],
     ]),
@@ -334,7 +323,7 @@ test("a folder with no date at all is listed last", async () => {
   render(<App />);
   const list = await folderList();
 
-  expect(groups(list).slice(1)).toEqual([
+  expect(groups(list)).toEqual([
     ["2021", ["Family10"]],
     ["No date", ["Odd5"]],
   ]);
@@ -490,7 +479,7 @@ test("a folder with a new or changed photo is bold until it is opened", async ()
   await waitFor(() => expect(skiing()).not.toHaveAttribute("data-changed"));
 });
 
-test("a watched folder says whether it is live or checked on a timer", async () => {
+test("a watched folder says whether it is live or checked on a timer, in Folder manager", async () => {
   fakeCore({
     ...library,
     libraryFolders: [
@@ -499,8 +488,14 @@ test("a watched folder says whether it is live or checked on a timer", async () 
     ],
   });
   render(<App />);
-  expect(await screen.findByText("Watching live.")).toBeTruthy();
-  expect(screen.getByText("Checking every 15 minutes.")).toBeTruthy();
+  await folderList();
+  fireEvent.click(screen.getByRole("button", { name: "Folder manager" }));
+  const manager = screen.getByRole("dialog", { name: "Folder manager" });
+  expect(within(manager).getByRole("listitem", { name: "Pictures, Watching live" })).toBeInTheDocument();
+  expect(
+    within(manager).getByRole("listitem", { name: "Scans, Checking every 15 minutes" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("navigation", { name: "Folders" })).not.toHaveTextContent("Watching live");
 });
 
 test("a folder's right-click menu shows it in the file manager, hides it, or unhides it with no PIN", async () => {

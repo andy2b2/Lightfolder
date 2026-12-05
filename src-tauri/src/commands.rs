@@ -10,7 +10,7 @@ use lightfolder_core::copy::{self, CopyJob, SaveError};
 use lightfolder_core::delete::{DeleteDone, DeletePreview};
 use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::export::{self};
-use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
+use lightfolder_core::library::{AddOutcome, ChildFolder, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
@@ -140,6 +140,32 @@ pub fn set_library_folder_watch(
 ) -> Result<(), String> {
     library(&state)?
         .set_watch(library_folder_id, watch)
+        .map_err(|error| error.to_string())
+}
+
+/// The folders directly inside an added folder. Names only: no file is opened.
+#[tauri::command]
+pub fn list_child_folders(
+    state: State<'_, AppState>,
+    library_folder_id: i64,
+    rel_path: String,
+) -> Result<Vec<ChildFolder>, String> {
+    library(&state)?
+        .list_child_folders(library_folder_id, &rel_path)
+        .map_err(|error| error.to_string())
+}
+
+/// Includes a folder inside one that was added, or leaves it out.
+/// Leaving it out does not delete or change anything on disk.
+#[tauri::command]
+pub fn set_folder_included(
+    state: State<'_, AppState>,
+    library_folder_id: i64,
+    rel_path: String,
+    included: bool,
+) -> Result<(), String> {
+    library(&state)?
+        .set_included(library_folder_id, &rel_path, included)
         .map_err(|error| error.to_string())
 }
 
