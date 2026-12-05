@@ -10,8 +10,16 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { showFolder, type Folder, type LibraryFolder, type View } from "./core";
-import TileMenu from "./TileMenu";
+import {
+  showFolder,
+  showFolderAt,
+  type Folder,
+  type FolderDeleteTarget,
+  type LibraryFolder,
+  type View,
+} from "./core";
+import FolderDeleteDialog from "./FolderDeleteDialog";
+import TileMenu, { type TileMenuItem } from "./TileMenu";
 import {
   folderTree,
   foldersByDate,
@@ -45,6 +53,22 @@ const TREE_INDENT = 14;
 
 /** How tall every row of the list is, in pixels. `App.css` sets the same. */
 const ROW_HEIGHT = 27;
+
+interface FolderMenuState {
+  x: number;
+  y: number;
+  name: string;
+  /** Null for a folder that only holds other folders. */
+  folder: Folder | null;
+  libraryFolderId: number;
+  relPath: string;
+}
+
+/** The path below an added folder, from the tree row's key. */
+function relFromKey(libraryFolderId: number, key: string): string {
+  const prefix = `${libraryFolderId}/`;
+  return key.startsWith(prefix) ? key.slice(prefix.length) : "";
+}
 
 interface FolderListProps {
   libraryFolders: LibraryFolder[];
@@ -101,9 +125,9 @@ export default memo(function FolderList({
   onDropItems,
   onMergeFolder,
 }: FolderListProps) {
-  const [menu, setMenu] = useState<{ x: number; y: number; folder: Folder; name: string } | null>(
-    null,
-  );
+  const [menu, setMenu] = useState<FolderMenuState | null>(null);
+  /** The folder waiting for a yes before it is deleted from disk. */
+  const [deleting, setDeleting] = useState<FolderDeleteTarget | null>(null);
   // Rows of the tree that have been closed. Everything starts open, the
   // first time.
   const [closed, setClosed] = useState<ReadonlySet<string>>(
@@ -132,8 +156,26 @@ export default memo(function FolderList({
   const choose = (chosen: FolderListing) => {
     onListing(chosen);
   };
-  const openMenu = (folder: Folder, name: string, x: number, y: number) =>
-    setMenu({ folder, name, x, y });
+  const openMenu = (folder: Folder, name: string, x: number, y: number) => {
+    const libraryFolderId =
+      libraryFolders.find((entry) => entry.folders.some((item) => item.id === folder.id))?.id ??
+      0;
+    setMenu({
+      folder,
+      name,
+      x,
+      y,
+      libraryFolderId,
+      relPath: folder.relPath,
+    });
+  };
+  const openBranchMenu = (
+    libraryFolderId: number,
+    relPath: string,
+    name: string,
+    x: number,
+    y: number,
+  ) => setMenu({ folder: null, name, x, y, libraryFolderId, relPath });
 
   return (
     <nav className="folder-list" aria-label="Folders">
@@ -193,6 +235,7 @@ export default memo(function FolderList({
               onOpen={openFolder}
               onToggle={toggle}
               onMenu={openMenu}
+              onBranchMenu={openBranchMenu}
               onDropItems={onDropItems}
               onMergeFolder={onMergeFolder}
             />
@@ -205,45 +248,87 @@ export default memo(function FolderList({
             x={menu.x}
             y={menu.y}
             label="For this folder"
-            items={
-              menu.folder.hidden === true
-                ? [
-                    {
-                      label: `Show in ${fileManagerName()}`,
-                      onChoose: () => {
-                        showFolder(menu.folder.id).catch((error: unknown) =>
-                          onNotice(String(error)),
-                        );
-                      },
-                    },
-                    {
-                      label: "Unhide",
-                      onChoose: () => onHideFolder(menu.folder.id, false),
-                    },
-                  ]
-                : [
-                    {
-                      label: `Show in ${fileManagerName()}`,
-                      onChoose: () => {
-                        showFolder(menu.folder.id).catch((error: unknown) =>
-                          onNotice(String(error)),
-                        );
-                      },
-                    },
-                    {
-                      label: "Hide",
-                      onChoose: () => onHideFolder(menu.folder.id, true),
-                    },
-                  ]
-            }
+            items={folderMenuItems(menu, {
+              onNotice,
+              onHideFolder,
+              onUnhide: (id) => onHideFolder(id, false),
+              onDelete: setDeleting,
+            })}
             unavailable={null}
             onClose={() => setMenu(null)}
+          />,
+          document.body,
+        )}
+      {deleting &&
+        createPortal(
+          <FolderDeleteDialog
+            target={deleting}
+            onCancel={() => setDeleting(null)}
+            onDone={(sentence) => {
+              setDeleting(null);
+              onNotice(sentence);
+            }}
           />,
           document.body,
         )}
     </nav>
   );
 });
+
+/**
+ * Show, then Hide or Unhide, then Delete folder from disk. Delete is last
+ * so it is not the first thing a click lands on. A folder that only holds
+ * other folders has no hide of its own.
+ */
+function folderMenuItems(
+  menu: FolderMenuState,
+  actions: {
+    onNotice: (message: string) => void;
+    onHideFolder: (folderId: number, hidden: boolean) => void;
+    onUnhide: (folderId: number) => void;
+    onDelete: (target: FolderDeleteTarget) => void;
+  },
+): TileMenuItem[] {
+  const folder = menu.folder;
+  const show: TileMenuItem = {
+    label: `Show in ${fileManagerName()}`,
+    onChoose: () => {
+      const shown = folder
+        ? showFolder(folder.id)
+        : showFolderAt(menu.libraryFolderId, menu.relPath);
+      shown.catch((error: unknown) => actions.onNotice(String(error)));
+    },
+  };
+  const remove: TileMenuItem = {
+    label: "Delete folder from disk",
+    onChoose: () => {
+      actions.onDelete(
+        folder
+          ? { folderId: folder.id }
+          : { libraryFolderId: menu.libraryFolderId, relPath: menu.relPath },
+      );
+    },
+  };
+  if (folder === null) return [show, remove];
+  if (folder.hidden === true) {
+    return [
+      show,
+      {
+        label: "Unhide",
+        onChoose: () => actions.onUnhide(folder.id),
+      },
+      remove,
+    ];
+  }
+  return [
+    show,
+    {
+      label: "Hide",
+      onChoose: () => actions.onHideFolder(folder.id, true),
+    },
+    remove,
+  ];
+}
 
 interface FoldersByDateProps {
   libraryFolders: LibraryFolder[];
@@ -320,6 +405,13 @@ interface FolderTreeProps {
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
   onMenu: (folder: Folder, name: string, x: number, y: number) => void;
+  onBranchMenu: (
+    libraryFolderId: number,
+    relPath: string,
+    name: string,
+    x: number,
+    y: number,
+  ) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
   onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
@@ -332,6 +424,7 @@ function FolderTree({
   onOpen,
   onToggle,
   onMenu,
+  onBranchMenu,
   onDropItems,
   onMergeFolder,
 }: FolderTreeProps) {
@@ -352,9 +445,13 @@ function FolderTree({
           changed={
             row.node.folder !== null && changedFolders.has(row.node.folder.id)
           }
+          libraryFolderId={libraryFolder.id}
           onOpen={onOpen}
           onToggle={onToggle}
           onMenu={onMenu}
+          onBranchMenu={(relPath, name, x, y) =>
+            onBranchMenu(libraryFolder.id, relPath, name, x, y)
+          }
           onDropItems={onDropItems}
           onMergeFolder={onMergeFolder}
         />
@@ -364,6 +461,7 @@ function FolderTree({
 }
 
 interface TreeRowContentProps {
+  libraryFolderId: number;
   row: TreeRow;
   /** Whether the folders inside this one are showing. */
   expanded: boolean;
@@ -374,11 +472,13 @@ interface TreeRowContentProps {
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
   onMenu: (folder: Folder, name: string, x: number, y: number) => void;
+  onBranchMenu: (relPath: string, name: string, x: number, y: number) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
   onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
 
 function TreeRowContent({
+  libraryFolderId,
   row: { node, depth },
   expanded,
   open,
@@ -386,6 +486,7 @@ function TreeRowContent({
   onOpen,
   onToggle,
   onMenu,
+  onBranchMenu,
   onDropItems,
   onMergeFolder,
 }: TreeRowContentProps) {
@@ -402,6 +503,16 @@ function TreeRowContent({
         title={node.path}
         aria-expanded={expanded}
         onClick={() => onToggle(node.key)}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onBranchMenu(
+            relFromKey(libraryFolderId, node.key),
+            node.name,
+            event.clientX,
+            event.clientY,
+          );
+        }}
       >
         <span className="tree-arrow" aria-hidden="true">
           {arrow}

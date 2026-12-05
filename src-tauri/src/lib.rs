@@ -110,6 +110,8 @@ pub fn run() {
             commands::commit_rename,
             commands::preview_delete,
             commands::commit_delete,
+            commands::preview_delete_folder,
+            commands::commit_delete_folder,
             commands::find_duplicates,
             commands::cancel_find_duplicates,
             commands::remove_duplicate_copies,

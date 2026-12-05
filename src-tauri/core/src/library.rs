@@ -158,6 +158,18 @@ pub(crate) fn drive_keeps_a_bin(path: &Path) -> bool {
     !watch::is_network(path)
 }
 
+fn folder_ask(
+    folder_id: Option<i64>,
+    library_folder_id: Option<i64>,
+    rel_path: Option<&str>,
+) -> crate::delete::FolderAsk {
+    crate::delete::FolderAsk {
+        folder_id,
+        library_folder_id,
+        rel_path: rel_path.map(str::to_owned),
+    }
+}
+
 impl Library {
     /// Opens the index at `index_path` and carries on with any first scan
     /// that was cut short the last time the app ran.
@@ -723,23 +735,25 @@ impl Library {
     /// Where a folder sits on disk, or `None` when that folder is no longer
     /// in the index. The folder is not opened, and nothing inside it is read.
     pub fn folder_directory(&self, folder_id: i64) -> Result<Option<PathBuf>> {
-        let found: Option<(String, String)> = self.index.read(|connection| {
-            connection
-                .query_row(
-                    "SELECT library_folders.path, folders.rel_path
-                     FROM folders JOIN library_folders
-                       ON library_folders.id = folders.library_folder_id
-                     WHERE folders.id = ?1",
-                    [folder_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-        })?;
-        Ok(found.map(|(root, rel_path)| {
-            let mut path = PathBuf::from(root);
-            path.extend(rel_path.split('/').filter(|part| !part.is_empty()));
-            path
-        }))
+        self.folder_directory_of(Some(folder_id), None, None)
+    }
+
+    /// The same, for a folder that only holds other folders and so has no
+    /// number of its own. `rel_path` is the path below the added folder.
+    pub fn folder_directory_of(
+        &self,
+        folder_id: Option<i64>,
+        library_folder_id: Option<i64>,
+        rel_path: Option<&str>,
+    ) -> Result<Option<PathBuf>> {
+        crate::delete::folder_path(
+            &self.index,
+            &crate::delete::FolderAsk {
+                folder_id,
+                library_folder_id,
+                rel_path: rel_path.map(str::to_owned),
+            },
+        )
     }
 
     /// Hides or shows a folder and everything inside it. Nothing inside a
@@ -903,6 +917,54 @@ impl Library {
         on_progress: impl FnMut(u32, u32, &str),
     ) -> Result<crate::duplicates::DuplicateReport> {
         crate::duplicates::find(&self.index, folder_id, disk, cancel, on_progress)
+    }
+
+    /// The sentence for deleting one folder from disk, before anything changes.
+    /// An online-only file is not opened.
+    pub fn preview_delete_folder(
+        &self,
+        folder_id: Option<i64>,
+        library_folder_id: Option<i64>,
+        rel_path: Option<&str>,
+    ) -> Result<crate::delete::FolderDeletePreview> {
+        crate::delete::preview_folder(
+            &self.index,
+            &folder_ask(folder_id, library_folder_id, rel_path),
+            &drive_keeps_a_bin,
+            &crate::disk::RealDisk,
+        )
+    }
+
+    /// Sends one folder to the Recycle Bin or Trash, then drops it from the
+    /// index. Nothing is removed for good. The added folder itself is also
+    /// taken out of the library, because it is no longer on disk.
+    pub fn commit_delete_folder(
+        &self,
+        folder_id: Option<i64>,
+        library_folder_id: Option<i64>,
+        rel_path: Option<&str>,
+    ) -> Result<crate::delete::DeleteDone> {
+        let commit = crate::delete::commit_folder(
+            &self.index,
+            &folder_ask(folder_id, library_folder_id, rel_path),
+            &drive_keeps_a_bin,
+            &crate::disk::RealDisk,
+        )?;
+        if let Some(id) = commit.take_library {
+            if let Err(error) = self.remove_folder(id) {
+                return Ok(crate::delete::DeleteDone {
+                    deleted: commit.done.deleted,
+                    skipped: commit.done.skipped,
+                    sentence: format!(
+                        "{} Lightfolder could not take it out of the library: {error}",
+                        commit.done.sentence
+                    ),
+                });
+            }
+        } else if commit.changed {
+            (self.on_change)();
+        }
+        Ok(commit.done)
     }
 
     /// Sends the files to the Recycle Bin or Trash, then drops them from the index.
@@ -2553,5 +2615,60 @@ mod tests {
         assert!(fixture.photos.join("2018/Skiing/a.jpg").is_file());
         assert!(!fixture.photos.join("2019/Lisbon/a.jpg").exists());
         let _ = lisbon;
+    }
+
+    #[test]
+    fn deleting_a_folder_from_disk_uses_the_bin_and_forgets_an_added_folder() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let skiing = fs::read(fixture.photos.join("2018/Skiing/d.png")).unwrap();
+
+        let done = crate::delete::in_private_bin(fixture._home.path(), || {
+            library
+                .commit_delete_folder(None, Some(id), Some("2019"))
+                .unwrap()
+        });
+        assert_eq!(done.deleted, 1, "{}", done.sentence);
+        assert!(
+            done.sentence.contains("Recycle Bin or Trash"),
+            "{}",
+            done.sentence
+        );
+        assert!(!fixture.photos.join("2019").exists());
+        assert_eq!(
+            fs::read(fixture.photos.join("2018/Skiing/d.png")).unwrap(),
+            skiing
+        );
+        assert!(fixture.photos.join("top.jpg").is_file());
+        let snapshot = library.snapshot().unwrap();
+        assert!(
+            snapshot.library_folders[0]
+                .folders
+                .iter()
+                .all(|folder| !folder.rel_path.starts_with("2019"))
+        );
+        assert!(
+            snapshot.library_folders[0]
+                .folders
+                .iter()
+                .any(|folder| folder.rel_path == "2018/Skiing")
+        );
+
+        let root = snapshot.library_folders[0]
+            .folders
+            .iter()
+            .find(|folder| folder.rel_path.is_empty())
+            .unwrap()
+            .id;
+        let done = crate::delete::in_private_bin(fixture._home.path(), || {
+            library
+                .commit_delete_folder(Some(root), None, None)
+                .unwrap()
+        });
+        assert_eq!(done.deleted, 1, "{}", done.sentence);
+        assert!(library.snapshot().unwrap().library_folders.is_empty());
+        assert!(!fixture.photos.exists());
     }
 }
