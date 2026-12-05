@@ -50,6 +50,8 @@ export interface FakeCore {
   saveCopyOutcome: (item: FakeItem) => SaveCopyResult | string;
   /** Set to make showing an item in its folder fail, with this as the reason. */
   showInFolderProblem: string | null;
+  /** Set to make Copy fail, with this as the reason. Otherwise it copies. */
+  copyProblem: string | null;
   /**
    * What is remembered about how the window was left, by name. Empty to
    * begin with, as on the first run. What the window asks to be
@@ -200,6 +202,7 @@ export function fakeCore(library: Library): FakeCore {
       folder: "/home/me/Desktop",
     }),
     showInFolderProblem: null,
+    copyProblem: null,
     settings: {},
     settingsProblem: null,
     propertiesOf: (item) => ({
@@ -492,6 +495,9 @@ export function fakeCore(library: Library): FakeCore {
           return null;
         case "item_path":
           return "C:\\Pictures\\Skiing\\IMG_0009.jpg";
+        case "copy_item":
+          if (core.copyProblem !== null) throw core.copyProblem;
+          return "Copied.";
         case "preview_delete":
           return {
             sentence:

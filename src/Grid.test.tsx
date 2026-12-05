@@ -1328,6 +1328,7 @@ test("right-clicking the photo in the full view offers the tile menu for that ph
     "Save image as…",
     "Show in folder",
     "Copy full path",
+    "Copy",
     "Delete",
     "Rotate right",
     "Rotate left",
@@ -1519,6 +1520,7 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
     "Save image as…",
     "Show in folder",
     "Copy full path",
+    "Copy",
     "Delete",
     "Rotate right",
     "Rotate left",
@@ -1934,6 +1936,7 @@ test("with several items selected the menu keeps the selection and its items are
   expect(selectedNames()).toHaveLength(2);
   expect(menuItem("Save the selected as…")).toHaveAttribute("aria-disabled", "false");
   expect(menuItem("Show in folder")).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem(/^Copy$/)).toHaveAttribute("aria-disabled", "true");
   expect(menuItem("Open")).toHaveAttribute("aria-disabled", "true");
   expect(menuItem("Rename…")).toHaveAttribute("aria-disabled", "true");
   expect(menuItem("Batch rename…")).toHaveAttribute("aria-disabled", "false");
@@ -1941,12 +1944,68 @@ test("with several items selected the menu keeps the selection and its items are
     "Open, rename, and show in folder work on one item at a time",
   );
   fireEvent.click(menuItem("Show in folder"));
+  fireEvent.click(menuItem(/^Copy$/));
   fireEvent.click(menuItem("Save the selected as…"));
   await waitFor(() => expect(callsTo(core, "save_selected")).toHaveLength(1));
   const saved = callsTo(core, "save_selected")[0][1] as { ids: number[] };
   expect(saved.ids).toEqual([9, 10]);
   expect(callsTo(core, "show_in_folder")).toHaveLength(0);
+  expect(callsTo(core, "copy_item")).toHaveLength(0);
   expect(await screen.findByText(/Saved 2 in/)).toBeInTheDocument();
+});
+
+test("Copy puts the photo on the clipboard, and says so", async () => {
+  const core = await openSkiing();
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem(/^Copy$/));
+
+  await waitFor(() => expect(callsTo(core, "copy_item")).toHaveLength(1));
+  expect(callsTo(core, "copy_item")[0][1]).toEqual({ id: 9 });
+  expect(await screen.findByText("Copied.")).toBeInTheDocument();
+  expect(callsTo(core, "item_path")).toHaveLength(0);
+});
+
+test("Copy says why a photo could not be copied", async () => {
+  await openSkiing((core) => {
+    core.copyProblem =
+      "IMG_0009.jpg is online only: OneDrive or iCloud keeps it, and it is not on this computer. Lightfolder never downloads a file by itself, so it was not copied.";
+  });
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem(/^Copy$/));
+
+  expect(
+    await screen.findByText(/online only: OneDrive or iCloud keeps it/),
+  ).toBeInTheDocument();
+});
+
+test("right-clicking the full-window photo copies it, and a right-click elsewhere does not", async () => {
+  const core = await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+  const dialog = await screen.findByRole("dialog", { name: "IMG_0009.jpg" });
+
+  fireEvent.contextMenu(screen.getByRole("button", { name: "Back" }), { button: 2 });
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.contextMenu(dialog.querySelector(".filmstrip") as Element, { button: 2 });
+  expect(screen.queryByRole("menu")).toBeNull();
+
+  const picture = dialog.querySelector(".viewer-picture") as Element;
+  expect(fireEvent.contextMenu(picture, { button: 2, clientX: 240, clientY: 180 })).toBe(false);
+  fireEvent.click(within(dialog).getByRole("menuitem", { name: /^Copy$/ }));
+
+  await waitFor(() => expect(callsTo(core, "copy_item")).toHaveLength(1));
+  expect(callsTo(core, "copy_item")[0][1]).toEqual({ id: 9 });
+  expect(await within(dialog).findByText("Copied.")).toBeInTheDocument();
+
+  fireEvent.contextMenu(picture, { button: 2, clientX: 240, clientY: 180 });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+
+  fireEvent.contextMenu(dialog, { button: 0 });
+  expect(within(dialog).getByRole("menuitem", { name: /^Copy$/ })).toBeInTheDocument();
 });
 
 test("right-clicking a tile outside the selection selects that tile alone", async () => {
