@@ -142,6 +142,7 @@ test("removing a folder asks first, says the files stay, and can be cancelled", 
   render(<App />);
   await screen.findByText("51,204 items");
 
+  fireEvent.click(screen.getByRole("button", { name: "Folder manager" }));
   fireEvent.click(
     screen.getByRole("button", { name: "Remove Pictures from library" }),
   );
@@ -154,7 +155,8 @@ test("removing a folder asks first, says the files stay, and can be cancelled", 
 
   fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /Remove/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "Folder manager" })).toBeInTheDocument();
   expect(callsTo(core, "remove_library_folder")).toHaveLength(0);
 });
 
@@ -163,8 +165,10 @@ test("a library folder can be set to scan once, and checked again now", async ()
   render(<App />);
   await screen.findByText("51,204 items");
 
-  fireEvent.click(screen.getByRole("button", { name: "Watch always" }));
-  fireEvent.click(screen.getByRole("button", { name: "Rescan now" }));
+  fireEvent.click(screen.getByRole("button", { name: "Folder manager" }));
+  const manager = screen.getByRole("dialog", { name: "Folder manager" });
+  fireEvent.click(within(manager).getByRole("button", { name: "Scan once" }));
+  fireEvent.click(within(manager).getByRole("button", { name: "Rescan now" }));
 
   await waitFor(() => {
     expect(callsTo(core, "set_library_folder_watch")).toEqual([
@@ -181,6 +185,7 @@ test("confirming removes that folder from the library", async () => {
   render(<App />);
   await screen.findByText("51,204 items");
 
+  fireEvent.click(screen.getByRole("button", { name: "Folder manager" }));
   fireEvent.click(
     screen.getByRole("button", { name: "Remove Pictures from library" }),
   );
@@ -191,7 +196,7 @@ test("confirming removes that folder from the library", async () => {
       ["remove_library_folder", { libraryFolderId: 1 }],
     ]),
   );
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /Remove/ })).not.toBeInTheDocument();
 
   core.library = emptyLibrary;
   await emit("library-changed");
@@ -217,7 +222,16 @@ test("a folder that could not be read says why", async () => {
 
   render(<App />);
 
-  expect(await screen.findByRole("alert")).toHaveTextContent(
+  expect(
+    await screen.findByRole("heading", { name: "No photos or videos here" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("navigation", { name: "Folders" }).querySelector("[role='alert']"),
+  ).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Folder manager" }));
+  const manager = screen.getByRole("dialog", { name: "Folder manager" });
+  expect(within(manager).getByRole("alert")).toHaveTextContent(
     "This folder could not be read. The device is not ready.",
   );
 });
