@@ -554,3 +554,159 @@ test("a folder's right-click menu shows it in the file manager, hides it, or unh
     ),
   ).toBe(false);
 });
+
+async function photoGrid() {
+  const grid = await screen.findByRole("listbox", { name: "Photos and videos" });
+  await waitFor(() =>
+    expect(within(grid).getAllByRole("option").length).toBeGreaterThan(0),
+  );
+  return grid;
+}
+
+test("choosing a photo marks its folder and leaves All photos and the whole scroll", async () => {
+  fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  const grid = await photoGrid();
+
+  fireEvent.mouseDown(within(grid).getAllByRole("option")[0]);
+
+  // Family is the newest folder, so its photo is the first tile.
+  expect(within(list).getByRole("button", { name: /^Family/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(within(list).getByRole("button", { name: /^All photos/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(screen.getByText("1,370 items")).toBeInTheDocument();
+  expect(grid.scrollTop).toBe(0);
+
+  fireEvent.click(listing(list, "Tree"));
+  expect(within(list).getByRole("button", { name: /^Family/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(within(list).getByRole("button", { name: /^All photos/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
+
+test("choosing a photo inside a closed branch opens that branch and marks the folder", async () => {
+  fakeCore({
+    totalItems: 2,
+    libraryFolders: [
+      {
+        id: 1,
+        path: "/Users/me/Pictures",
+        name: "Pictures",
+        itemCount: 2,
+        scan: { state: "done" },
+        folders: [folder(1, "Trips/Secret", 1, 2024), folder(2, "Family", 1, 2020)],
+      },
+    ],
+  });
+  render(<App />);
+  const list = await folderList();
+  fireEvent.click(listing(list, "Tree"));
+  fireEvent.click(within(list).getByRole("button", { name: /Trips/ }));
+  expect(within(list).queryByRole("button", { name: /^Secret/ })).toBeNull();
+
+  const grid = await photoGrid();
+  // Tree order puts Family first and Secret second. Closing Trips hides
+  // Secret in the list only; its photo stays in the scroll.
+  fireEvent.mouseDown(within(grid).getAllByRole("option")[1]);
+
+  expect(within(list).getByRole("button", { name: /^Secret/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(within(list).getByRole("button", { name: /Trips/ })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  expect(screen.getByText("2 items")).toBeInTheDocument();
+  expect(grid.scrollTop).toBe(0);
+});
+
+test("moving to the next photo in the full view marks that photo's folder", async () => {
+  fakeCore({
+    totalItems: 2,
+    libraryFolders: [
+      {
+        id: 1,
+        path: "/Users/me/Pictures",
+        name: "Pictures",
+        itemCount: 2,
+        scan: { state: "done" },
+        folders: [folder(1, "Alpha", 1, 2021), folder(2, "Beta", 1, 2020)],
+      },
+    ],
+  });
+  render(<App />);
+  const list = await folderList();
+  const grid = await photoGrid();
+  fireEvent.mouseDown(within(grid).getAllByRole("option")[0]);
+  fireEvent.keyDown(grid, { key: "Enter" });
+
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+
+  expect(within(list).getByRole("button", { name: /^Beta/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(within(list).getByRole("button", { name: /^All photos/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(screen.getByText("2 items")).toBeInTheDocument();
+  expect(grid.scrollTop).toBe(0);
+});
+
+test("choosing a photo whose folder is out of view scrolls the list to it, by date and as a tree", async () => {
+  layOutSidebar(600, 100);
+  fakeCore(manyFolders(400));
+  render(<App />);
+  const list = await folderList();
+  const sidebar = list.closest<HTMLElement>(".sidebar")!;
+  const grid = await photoGrid();
+
+  fireEvent.mouseDown(within(grid).getAllByRole("option")[0]);
+  expect(sidebar.scrollTop).toBe(0);
+  expect(within(list).getByRole("button", { name: /^Folder 01$/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+
+  // The list was scrolled away from the folders on screen. Choosing one
+  // brings it back, and does not move the grid.
+  sidebar.scrollTop = 5_000;
+  fireEvent.scroll(sidebar);
+  fireEvent.mouseDown(within(grid).getAllByRole("option")[5]);
+  expect(within(list).getByRole("button", { name: /^Folder 51$/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  expect(sidebar.scrollTop).toBeLessThan(500);
+  expect(grid.scrollTop).toBe(0);
+  expect(screen.getByText("400 items")).toBeInTheDocument();
+
+  fireEvent.keyDown(grid, { key: "End" });
+  const last = () => within(list).getByRole("button", { name: /^Folder 3991$/ });
+  await waitFor(() => expect(last()).toHaveAttribute("aria-current", "true"));
+  expect(sidebar.scrollTop).toBeGreaterThan(2_000);
+  expect(within(list).getByRole("button", { name: /^All photos/ })).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+
+  sidebar.scrollTop = 0;
+  fireEvent.scroll(sidebar);
+  fireEvent.click(listing(list, "Tree"));
+  await waitFor(() => expect(last()).toHaveAttribute("aria-current", "true"));
+  expect(sidebar.scrollTop).toBeGreaterThan(2_000);
+  expect(screen.getByText("400 items")).toBeInTheDocument();
+});

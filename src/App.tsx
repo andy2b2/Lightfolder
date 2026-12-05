@@ -211,6 +211,14 @@ function Window({ saved }: { saved: Settings }) {
     );
   }, [loaded, library, listing, showHidden]);
   const ids = ordered?.ids;
+  // The folder of the chosen photo. The list scrolls to it. The grid does
+  // not: All photos and the continuous scroll stay as they are.
+  const selectedFolderId = useMemo(() => {
+    if (!ordered || selection.cursor === null) return null;
+    const index = ordered.ids.indexOf(selection.cursor);
+    if (index < 0) return null;
+    return runAt(ordered.runs, index)?.folderId ?? null;
+  }, [ordered, selection.cursor]);
 
   // Items that have left the view, because their folder was removed, cannot
   // stay selected. Checked once each time the list of items changes.
@@ -483,6 +491,8 @@ function Window({ saved }: { saved: Settings }) {
             libraryFolders={libraryFolders}
             totalItems={library?.totalItems ?? 0}
             view={listView}
+            selectedFolderId={selectedFolderId}
+            selectedId={selection.cursor}
             changedFolders={changedFolders}
             listing={listing}
             startClosed={saved.closedFolders}
@@ -631,7 +641,10 @@ function Window({ saved }: { saved: Settings }) {
             index={viewerIndex}
             runs={ordered.runs}
             folderId={runAt(ordered.runs, viewerIndex)?.folderId ?? null}
-            onIndex={(index) => setViewId(ordered.ids[index])}
+            onIndex={(index) => {
+              setViewId(ordered.ids[index]);
+              setSelection(selectOnly(ordered.ids, index));
+            }}
             onClose={() => {
               const index = ordered.ids.indexOf(viewId);
               if (index >= 0) setSelection(selectOnly(ordered.ids, index));

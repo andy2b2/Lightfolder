@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -16,6 +17,8 @@ import {
   folderTree,
   foldersByDate,
   rowsInView,
+  scrollTopToReveal,
+  treeAncestorKeys,
   treeRows,
   withoutHiddenFolders,
   type FolderListing,
@@ -46,11 +49,30 @@ const TREE_INDENT = 14;
 /** How tall every row of the list is, in pixels. `App.css` sets the same. */
 const ROW_HEIGHT = 27;
 
+/** Remembers which tree rows are closed, dropping folders no longer in the library. */
+function storeClosed(closed: ReadonlySet<string>, libraryFolders: LibraryFolder[]) {
+  const stillThere = new Set(libraryFolders.map(({ id }) => String(id)));
+  remember(
+    "closedFolders",
+    [...closed].filter((key) => stillThere.has(key.split("/", 1)[0])),
+  );
+}
+
 interface FolderListProps {
   libraryFolders: LibraryFolder[];
   totalItems: number;
   /** The view the grid is showing, which is marked in the list. */
   view: View;
+  /**
+   * The folder of the photo that is chosen, also marked. Null when nothing
+   * is chosen. This does not change which folder the grid is resting on.
+   */
+  selectedFolderId: number | null;
+  /**
+   * The chosen photo. A different photo in the same folder still brings
+   * that folder back into view if the list has been scrolled away from it.
+   */
+  selectedId: number | null;
   /** Folders with photos added or changed since they were last opened. */
   changedFolders: ReadonlySet<number>;
   /** How the list is laid out. The grid uses the same order. */
@@ -76,7 +98,9 @@ interface FolderListProps {
 /**
  * The left-hand list: "All photos", then the folders that hold photos or
  * videos, either by date or as a tree. Clicking a folder scrolls the grid
- * to that folder. It does not hide the other folders.
+ * to that folder. It does not hide the other folders. Choosing a photo
+ * scrolls this list so that photo's folder is in view, and marks it. The
+ * grid stays as it is.
  *
  * A library can have thousands of folders, so only the rows in view (and a
  * few either side) are drawn; see `Rows`. And the list is only drawn again
@@ -87,6 +111,8 @@ export default memo(function FolderList({
   libraryFolders,
   totalItems,
   view,
+  selectedFolderId,
+  selectedId,
   changedFolders,
   listing,
   startClosed,
@@ -110,6 +136,32 @@ export default memo(function FolderList({
     () => new Set(startClosed),
   );
 
+  // Opening runs when the chosen photo changes, not when a branch is closed.
+  // Closing the branch of the photo you are on has to stay closed.
+  const openedFor = useRef<number | null>(null);
+  useEffect(() => {
+    if (selectedId === null || selectedFolderId === null) {
+      openedFor.current = selectedId;
+      return;
+    }
+    if (openedFor.current === selectedId) return;
+    let ancestors: string[] | null = null;
+    for (const libraryFolder of libraryFolders) {
+      const folder = libraryFolder.folders.find((item) => item.id === selectedFolderId);
+      if (!folder) continue;
+      ancestors = treeAncestorKeys(libraryFolder.id, folder.relPath);
+      break;
+    }
+    // The folder is not in the library yet. Try again when the list arrives.
+    if (ancestors === null) return;
+    openedFor.current = selectedId;
+    if (ancestors.length === 0 || ancestors.every((key) => !closed.has(key))) return;
+    const next = new Set(closed);
+    for (const key of ancestors) next.delete(key);
+    setClosed(next);
+    storeClosed(next, libraryFolders);
+  }, [selectedId, selectedFolderId, libraryFolders, closed]);
+
   const listed = showHidden ? libraryFolders : withoutHiddenFolders(libraryFolders);
   if (listed.length === 0) return null;
 
@@ -123,11 +175,7 @@ export default memo(function FolderList({
     // Folders of a library folder that has since been removed are let go,
     // so the list does not grow for ever. A key starts with the number of
     // its library folder.
-    const stillThere = new Set(libraryFolders.map(({ id }) => String(id)));
-    remember(
-      "closedFolders",
-      [...next].filter((key) => stillThere.has(key.split("/", 1)[0])),
-    );
+    storeClosed(next, libraryFolders);
   };
   const choose = (chosen: FolderListing) => {
     onListing(chosen);
@@ -167,6 +215,8 @@ export default memo(function FolderList({
         <FoldersByDate
           libraryFolders={listed}
           openFolderId={openFolderId}
+          selectedFolderId={selectedFolderId}
+          selectedId={selectedId}
           changedFolders={changedFolders}
           onOpen={openFolder}
           onRemove={onRemove}
@@ -188,6 +238,8 @@ export default memo(function FolderList({
             <FolderTree
               libraryFolder={libraryFolder}
               openFolderId={openFolderId}
+              selectedFolderId={selectedFolderId}
+              selectedId={selectedId}
               changedFolders={changedFolders}
               closed={closed}
               onOpen={openFolder}
@@ -248,6 +300,8 @@ export default memo(function FolderList({
 interface FoldersByDateProps {
   libraryFolders: LibraryFolder[];
   openFolderId: number | null;
+  selectedFolderId: number | null;
+  selectedId: number | null;
   changedFolders: ReadonlySet<number>;
   onOpen: (folder: Folder) => void;
   onRemove: (libraryFolder: LibraryFolder) => void;
@@ -261,6 +315,8 @@ interface FoldersByDateProps {
 function FoldersByDate({
   libraryFolders,
   openFolderId,
+  selectedFolderId,
+  selectedId,
   changedFolders,
   onOpen,
   onRemove,
@@ -292,11 +348,19 @@ function FoldersByDate({
         return (
           <section key={heading} aria-label={heading}>
             <h2 className="year-heading">{heading}</h2>
-            <Rows rows={folders} keyOf={(listed) => listed.folder.id}>
+            <Rows
+              rows={folders}
+              keyOf={(listed) => listed.folder.id}
+              revealIndex={indexOfId(folders, selectedFolderId, (listed) => listed.folder.id)}
+              revealKey={selectedId}
+            >
               {(listed) => (
                 <FolderButton
                   listed={listed}
-                  open={listed.folder.id === openFolderId}
+                  open={
+                    listed.folder.id === openFolderId ||
+                    listed.folder.id === selectedFolderId
+                  }
                   changed={changedFolders.has(listed.folder.id)}
                   onOpen={onOpen}
                   onMenu={onMenu}
@@ -315,6 +379,8 @@ function FoldersByDate({
 interface FolderTreeProps {
   libraryFolder: LibraryFolder;
   openFolderId: number | null;
+  selectedFolderId: number | null;
+  selectedId: number | null;
   changedFolders: ReadonlySet<number>;
   closed: ReadonlySet<string>;
   onOpen: (folder: Folder) => void;
@@ -327,6 +393,8 @@ interface FolderTreeProps {
 function FolderTree({
   libraryFolder,
   openFolderId,
+  selectedFolderId,
+  selectedId,
   changedFolders,
   closed,
   onOpen,
@@ -343,12 +411,17 @@ function FolderTree({
       rows={rows}
       keyOf={({ node }) => node.key}
       levelOf={({ depth }) => depth + 1}
+      revealIndex={indexOfId(rows, selectedFolderId, (row) => row.node.folder?.id)}
+      revealKey={selectedId}
     >
       {(row) => (
         <TreeRowContent
           row={row}
           expanded={row.node.children.length > 0 && !closed.has(row.node.key)}
-          open={row.node.folder?.id === openFolderId}
+          open={
+            row.node.folder?.id === openFolderId ||
+            row.node.folder?.id === selectedFolderId
+          }
           changed={
             row.node.folder !== null && changedFolders.has(row.node.folder.id)
           }
@@ -443,8 +516,32 @@ interface RowsProps<Row> {
   keyOf: (row: Row) => string | number;
   /** How deep a row is nested, counting from 1, where rows are nested. */
   levelOf?: (row: Row) => number;
+  /**
+   * The row to scroll into view, or null when this list does not hold the
+   * chosen photo's folder. Scrolling the list does not scroll the grid.
+   */
+  revealIndex?: number | null;
+  /** The chosen photo, so a new choice scrolls even when the row is the same. */
+  revealKey?: number | null;
   /** Draws one row. */
   children: (row: Row) => ReactNode;
+}
+
+/** Where `index` sits inside the scrolling list, in pixels from the top of its content. */
+function rowTopInScroller(list: HTMLElement, scroller: HTMLElement, index: number): number {
+  const view = scroller.getBoundingClientRect();
+  return scroller.scrollTop + (list.getBoundingClientRect().top - view.top) + index * ROW_HEIGHT;
+}
+
+/** The row of `folderId`, or null when this list does not hold that folder. */
+function indexOfId<Row>(
+  rows: readonly Row[],
+  folderId: number | null,
+  idOf: (row: Row) => number | null | undefined,
+): number | null {
+  if (folderId === null) return null;
+  const index = rows.findIndex((row) => idOf(row) === folderId);
+  return index < 0 ? null : index;
 }
 
 /**
@@ -452,7 +549,14 @@ interface RowsProps<Row> {
  * in view, and a few either side. A list of thousands of folders drawn in
  * full slowed the whole window down, the grid's scrolling included.
  */
-function Rows<Row>({ rows, keyOf, levelOf, children }: RowsProps<Row>) {
+function Rows<Row>({
+  rows,
+  keyOf,
+  levelOf,
+  revealIndex = null,
+  revealKey = null,
+  children,
+}: RowsProps<Row>) {
   const count = rows.length;
   const list = useRef<HTMLUListElement>(null);
   // Nothing is drawn until the list has looked where it is, which it does
@@ -487,6 +591,25 @@ function Rows<Row>({ rows, keyOf, levelOf, children }: RowsProps<Row>) {
       observer.disconnect();
     };
   }, [look]);
+
+  // After the rows exist, move the list — not the grid — so the chosen
+  // photo's folder is inside the window. A folder already in view stays.
+  useLayoutEffect(() => {
+    if (revealIndex === null) return;
+    const element = list.current;
+    if (!element) return;
+    const scroller = scrollerOf(element);
+    if (!scroller) return;
+    const next = scrollTopToReveal(
+      scroller.scrollTop,
+      scroller.getBoundingClientRect().height,
+      rowTopInScroller(element, scroller, revealIndex),
+      ROW_HEIGHT,
+    );
+    if (next === scroller.scrollTop) return;
+    scroller.scrollTop = next;
+    look();
+  }, [revealIndex, revealKey, look]);
 
   const end = Math.min(range.end, count);
   const first = Math.min(range.first, end);
