@@ -29,6 +29,7 @@ import {
   type ThumbState,
 } from "./core";
 import { ITEM_DRAG } from "./dragging";
+import { fittedInSquare } from "./fitted";
 import { fileManagerName, formatCount, formatDuration } from "./format";
 import {
   contentTop,
@@ -779,8 +780,11 @@ interface TileProps {
  * still the tile's label, for someone who cannot see the picture, and it
  * is shown in the properties panel. Until the thumbnail arrives, and for
  * files that have none, it is a neutral square
- * of the same size, so nothing ever moves. A video carries a badge in the
- * corner: a play triangle and, once it is known, how long the video lasts.
+ * of the same size, so nothing ever moves. Once the picture has loaded it
+ * is drawn at its own shape, with the shadow and the selection on that
+ * shape, so a wide or tall photo does not sit in a white square. A video
+ * carries a badge in the corner: a play triangle and, once it is known,
+ * how long the video lasts.
  * A file that went online only after its thumbnail was made keeps the
  * thumbnail and carries a small cloud in another corner. A file that
  * cannot be read as a picture, or is too large to open on this computer,
@@ -814,12 +818,46 @@ const Tile = memo(function Tile({
   // Which address has finished loading, and which failed to.
   const [shown, setShown] = useState<string | null>(null);
   const [broken, setBroken] = useState<string | null>(null);
+  // The picture's own width and height, so the frame can follow the photo
+  // instead of the square. Kept with the address it was measured from.
+  const [measured, setMeasured] = useState<{
+    src: string;
+    width: number;
+    height: number;
+  } | null>(null);
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const holdImage = useCallback((image: HTMLImageElement | null) => {
+    imageRef.current = image;
+    return releaseWhenGone(image);
+  }, []);
+  // A picture already in memory has finished loading before the tile
+  // could be told, so measure it here as well as on load.
+  useLayoutEffect(() => {
+    const image = imageRef.current;
+    if (!src || image === null || !image.complete) return;
+    const width = image.naturalWidth;
+    const height = image.naturalHeight;
+    if (width > 0 && height > 0) {
+      setMeasured({ src, width, height });
+      setShown(src);
+    }
+  }, [src]);
   // A moving picture plays over its thumbnail; see `Film`.
   const playing = usePlaying(mayPlay && thumbState === "ready", id);
   const cloud = thumbState === "cloud";
   const tooLarge = thumbState === "tooLarge";
   const unreadable =
     thumbState === "failed" || tooLarge || (src !== null && broken === src);
+  const natural = measured !== null && measured.src === src ? measured : null;
+  // The photo's own rectangle inside the square. Unknown until the picture
+  // has been measured, and unused when there is no picture to frame.
+  const fit =
+    src !== null && shown === src && !unreadable && natural
+      ? fittedInSquare(natural.width, natural.height, pictureSide)
+      : null;
+  const frameStyle: CSSProperties | undefined = fit
+    ? { left: fit.left, top: fit.top, width: fit.width, height: fit.height }
+    : undefined;
 
   let className = "tile";
   if (selected) className += " selected";
@@ -840,6 +878,29 @@ const Tile = memo(function Tile({
     : video
       ? UNREADABLE_VIDEO_NOTE
       : UNREADABLE_NOTE;
+  // The star, the small cloud, and the video's length sit on the photo
+  // once its shape is known, and on the square until then.
+  const photoMarks = (
+    <>
+      {starred && (
+        <span className="tile-star" aria-hidden="true">
+          ★
+        </span>
+      )}
+      {wentOnline && !unreadable && (
+        <span className="tile-online" aria-hidden="true">
+          <svg viewBox="0 0 24 24">
+            <path d="M7 18.5h10a4 4 0 0 0 .6-7.96 5.5 5.5 0 0 0-10.6-1.3A4.75 4.75 0 0 0 7 18.5Z" />
+          </svg>
+        </span>
+      )}
+      {video && (
+        <span className="tile-video" aria-hidden="true">
+          {length}
+        </span>
+      )}
+    </>
+  );
 
   return (
     <div
@@ -869,13 +930,25 @@ const Tile = memo(function Tile({
       >
         {src !== null && !unreadable && (
           <img
-            ref={releaseWhenGone}
-            className="tile-image"
+            ref={holdImage}
+            className={fit ? "tile-image fitted" : "tile-image"}
+            style={frameStyle}
             src={src}
             alt=""
             decoding="async"
-            onLoad={() => setShown(src)}
-            onError={() => setBroken(src)}
+            onLoad={(event) => {
+              const image = event.currentTarget;
+              const width = image.naturalWidth;
+              const height = image.naturalHeight;
+              if (width > 0 && height > 0) {
+                setMeasured({ src, width, height });
+              }
+              setShown(src);
+            }}
+            onError={() => {
+              setMeasured(null);
+              setBroken(src);
+            }}
           />
         )}
         {playing && src !== null && !unreadable && (
@@ -886,10 +959,12 @@ const Tile = memo(function Tile({
             side={pictureSide}
           />
         )}
-        {starred && (
-          <span className="tile-star" aria-hidden="true">
-            ★
-          </span>
+        {frameStyle ? (
+          <div className="tile-on-photo" style={frameStyle}>
+            {photoMarks}
+          </div>
+        ) : (
+          photoMarks
         )}
         {cloud && (
           <svg className="tile-mark" viewBox="0 0 24 24" aria-hidden="true">
@@ -905,18 +980,6 @@ const Tile = memo(function Tile({
               <path d="M4 5.5h16v13H4zM4.5 18 19.5 6" />
             )}
           </svg>
-        )}
-        {wentOnline && !unreadable && (
-          <span className="tile-online" aria-hidden="true">
-            <svg viewBox="0 0 24 24">
-              <path d="M7 18.5h10a4 4 0 0 0 .6-7.96 5.5 5.5 0 0 0-10.6-1.3A4.75 4.75 0 0 0 7 18.5Z" />
-            </svg>
-          </span>
-        )}
-        {video && (
-          <span className="tile-video" aria-hidden="true">
-            {length}
-          </span>
         )}
       </div>
     </div>

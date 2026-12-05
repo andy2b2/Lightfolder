@@ -545,6 +545,62 @@ test("a photo's tile loads its thumbnail from the core, and a video's does not",
   ).toBeNull();
 });
 
+/** Tells a tile's picture its real size, then says that picture has loaded. */
+function loadPicture(tile: HTMLElement, width: number, height: number) {
+  const image = imageOf(tile) as HTMLImageElement;
+  Object.defineProperty(image, "naturalWidth", {
+    configurable: true,
+    get: () => width,
+  });
+  Object.defineProperty(image, "naturalHeight", {
+    configurable: true,
+    get: () => height,
+  });
+  fireEvent.load(image);
+  return image;
+}
+
+test("a loaded thumbnail is drawn at the photo's shape, so no white square is left around it", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = () => "ready";
+  });
+
+  const wide = screen.getByRole("option", { name: "IMG_0009.jpg" });
+  await waitFor(() =>
+    expect(imageOf(wide)).toHaveAttribute("src", "thumb://localhost/9?v=1"),
+  );
+  // 160-pixel tiles. The picture sits in a square of 154, which is the tile
+  // less the frame. Twice as wide as tall fills that square across and half
+  // of it down, and the marks sit on that rectangle.
+  const image = loadPicture(wide, 400, 200);
+  expect(wide.querySelector(".tile-picture")).toHaveClass("has-image");
+  expect(image).toHaveClass("fitted");
+  expect(image).toHaveStyle({
+    left: "0px",
+    top: "39px",
+    width: "154px",
+    height: "77px",
+  });
+  expect(wide.querySelector(".tile-on-photo")).toHaveStyle({
+    left: "0px",
+    top: "39px",
+    width: "154px",
+    height: "77px",
+  });
+
+  const video = screen.getByRole("option", { name: "MOV_0010.mp4, video" });
+  await waitFor(() => expect(imageOf(video)).not.toBeNull());
+  loadPicture(video, 200, 400);
+  const onPhoto = video.querySelector(".tile-on-photo");
+  expect(onPhoto).toHaveStyle({
+    left: "39px",
+    top: "0px",
+    width: "77px",
+    height: "154px",
+  });
+  expect(onPhoto?.querySelector(".tile-video")).not.toBeNull();
+});
+
 test("the core is told which tiles are on screen, which are near, and the open folder", async () => {
   const { core, grid } = await openApp();
 
