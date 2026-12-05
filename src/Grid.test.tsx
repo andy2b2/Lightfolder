@@ -1290,6 +1290,190 @@ test("an online-only photo is shown full-window without being opened", async () 
   expect(dialog.querySelector("[src*='view:']")).toBeNull();
 });
 
+// The full-window view's right-click menu. The same rows as a tile, for the
+// photo on screen. Arrow keys keep moving between photos.
+
+const pictureOf = (dialog: HTMLElement) => {
+  const picture = dialog.querySelector(".viewer-picture");
+  if (!picture) throw new Error("the full view has no picture");
+  return picture;
+};
+
+test("right-clicking the photo in the full view offers the tile menu for that photo", async () => {
+  const core = await openSkiing();
+  fireEvent.mouseDown(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+  const dialog = await screen.findByRole("dialog", { name: "IMG_0009.jpg" });
+
+  expect(
+    fireEvent.contextMenu(pictureOf(dialog).querySelector(".viewer-photo")!, {
+      button: 2,
+      clientX: 400,
+      clientY: 280,
+    }),
+  ).toBe(false);
+
+  const menu = screen.getByRole("menu");
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => item.textContent),
+  ).toEqual([
+    "Open",
+    "Open with ›",
+    "Rename…",
+    "Batch rename…",
+    "Move to new folder…",
+    "Split folder here",
+    "Save image as…",
+    "Show in folder",
+    "Copy full path",
+    "Delete",
+    "Rotate right",
+    "Rotate left",
+    "Export…",
+    "Undo",
+  ]);
+  expect(menuItem("Batch rename…")).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem("Save image as…")).toHaveAttribute("aria-disabled", "false");
+  expect(menu).toHaveFocus();
+  // The photo stays up.
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+
+  fireEvent.click(menuItem(/^Open with/));
+  await waitFor(() => expect(callsTo(core, "programs_for_item")).toHaveLength(1));
+  expect(callsTo(core, "programs_for_item")[0][1]).toEqual({ id: 9 });
+  fireEvent.click(within(screen.getByRole("menu", { name: "Open with" })).getByRole("menuitem", { name: "Photos" }));
+  await waitFor(() => expect(callsTo(core, "open_with_program")).toHaveLength(1));
+  expect(callsTo(core, "open_with_program")[0][1]).toEqual({ id: 9, token: "photos" });
+});
+
+test("the full view's menu saves a copy, copies the path, and shows the file in its folder", async () => {
+  const core = await openSkiing();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  fireEvent.mouseDown(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+  const dialog = await screen.findByRole("dialog", { name: "IMG_0009.jpg" });
+
+  fireEvent.contextMenu(pictureOf(dialog), { button: 2, clientX: 400, clientY: 280 });
+  fireEvent.click(menuItem("Save image as…"));
+  expect(
+    await screen.findByText("Saved a copy of IMG_0009.jpg in /home/me/Desktop"),
+  ).toBeInTheDocument();
+  expect(callsTo(core, "save_copy").map(([, args]) => args)).toEqual([{ id: 9 }]);
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+
+  fireEvent.contextMenu(pictureOf(dialog), { button: 2, clientX: 400, clientY: 280 });
+  fireEvent.click(menuItem("Copy full path"));
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith("C:\\Pictures\\Skiing\\IMG_0009.jpg"),
+  );
+  expect(await screen.findByText("Copied the path.")).toBeInTheDocument();
+
+  fireEvent.contextMenu(pictureOf(dialog), { button: 2, clientX: 400, clientY: 280 });
+  fireEvent.click(menuItem("Show in folder"));
+  await waitFor(() =>
+    expect(callsTo(core, "show_in_folder").map(([, args]) => args)).toEqual([{ id: 9 }]),
+  );
+});
+
+test("a video in the full view says Save video as, and the menu is for that video", async () => {
+  const core = await openSkiing();
+  fireEvent.mouseDown(screen.getByRole("option", { name: "MOV_0010.mp4, video" }));
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+  const dialog = await screen.findByRole("dialog", { name: "MOV_0010.mp4" });
+
+  fireEvent.contextMenu(pictureOf(dialog), { button: 2, clientX: 420, clientY: 300 });
+
+  expect(menuItem("Save video as…")).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Save image as…" })).toBeNull();
+  fireEvent.click(menuItem("Show in folder"));
+  await waitFor(() =>
+    expect(callsTo(core, "show_in_folder").map(([, args]) => args)).toEqual([{ id: 10 }]),
+  );
+});
+
+test("arrow keys still move between photos, and Escape closes the menu before the view", async () => {
+  await openSkiing();
+  fireEvent.mouseDown(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+  const dialog = await screen.findByRole("dialog", { name: "IMG_0009.jpg" });
+
+  fireEvent.contextMenu(pictureOf(dialog), { button: 2, clientX: 400, clientY: 280 });
+  // The menu has the arrow keys. The photo does not change.
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+  expect(dialog).toHaveFocus();
+
+  fireEvent.keyDown(dialog, { key: "ArrowRight" });
+  const next = screen.getByRole("dialog", { name: "IMG_0011.jpg" });
+  fireEvent.keyDown(next, { key: "ArrowLeft" });
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+
+  fireEvent.contextMenu(pictureOf(screen.getByRole("dialog")), { button: 2, clientX: 400, clientY: 280 });
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+test("right-clicking the full view's bar or filmstrip opens no menu", async () => {
+  await openSkiing();
+  fireEvent.mouseDown(screen.getByRole("option", { name: "IMG_0009.jpg" }));
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+  const dialog = await screen.findByRole("dialog", { name: "IMG_0009.jpg" });
+
+  fireEvent.contextMenu(screen.getByRole("button", { name: "Back" }), { button: 2 });
+  fireEvent.contextMenu(screen.getByRole("button", { name: "Previous" }), { button: 2 });
+  fireEvent.contextMenu(screen.getByRole("button", { name: "Next" }), { button: 2 });
+  fireEvent.contextMenu(dialog.querySelector(".filmstrip")!, { button: 2, clientX: 200, clientY: 560 });
+  expect(screen.queryByRole("menu")).toBeNull();
+
+  // The keyboard's menu key still opens it for the photo on screen.
+  fireEvent.contextMenu(dialog, { button: 0 });
+  expect(menuItem("Save image as…")).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+});
+
+test("the full view's menu is for the photo on screen, not the rest of a grid selection", async () => {
+  await openSkiing();
+  fireEvent.mouseDown(videoTile());
+  fireEvent.mouseDown(photoTile(), { ctrlKey: true });
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+  const dialog = await screen.findByRole("dialog", { name: "IMG_0009.jpg" });
+
+  fireEvent.contextMenu(pictureOf(dialog), { button: 2, clientX: 400, clientY: 280 });
+
+  expect(menuItem("Save image as…")).toHaveAttribute("aria-disabled", "false");
+  expect(menuItem("Open")).toHaveAttribute("aria-disabled", "false");
+  expect(screen.queryByRole("menuitem", { name: "Save the selected as…" })).toBeNull();
+  expect(screen.getByRole("menu")).not.toHaveTextContent("one item at a time");
+});
+
+test("an online-only photo's full view still has the menu, and does not open the file to build it", async () => {
+  const core = await openSkiing((core) => {
+    core.thumbStateOf = () => "cloud";
+  });
+  fireEvent.mouseDown(await screen.findByRole("option", { name: /^IMG_0009\.jpg/ }));
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Enter" });
+  const dialog = await screen.findByRole("dialog");
+
+  fireEvent.contextMenu(pictureOf(dialog), { button: 2, clientX: 400, clientY: 280 });
+  expect(menuItem("Save image as…")).toBeInTheDocument();
+  expect(callsTo(core, "programs_for_item")).toHaveLength(0);
+  fireEvent.click(menuItem(/^Open with/));
+  await waitFor(() => expect(callsTo(core, "programs_for_item")).toHaveLength(1));
+  expect(dialog.querySelector("[src*='view:']")).toBeNull();
+});
+
 test("Open says why a photo could not be opened", async () => {
   await openSkiing((core) => {
     core.openOriginalProblem = "C:\\Pictures\\IMG_0009.jpg is no longer there.";
