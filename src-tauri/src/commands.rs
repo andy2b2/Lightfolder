@@ -873,10 +873,11 @@ pub fn open_original(state: State<'_, AppState>, id: u32) -> Result<(), String> 
     })
 }
 
-/// Opens the system's list of programs for this photo or video. Closing
-/// the list does nothing. The same narrow path as opening: the item is a
-/// number, and the system is the one that may fetch an online-only file,
-/// because this is the user's own doing.
+/// Opens the system's own Open With dialog for this photo or video.
+/// Closing the dialog does nothing. Lightfolder does not list programs
+/// and does not open the file. The item is a number, and the system is
+/// the one that may fetch an online-only file, because this is the user's
+/// own doing.
 #[tauri::command(async)]
 pub fn open_with(state: State<'_, AppState>, id: u32) -> Result<(), String> {
     let file = library(&state)?
@@ -897,60 +898,6 @@ pub fn open_with(state: State<'_, AppState>, id: u32) -> Result<(), String> {
             );
             could_not_open(kind)
         })
-}
-
-/// One program the Open with menu can offer. `token` is sent back to start
-/// it; it is not shown.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenWithProgram {
-    pub name: String,
-    pub token: String,
-}
-
-/// Programs for this kind of file, from the extension alone. The file is
-/// not opened.
-#[tauri::command(async)]
-pub fn programs_for_item(
-    state: State<'_, AppState>,
-    id: u32,
-) -> Result<Vec<OpenWithProgram>, String> {
-    let file = library(&state)?
-        .item_file(id)
-        .map_err(|error| error.to_string())?;
-    let Some((_, path)) = file else {
-        return Err("It is no longer in the library.".into());
-    };
-    Ok(reveal::programs_for(&path)
-        .into_iter()
-        .map(|program| OpenWithProgram {
-            name: program.name,
-            token: program.token,
-        })
-        .collect())
-}
-
-/// Opens the file in one program from `programs_for_item`. A token that was
-/// not offered is refused. Starting the program is the user's own doing.
-#[tauri::command(async)]
-pub fn open_with_program(state: State<'_, AppState>, id: u32, token: String) -> Result<(), String> {
-    let file = library(&state)?
-        .item_file(id)
-        .map_err(|error| error.to_string())?;
-    let Some((kind, path)) = file else {
-        return Err("It is no longer in the library.".into());
-    };
-    if !path.is_file() {
-        return Err(format!("{} is no longer there.", path.display()));
-    }
-    match reveal::open_with_listed_program(&path, &token) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err("That program is not offered for this file.".into()),
-        Err(error) => {
-            eprintln!("could not open {} with {token}: {error}", path.display());
-            Err(could_not_open(kind))
-        }
-    }
 }
 
 /// The file's path, as the file manager would show it, so it can be copied.

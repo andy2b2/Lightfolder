@@ -15,11 +15,9 @@ import { usePlaying } from "./animations";
 import Film from "./Film";
 import {
   openOriginal,
-  programsFor,
   setHidden,
   setStarred,
   thumbnailUrl,
-  type OpenWithProgram,
   type ThumbState,
 } from "./core";
 import { ITEM_DRAG } from "./dragging";
@@ -196,21 +194,6 @@ export default function Grid({
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
-  const [programs, setPrograms] = useState<{
-    id: number;
-    list: OpenWithProgram[];
-  } | null>(null);
-
-  // Asked only when Open with is opened. Listing the programs looks them
-  // up by the file's ending, and doing that as the menu appears would
-  // start a helper program that takes the window's focus on Windows, so
-  // the keys that follow would miss the menu.
-  function loadPrograms(id: number) {
-    if (programs?.id === id) return;
-    programsFor(id)
-      .then((list) => setPrograms({ id, list }))
-      .catch(() => setPrograms({ id, list: [] }));
-  }
   const size = useElementSize(scroller);
   const [scrollTop, setScrollTop] = useState(0);
 
@@ -436,8 +419,6 @@ export default function Grid({
       fromHere,
       folderId: section?.folderId ?? 0,
       canSplit: section !== null && fromHere.length > 0,
-      programs: several || programs?.id !== id ? [] : programs.list,
-      onExpandOpenWith: () => loadPrograms(id),
       actions: {
         onNotice,
         onRename,

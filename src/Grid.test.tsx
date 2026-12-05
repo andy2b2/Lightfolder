@@ -1320,7 +1320,7 @@ test("right-clicking the photo in the full view offers the tile menu for that ph
       .map((item) => item.textContent),
   ).toEqual([
     "Open",
-    "Open with ›",
+    "Open with…",
     "Rename…",
     "Batch rename…",
     "Move to new folder…",
@@ -1340,12 +1340,11 @@ test("right-clicking the photo in the full view offers the tile menu for that ph
   // The photo stays up.
   expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
 
-  fireEvent.click(menuItem(/^Open with/));
-  await waitFor(() => expect(callsTo(core, "programs_for_item")).toHaveLength(1));
-  expect(callsTo(core, "programs_for_item")[0][1]).toEqual({ id: 9 });
-  fireEvent.click(within(screen.getByRole("menu", { name: "Open with" })).getByRole("menuitem", { name: "Photos" }));
-  await waitFor(() => expect(callsTo(core, "open_with_program")).toHaveLength(1));
-  expect(callsTo(core, "open_with_program")[0][1]).toEqual({ id: 9, token: "photos" });
+  fireEvent.click(menuItem("Open with…"));
+  await waitFor(() => expect(callsTo(core, "open_with")).toHaveLength(1));
+  expect(callsTo(core, "open_with")[0][1]).toEqual({ id: 9 });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.getByRole("dialog", { name: "IMG_0009.jpg" })).toBeInTheDocument();
 });
 
 test("the full view's menu saves a copy, copies the path, and shows the file in its folder", async () => {
@@ -1468,9 +1467,10 @@ test("an online-only photo's full view still has the menu, and does not open the
 
   fireEvent.contextMenu(pictureOf(dialog), { button: 2, clientX: 400, clientY: 280 });
   expect(menuItem("Save image as…")).toBeInTheDocument();
-  expect(callsTo(core, "programs_for_item")).toHaveLength(0);
-  fireEvent.click(menuItem(/^Open with/));
-  await waitFor(() => expect(callsTo(core, "programs_for_item")).toHaveLength(1));
+  expect(callsTo(core, "open_with")).toHaveLength(0);
+  fireEvent.click(menuItem("Open with…"));
+  await waitFor(() => expect(callsTo(core, "open_with")).toHaveLength(1));
+  expect(callsTo(core, "open_with")[0][1]).toEqual({ id: 9 });
   expect(dialog.querySelector("[src*='view:']")).toBeNull();
 });
 
@@ -1511,7 +1511,7 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
       .map((item) => item.textContent),
   ).toEqual([
     "Open",
-    "Open with ›",
+    "Open with…",
     "Rename…",
     "Batch rename…",
     "Move to new folder…",
@@ -1530,7 +1530,7 @@ test("right-clicking a photo selects it and offers to save a copy or show it in 
   expect(within(menu).queryByRole("menuitemradio")).toBeNull();
 });
 
-test("Open with lists programs for the file, and Copy full path copies its path", async () => {
+test("Open with asks the system, and Copy full path copies its path", async () => {
   const core = await openSkiing();
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
@@ -1539,15 +1539,11 @@ test("Open with lists programs for the file, and Copy full path copies its path"
   });
 
   rightClick(photoTile());
-  expect(callsTo(core, "programs_for_item")).toHaveLength(0);
-  fireEvent.click(menuItem(/^Open with/));
-  await waitFor(() => expect(callsTo(core, "programs_for_item")).toHaveLength(1));
-  expect(callsTo(core, "programs_for_item")[0][1]).toEqual({ id: 9 });
-  const programs = await screen.findByRole("menu", { name: "Open with" });
-  fireEvent.click(within(programs).getByRole("menuitem", { name: "Photos" }));
-  await waitFor(() => expect(callsTo(core, "open_with_program")).toHaveLength(1));
-  expect(callsTo(core, "open_with_program")[0][1]).toEqual({ id: 9, token: "photos" });
   expect(callsTo(core, "open_with")).toHaveLength(0);
+  fireEvent.click(menuItem("Open with…"));
+  await waitFor(() => expect(callsTo(core, "open_with")).toHaveLength(1));
+  expect(callsTo(core, "open_with")[0][1]).toEqual({ id: 9 });
+  expect(screen.queryByRole("menu", { name: "Open with" })).toBeNull();
 
   rightClick(photoTile());
   fireEvent.click(menuItem("Copy full path"));
