@@ -3,11 +3,9 @@ import {
   copyItem,
   openOriginal,
   openWith,
-  openWithProgram,
   saveCopy,
   saveSelected,
   showInFolder,
-  type OpenWithProgram,
 } from "./core";
 import { fileManagerName } from "./format";
 import type { TileMenuItem } from "./TileMenu";
@@ -46,9 +44,6 @@ export function itemMenuItems(input: {
   folderId: number;
   /** Split needs a folder. A missing folder greys the row out. */
   canSplit: boolean;
-  /** Programs for Open with, once they have been asked for. Empty until then. */
-  programs: OpenWithProgram[];
-  onExpandOpenWith: () => void;
   /**
    * Every item the row would change is already starred, so the row says
    * Unstar. Otherwise it says Star and stars each one that is not.
@@ -65,8 +60,6 @@ export function itemMenuItems(input: {
     fromHere,
     folderId,
     canSplit,
-    programs,
-    onExpandOpenWith,
     allStarred,
     actions,
   } = input;
@@ -81,28 +74,11 @@ export function itemMenuItems(input: {
       },
     },
     {
-      label: "Open with",
+      label: "Open with…",
       disabled: several,
       onChoose: () => {
         openWith(id).catch((error) => onNotice(String(error)));
       },
-      onExpand: () => {
-        if (!several) onExpandOpenWith();
-      },
-      children: [
-        ...programs.map((program) => ({
-          label: program.name,
-          onChoose: () => {
-            openWithProgram(id, program.token).catch((error) => onNotice(String(error)));
-          },
-        })),
-        {
-          label: "Choose another program…",
-          onChoose: () => {
-            openWith(id).catch((error) => onNotice(String(error)));
-          },
-        },
-      ],
     },
     {
       label: "Rename…",
