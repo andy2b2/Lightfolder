@@ -4,13 +4,11 @@ import { runAt } from "./continuous";
 import {
   cancelSave,
   openOriginal,
-  programsFor,
   setHidden,
   setStarred,
   thumbnailUrl,
   viewSide,
   viewUrl,
-  type OpenWithProgram,
   type SaveProgress,
   type ThumbState,
 } from "./core";
@@ -65,7 +63,6 @@ export default function Viewer({
   const [photoReady, setPhotoReady] = useState<number | null>(null);
   /** The right-click menu, open on the photo it was asked for. */
   const [menu, setMenu] = useState<{ x: number; y: number; id: number } | null>(null);
-  const [programs, setPrograms] = useState<{ id: number; list: OpenWithProgram[] } | null>(null);
 
   const first = Math.max(0, Math.floor(stripScroll / STRIP_CELL) - 3);
   const visibleCount = Math.ceil(stripSize.width / STRIP_CELL) + 6;
@@ -93,15 +90,6 @@ export default function Viewer({
       element.scrollLeft = Math.max(0, left - element.clientWidth / 2 + STRIP_CELL / 2);
     }
   }, [index]);
-
-  // Asked only when Open with is opened. Listing the programs as the menu
-  // appears would start a helper that takes the window's focus on Windows.
-  function loadPrograms(itemId: number) {
-    if (programs?.id === itemId) return;
-    programsFor(itemId)
-      .then((list) => setPrograms({ id: itemId, list }))
-      .catch(() => setPrograms({ id: itemId, list: [] }));
-  }
 
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -203,8 +191,6 @@ export default function Viewer({
           name: detailsOf(menu.id)?.name,
           chosen: [menu.id],
           ...sliceFrom(ids, runs, menu.id),
-          programs: programs?.id === menu.id ? programs.list : [],
-          onExpandOpenWith: () => loadPrograms(menu.id),
           actions,
         });
 

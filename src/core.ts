@@ -608,25 +608,6 @@ export function openOriginal(id: number): Promise<void> {
   return invoke<void>("open_original", { id });
 }
 
-/** One program the Open with menu can offer. `token` is sent back to start it. */
-export interface OpenWithProgram {
-  name: string;
-  token: string;
-}
-
-/**
- * Programs for this kind of file, from the extension alone. The file is
- * not opened.
- */
-export function programsFor(id: number): Promise<OpenWithProgram[]> {
-  return invoke<OpenWithProgram[]>("programs_for_item", { id });
-}
-
-/** Opens the file in one program from `programsFor`. */
-export function openWithProgram(id: number, token: string): Promise<void> {
-  return invoke<void>("open_with_program", { id, token });
-}
-
 /**
  * The file's path, as the file manager would show it. The file is not opened.
  */
@@ -646,7 +627,7 @@ export async function copyFullPath(id: number): Promise<void> {
   }
 }
 
-/** Opens the system's list of programs for this photo or video. */
+/** Opens the system's own Open With dialog for this photo or video. */
 export function openWith(id: number): Promise<void> {
   return invoke<void>("open_with", { id });
 }

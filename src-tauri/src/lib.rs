@@ -129,8 +129,6 @@ pub fn run() {
             commands::get_item_properties,
             commands::open_original,
             commands::open_with,
-            commands::programs_for_item,
-            commands::open_with_program,
             commands::item_path,
             commands::open_web_page,
             commands::save_copy,
