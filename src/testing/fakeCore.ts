@@ -142,15 +142,50 @@ function itemsOf(library: Library): FakeItem[] {
 /** Name order with numbers in number order, as the real core sorts. */
 const byName = new Intl.Collator("en", { numeric: true });
 
+function kindId(name: string): string | null {
+  const extension = name.split(".").pop()?.toLowerCase() ?? "";
+  if (extension === name.toLowerCase()) return null;
+  if (extension === "jpg" || extension === "jpeg" || extension === "jpe") return "jpeg";
+  if (extension === "heic" || extension === "heif") return "heic";
+  if (extension === "tif" || extension === "tiff") return "tiff";
+  if (extension === "png") return "png";
+  return extension;
+}
+
 function passesFilter(
   item: FakeItem,
-  filter?: { media?: string; starredOnly?: boolean; geotaggedOnly?: boolean },
+  filter?: {
+    media?: string;
+    starredOnly?: boolean;
+    geotaggedOnly?: boolean;
+    dateFromMs?: number | null;
+    dateToMs?: number | null;
+    sizeFrom?: number | null;
+    sizeTo?: number | null;
+    kinds?: string[];
+    orientation?: string;
+    filename?: string;
+  },
 ): boolean {
   if (filter?.media === "photos" && item.kind !== "photo") return false;
   if (filter?.media === "videos" && item.kind !== "video") return false;
   if (filter?.starredOnly && item.starred !== true) return false;
   // The stand-in treats every photo as placed on a map, and no video.
   if (filter?.geotaggedOnly && item.kind !== "photo") return false;
+  if (filter?.dateFromMs != null && item.dateMs < filter.dateFromMs) return false;
+  if (filter?.dateToMs != null && item.dateMs > filter.dateToMs) return false;
+  if (filter?.sizeFrom != null && item.size < filter.sizeFrom) return false;
+  if (filter?.sizeTo != null && item.size > filter.sizeTo) return false;
+  if (filter?.kinds && filter.kinds.length > 0) {
+    const kind = kindId(item.name);
+    if (kind === null || !filter.kinds.includes(kind)) return false;
+  }
+  if (filter?.orientation && filter.orientation !== "any") {
+    // The stand-in has no stored width, so every photo and video counts as landscape.
+    if (filter.orientation !== "landscape") return false;
+  }
+  const filename = filter?.filename?.trim().toLowerCase();
+  if (filename && !item.name.toLowerCase().includes(filename)) return false;
   return true;
 }
 
@@ -287,6 +322,37 @@ export function fakeCore(library: Library): FakeCore {
           });
           sortItems(inView, sort);
           return new Uint32Array(inView.map((item) => item.id)).buffer;
+        }
+        case "get_filter_facts": {
+          const { filter } = args as {
+            filter?: { media?: string; starredOnly?: boolean; geotaggedOnly?: boolean };
+          };
+          const visible = currentItems().filter((item) =>
+            passesFilter(item, {
+              media: filter?.media,
+              starredOnly: filter?.starredOnly,
+              geotaggedOnly: filter?.geotaggedOnly,
+            }),
+          );
+          const counts = new Map<string, { label: string; count: number }>();
+          for (const item of visible) {
+            const id = kindId(item.name);
+            if (!id) continue;
+            const label =
+              id === "jpeg" ? "JPEG" : id === "heic" ? "HEIC" : id === "tiff" ? "TIFF" : id.toUpperCase();
+            const entry = counts.get(id) ?? { label, count: 0 };
+            entry.count += 1;
+            counts.set(id, entry);
+          }
+          const kinds = [...counts.entries()]
+            .map(([id, entry]) => ({ id, label: entry.label, count: entry.count }))
+            .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+          const sizes = visible.map((item) => item.size);
+          return {
+            kinds,
+            smallest: sizes.length === 0 ? 0 : Math.min(...sizes),
+            largest: sizes.length === 0 ? 0 : Math.max(...sizes),
+          };
         }
         case "get_continuous_items": {
           const { sort, filter } = args as {

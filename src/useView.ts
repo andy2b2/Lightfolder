@@ -24,7 +24,8 @@ export function continuousKey(sort: Sort, showHidden: boolean, filter?: ViewFilt
   const order = `by ${sort.by}${sort.descending ? ", reversed" : ""}`;
   const hidden = showHidden ? "hidden" : "shown";
   if (filter === undefined) return `${order}; ${hidden}`;
-  return `${order}; ${hidden}; ${filter.media}${filter.starredOnly ? " starred" : ""}${filter.geotaggedOnly ? " placed" : ""}`;
+  const kinds = [...filter.kinds].sort().join(",");
+  return `${order}; ${hidden}; ${filter.media}${filter.starredOnly ? " starred" : ""}${filter.geotaggedOnly ? " placed" : ""}; ${filter.dateFromMs ?? ""}..${filter.dateToMs ?? ""}; ${filter.sizeFrom ?? ""}..${filter.sizeTo ?? ""}; ${kinds}; ${filter.orientation}; ${filter.filename}`;
 }
 
 function sameItems(a: Uint32Array, b: Uint32Array): boolean {

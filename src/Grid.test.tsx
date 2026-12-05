@@ -13,7 +13,7 @@ import {
 import { expect, test, vi } from "vitest";
 import { MOST_PLAYING, WAIT_BEFORE_PLAYING_MS } from "./animations";
 import App from "./App";
-import type { Library } from "./core";
+import { OPEN_FILTER, type Library } from "./core";
 import { callsTo, fakeCore, type FakeCore } from "./testing/fakeCore";
 
 /** A date in the given year, for the folder list to group by. */
@@ -148,7 +148,7 @@ test("the Sort box reverses the order", async () => {
   ]);
   expect(callsTo(core, "get_continuous_items").at(-1)).toEqual([
     "get_continuous_items",
-    { sort: { by: "name", descending: true }, showHidden: false, filter: { media: "all", starredOnly: false, geotaggedOnly: false } },
+    { sort: { by: "name", descending: true }, showHidden: false, filter: OPEN_FILTER },
   ]);
 });
 
@@ -240,6 +240,59 @@ test("Photos, Videos, and Starred narrow what the grid asks for", async () => {
   expect(screen.queryByRole("slider", { name: "From" })).not.toBeInTheDocument();
   expect(screen.queryByRole("slider", { name: "Until" })).not.toBeInTheDocument();
   expect(screen.getByRole("slider", { name: "Thumbnail size" })).toBeInTheDocument();
+});
+
+test("the top bar filters narrow what the grid asks for", async () => {
+  const { core } = await openApp();
+  fireEvent.click(screen.getByRole("button", { name: "Date" }));
+  fireEvent.click(screen.getByRole("button", { name: "Today" }));
+  await waitFor(() => {
+    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
+      filter: { dateFromMs: number; dateToMs: number };
+    };
+    expect(last.filter.dateToMs - last.filter.dateFromMs).toBe(86_400_000 - 1);
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Type" }));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "JPEG" }));
+  await waitFor(() => {
+    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
+      filter: { kinds: string[] };
+    };
+    expect(last.filter.kinds).toEqual(["jpeg"]);
+  });
+
+  fireEvent.change(screen.getByRole("combobox", { name: "Orientation" }), {
+    target: { value: "landscape" },
+  });
+  await waitFor(() => {
+    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
+      filter: { orientation: string };
+    };
+    expect(last.filter.orientation).toBe("landscape");
+  });
+
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filename" }), {
+    target: { value: "IMG_0002" },
+  });
+  await waitFor(() => {
+    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
+      filter: { filename: string };
+    };
+    expect(last.filter.filename).toBe("IMG_0002");
+  });
+
+  fireEvent.change(screen.getByRole("slider", { name: "Smallest size" }), {
+    target: { value: "400" },
+  });
+  await waitFor(() => {
+    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
+      filter: { sizeFrom: number | null };
+    };
+    expect(last.filter.sizeFrom).not.toBeNull();
+  });
+  expect(screen.queryByRole("slider", { name: "From" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("slider", { name: "Until" })).not.toBeInTheDocument();
 });
 
 test("Show hidden asks for the hidden items", async () => {

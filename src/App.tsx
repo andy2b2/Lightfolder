@@ -23,6 +23,9 @@ import {
   type MediaChoice,
   type ViewFilter,
   type Turn,
+  type FilterFacts,
+  getFilterFacts,
+  OPEN_FILTER,
 } from "./core";
 import DuplicatesView from "./DuplicatesView";
 import FolderList from "./FolderList";
@@ -34,6 +37,8 @@ import RotateDialog from "./RotateDialog";
 import DeleteDialog from "./DeleteDialog";
 import RenameDialog from "./RenameDialog";
 import { arrangeFolders, runAt } from "./continuous";
+import { OPEN_TOP_FILTER, type TopFilterValue } from "./filters";
+import TopFilters from "./TopFilters";
 import { countOf } from "./format";
 import { foldersInOrder, type FolderListing } from "./folderViews";
 import {
@@ -156,6 +161,8 @@ function Window({ saved }: { saved: Settings }) {
   const [media, setMedia] = useState<MediaChoice>(saved.media ?? "all");
   const [starredOnly, setStarredOnly] = useState(saved.starredOnly);
   const [geotaggedOnly, setGeotaggedOnly] = useState(saved.geotaggedOnly);
+  const [top, setTop] = useState<TopFilterValue>(OPEN_TOP_FILTER);
+  const [facts, setFacts] = useState<FilterFacts | null>(null);
   const [tileSize, setTileSize] = useState(() =>
     saved.tileSize === null
       ? TILE_SIZE.initial
@@ -192,7 +199,43 @@ function Window({ saved }: { saved: Settings }) {
     media,
     starredOnly,
     geotaggedOnly,
+    dateFromMs: top.dateFromMs,
+    dateToMs: top.dateToMs,
+    sizeFrom: top.sizeFrom,
+    sizeTo: top.sizeTo,
+    kinds: top.kinds,
+    orientation: top.orientation,
+    filename: top.filename,
   };
+  const onTopFilter = useCallback((next: TopFilterValue) => {
+    setTop(next);
+    setViewId(null);
+  }, []);
+  useEffect(() => {
+    if (library === null) return;
+    let stale = false;
+    const handle = window.setTimeout(() => {
+      Promise.resolve()
+        .then(() =>
+          getFilterFacts(showHidden, {
+            ...OPEN_FILTER,
+            media,
+            starredOnly,
+            geotaggedOnly,
+          }),
+        )
+        .then((next) => {
+          if (!stale) setFacts(next);
+        })
+        .catch(() => {
+          if (!stale) setFacts({ kinds: [], smallest: 0, largest: 0 });
+        });
+    }, 300);
+    return () => {
+      stale = true;
+      window.clearTimeout(handle);
+    };
+  }, [library, changes, showHidden, media, starredOnly, geotaggedOnly]);
   const { loaded, error: viewError } = useView(
     sort,
     library === null ? null : changes,
@@ -447,6 +490,13 @@ function Window({ saved }: { saved: Settings }) {
         >
           Geotagged
         </button>
+        <TopFilters
+          value={top}
+          onChange={onTopFilter}
+          facts={
+            library === null ? { kinds: [], smallest: 0, largest: 0 } : facts
+          }
+        />
         <label className="toolbar-control">
           <input
             type="checkbox"
@@ -571,7 +621,22 @@ function Window({ saved }: { saved: Settings }) {
             />
           ) : !loaded || !ordered ? null : ordered.ids.length === 0 ? (
             <div className="empty-state">
-              <h1>{scanning ? "Scanning…" : "No photos or videos here"}</h1>
+              <h1>
+                {scanning
+                  ? "Scanning…"
+                  : media !== "all" ||
+                      starredOnly ||
+                      geotaggedOnly ||
+                      top.dateFromMs !== null ||
+                      top.dateToMs !== null ||
+                      top.kinds.length > 0 ||
+                      top.sizeFrom !== null ||
+                      top.sizeTo !== null ||
+                      top.orientation !== "any" ||
+                      top.filename.trim() !== ""
+                    ? "Nothing matches"
+                    : "No photos or videos here"}
+              </h1>
             </div>
           ) : (
             <Grid
