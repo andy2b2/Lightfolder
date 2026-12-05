@@ -554,3 +554,101 @@ test("a folder's right-click menu shows it in the file manager, hides it, or unh
     ),
   ).toBe(false);
 });
+
+test("deleting a folder from disk asks first and is not hide or remove from library", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  const family = within(list).getByRole("button", { name: /^Family/ });
+
+  fireEvent.contextMenu(family, { button: 2, clientX: 40, clientY: 80 });
+  const menu = screen.getByRole("menu", { name: "For this folder" });
+  expect(within(menu).getByRole("menuitem", { name: "Hide" })).toBeInTheDocument();
+  expect(within(menu).queryByRole("menuitem", { name: "Remove from library" })).toBeNull();
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Delete folder from disk" }));
+
+  const dialog = await screen.findByRole("dialog", { name: "Delete folder from disk?" });
+  await waitFor(() =>
+    expect(within(dialog).getByRole("button", { name: "Delete folder from disk" })).toBeEnabled(),
+  );
+  expect(dialog).toHaveTextContent("Family");
+  expect(dialog).toHaveTextContent("Recycle Bin or Trash");
+  expect(dialog).toHaveTextContent("not Hide");
+  expect(dialog).toHaveTextContent("not Remove from library");
+  expect(dialog).toHaveTextContent("/Users/me/Pictures/Family");
+  expect(callsTo(core, "preview_delete_folder")[0][1]).toEqual({ folderId: 14 });
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(callsTo(core, "commit_delete_folder")).toHaveLength(0);
+  expect(screen.queryByRole("dialog")).toBeNull();
+
+  fireEvent.contextMenu(family, { button: 2, clientX: 40, clientY: 80 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete folder from disk" }));
+  const again = await screen.findByRole("dialog", { name: "Delete folder from disk?" });
+  await waitFor(() =>
+    expect(within(again).getByRole("button", { name: "Delete folder from disk" })).toBeEnabled(),
+  );
+  fireEvent.click(within(again).getByRole("button", { name: "Delete folder from disk" }));
+  await waitFor(() => expect(callsTo(core, "commit_delete_folder")).toHaveLength(1));
+  expect(callsTo(core, "commit_delete_folder")[0][1]).toEqual({ folderId: 14 });
+  expect(callsTo(core, "remove_library_folder")).toHaveLength(0);
+  expect(callsTo(core, "set_folder_hidden")).toHaveLength(0);
+  expect(await screen.findByText(/Deleted the folder "Family"/)).toBeInTheDocument();
+});
+
+test("a folder that is online only cannot be deleted from disk", async () => {
+  const core = fakeCore(library);
+  core.folderDeleteBlocked =
+    '"Family" is online only, so nothing was deleted and nothing was downloaded.';
+  render(<App />);
+  const list = await folderList();
+  fireEvent.contextMenu(within(list).getByRole("button", { name: /^Family/ }), {
+    button: 2,
+    clientX: 40,
+    clientY: 80,
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Delete folder from disk" }));
+  const dialog = await screen.findByRole("dialog", { name: "Delete folder from disk?" });
+  await waitFor(() => expect(dialog).toHaveTextContent("nothing was downloaded"));
+  expect(within(dialog).getByRole("button", { name: "Delete folder from disk" })).toBeDisabled();
+  expect(callsTo(core, "commit_delete_folder")).toHaveLength(0);
+});
+
+test("a folder that only holds other folders can be deleted from disk", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  fireEvent.click(listing(list, "Tree"));
+  const trips = within(list).getByRole("button", { name: /Trips$/ });
+  fireEvent.contextMenu(trips, { button: 2, clientX: 30, clientY: 90 });
+  const menu = screen.getByRole("menu", { name: "For this folder" });
+  expect(within(menu).queryByRole("menuitem", { name: "Hide" })).toBeNull();
+  expect(within(menu).getByRole("menuitem", { name: /Show in/ })).toBeInTheDocument();
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Delete folder from disk" }));
+  const dialog = await screen.findByRole("dialog", { name: "Delete folder from disk?" });
+  await waitFor(() =>
+    expect(within(dialog).getByRole("button", { name: "Delete folder from disk" })).toBeEnabled(),
+  );
+  expect(callsTo(core, "preview_delete_folder")[0][1]).toEqual({
+    libraryFolderId: 1,
+    relPath: "Trips",
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete folder from disk" }));
+  await waitFor(() => expect(callsTo(core, "commit_delete_folder")).toHaveLength(1));
+  expect(callsTo(core, "commit_delete_folder")[0][1]).toEqual({
+    libraryFolderId: 1,
+    relPath: "Trips",
+  });
+
+  fireEvent.contextMenu(within(await folderList()).getByRole("button", { name: /Trips$/ }), {
+    button: 2,
+    clientX: 30,
+    clientY: 90,
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: /Show in/ }));
+  await waitFor(() => expect(callsTo(core, "show_folder")).toHaveLength(1));
+  expect(callsTo(core, "show_folder")[0][1]).toEqual({
+    libraryFolderId: 1,
+    relPath: "Trips",
+  });
+});

@@ -452,6 +452,34 @@ export function commitDelete(ids: number[]): Promise<DeleteDone> {
   return invoke<DeleteDone>("commit_delete", { ids });
 }
 
+/** What the dialog shows before a folder is deleted. Nothing is deleted. */
+export interface FolderDeletePreview {
+  sentence: string;
+  name: string;
+  path: string;
+  count: number;
+  blocked: string | null;
+}
+
+/**
+ * A folder to delete from disk. A folder number is one the library lists.
+ * A library folder plus the path below it is a folder that only holds
+ * other folders.
+ */
+export type FolderDeleteTarget =
+  | { folderId: number }
+  | { libraryFolderId: number; relPath: string };
+
+/** The sentence for deleting one folder. Nothing is deleted. */
+export function previewDeleteFolder(target: FolderDeleteTarget): Promise<FolderDeletePreview> {
+  return invoke<FolderDeletePreview>("preview_delete_folder", target);
+}
+
+/** Sends one folder to the Recycle Bin or Trash. Nothing is removed for good. */
+export function commitDeleteFolder(target: FolderDeleteTarget): Promise<DeleteDone> {
+  return invoke<DeleteDone>("commit_delete_folder", target);
+}
+
 /** Makes the app forget a library folder. Nothing on disk is touched. */
 export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("remove_library_folder", { libraryFolderId });
@@ -789,6 +817,14 @@ export function showInFolder(id: number): Promise<void> {
  */
 export function showFolder(folderId: number): Promise<void> {
   return invoke<void>("show_folder", { folderId });
+}
+
+/**
+ * Opens a folder that only holds other folders, so it has no folder number.
+ * The folder is not read.
+ */
+export function showFolderAt(libraryFolderId: number, relPath: string): Promise<void> {
+  return invoke<void>("show_folder", { libraryFolderId, relPath });
 }
 
 /** The web pages the About box links to. */

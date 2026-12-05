@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use lightfolder_core::batch::{BatchPreview, NamePiece};
 use lightfolder_core::copy::{self, CopyJob, SaveError};
-use lightfolder_core::delete::{DeleteDone, DeletePreview};
+use lightfolder_core::delete::{DeleteDone, DeletePreview, FolderDeletePreview};
 use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::export::{self};
 use lightfolder_core::library::{AddOutcome, Library, LibrarySnapshot};
@@ -333,6 +333,33 @@ pub fn commit_delete(state: State<'_, AppState>, ids: Vec<u32>) -> Result<Delete
     let ids: Vec<i64> = ids.into_iter().map(i64::from).collect();
     library(&state)?
         .commit_delete(&ids)
+        .map_err(|error| error.to_string())
+}
+
+/// The sentence shown before a folder goes to the Recycle Bin or Trash.
+/// Nothing is deleted, and an online-only file is not opened.
+#[tauri::command(async)]
+pub fn preview_delete_folder(
+    state: State<'_, AppState>,
+    folder_id: Option<i64>,
+    library_folder_id: Option<i64>,
+    rel_path: Option<String>,
+) -> Result<FolderDeletePreview, String> {
+    library(&state)?
+        .preview_delete_folder(folder_id, library_folder_id, rel_path.as_deref())
+        .map_err(|error| error.to_string())
+}
+
+/// Sends one folder to the Recycle Bin or Trash. Nothing is removed for good.
+#[tauri::command(async)]
+pub fn commit_delete_folder(
+    state: State<'_, AppState>,
+    folder_id: Option<i64>,
+    library_folder_id: Option<i64>,
+    rel_path: Option<String>,
+) -> Result<DeleteDone, String> {
+    library(&state)?
+        .commit_delete_folder(folder_id, library_folder_id, rel_path.as_deref())
         .map_err(|error| error.to_string())
 }
 
@@ -1227,12 +1254,18 @@ fn with_the_originals_ending(chosen: PathBuf, extension: Option<&str>) -> PathBu
 }
 
 /// Opens a folder in Explorer or Finder, so the folder's own contents are
-/// what you see. The folder is not read. Named by its folder number: the
-/// window never names a path.
+/// what you see. The folder is not read. Named by its folder number, or by
+/// the added folder and the path below it when the folder only holds other
+/// folders. The window never names a path.
 #[tauri::command(async)]
-pub fn show_folder(state: State<'_, AppState>, folder_id: i64) -> Result<(), String> {
+pub fn show_folder(
+    state: State<'_, AppState>,
+    folder_id: Option<i64>,
+    library_folder_id: Option<i64>,
+    rel_path: Option<String>,
+) -> Result<(), String> {
     let Some(path) = library(&state)?
-        .folder_directory(folder_id)
+        .folder_directory_of(folder_id, library_folder_id, rel_path.as_deref())
         .map_err(|error| error.to_string())?
     else {
         return Err("That folder is no longer in the library.".into());
