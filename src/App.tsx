@@ -345,6 +345,8 @@ function Window({ saved }: { saved: Settings }) {
     0,
   );
   const scanning = libraryFolders.some(({ scan }) => scan.state === "scanning");
+  const viewerIndex =
+    viewId !== null && ordered !== null ? ordered.ids.indexOf(viewId) : -1;
 
   return (
     <div className="app">
@@ -517,7 +519,7 @@ function Window({ saved }: { saved: Settings }) {
               </button>
             </p>
           )}
-          {saving && (
+          {saving && viewerIndex < 0 && (
             <p className="notice" role="status">
               <progress value={saving.done} max={Math.max(saving.total, 1)} />
               <span>
@@ -528,7 +530,7 @@ function Window({ saved }: { saved: Settings }) {
               </button>
             </p>
           )}
-          {notice && (
+          {notice && viewerIndex < 0 && (
             <p className="notice" role="status">
               <span>{notice}</span>
               <button
@@ -616,11 +618,12 @@ function Window({ saved }: { saved: Settings }) {
           )}
         </main>
 
-        {viewId !== null && ordered && ordered.ids.indexOf(viewId) >= 0 && (
+        {viewerIndex >= 0 && ordered !== null && viewId !== null && (
           <Viewer
             ids={ordered.ids}
-            index={ordered.ids.indexOf(viewId)}
-            folderId={runAt(ordered.runs, ordered.ids.indexOf(viewId))?.folderId ?? null}
+            index={viewerIndex}
+            runs={ordered.runs}
+            folderId={runAt(ordered.runs, viewerIndex)?.folderId ?? null}
             onIndex={(index) => setViewId(ordered.ids[index])}
             onClose={() => {
               const index = ordered.ids.indexOf(viewId);
@@ -628,6 +631,34 @@ function Window({ saved }: { saved: Settings }) {
               setViewId(null);
             }}
             onNotice={tell}
+            notice={notice}
+            saving={saving}
+            onDismissNotice={onDismissNotice}
+            actions={{
+              onNotice: tell,
+              onRename: (id, name) => setPendingRename({ id, name }),
+              onBatchRename: (itemIds) => setPendingBatch(itemIds),
+              onNewFolder: (itemIds, folderId) =>
+                setPendingMove({
+                  kind: "newFolder",
+                  ids: itemIds,
+                  suggested: `${folderLabel(libraryFolders, folderId)} 2`,
+                }),
+              onSplitHere: (itemIds, folderId) =>
+                setPendingMove({
+                  kind: "newFolder",
+                  ids: itemIds,
+                  suggested: `${folderLabel(libraryFolders, folderId)} 2`,
+                }),
+              onUndo: () => {
+                undoMove()
+                  .then((done) => tell(done?.sentence ?? "There is nothing to undo."))
+                  .catch((error: unknown) => tell(String(error)));
+              },
+              onDelete: (itemIds) => setPendingDelete(itemIds),
+              onRotate: (itemIds, turn) => setPendingRotate({ ids: itemIds, turn }),
+              onExport: (itemIds) => setPendingExport(itemIds),
+            }}
           />
         )}
 

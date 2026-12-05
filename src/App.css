@@ -1196,6 +1196,12 @@ button.link:active:not(:disabled) {
   white-space: normal;
 }
 
+/* The full-window view is dark, and colour is inherited. The menu stays
+   the same light menu as on a tile. */
+.viewer .menu {
+  color: var(--text);
+}
+
 /* The full-window view covers the whole window. The grid stays underneath,
    so closing it returns to the same place. */
 .viewer {
@@ -1321,6 +1327,29 @@ button.link:active:not(:disabled) {
   max-width: 420px;
   text-align: center;
   color: #ccc;
+}
+
+/* A result from the photo's menu. The view covers the notice on the grid,
+   so the same notice is shown here, in the window's own colours. */
+.viewer .notice {
+  color: var(--text);
+  margin: 0 12px 8px;
+}
+
+.viewer button.notice-close,
+.viewer button.notice-close:hover:not(:disabled),
+.viewer button.notice-close:active:not(:disabled) {
+  flex: none;
+  padding: 0 6px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+
+.viewer button.notice-close:hover:not(:disabled) {
+  color: var(--text);
 }
 
 .viewer-video {

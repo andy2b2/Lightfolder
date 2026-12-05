@@ -73,7 +73,8 @@ export function turnOffBrowserLeftovers(target: Window = window): () => void {
   const stop = (event: Event) => event.preventDefault();
 
   // The browser's right-click menu, everywhere. Lightfolder's own menu on
-  // a tile is drawn by the grid and is not affected.
+  // a tile, and on the photo in the full-window view, is drawn by the
+  // window and is not affected.
   target.addEventListener("contextmenu", stop);
   // Dragging a thumbnail, or selected words, out of the window as a file.
   target.addEventListener("dragstart", stop);
