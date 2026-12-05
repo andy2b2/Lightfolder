@@ -7,6 +7,7 @@ import {
 } from "react";
 import { itemsPlaying } from "./animations";
 import { animationUrl, getAnimation, type AnimationInfo } from "./core";
+import { fittedInSquare } from "./fitted";
 
 interface FilmProps {
   id: number;
@@ -14,27 +15,6 @@ interface FilmProps {
   version: number;
   /** The width and height of the square the picture is fitted in, in pixels. */
   side: number;
-}
-
-/**
- * Where a picture of this width and height lies in a square of `side`
- * pixels, fitted inside it and centred, as the thumbnail under it is. In
- * whole pixels.
- */
-function fittedInSquare(
-  width: number,
-  height: number,
-  side: number,
-): { left: number; top: number; width: number; height: number } {
-  const long = Math.max(width, height);
-  const across = Math.max(1, Math.round((side * width) / long));
-  const down = Math.max(1, Math.round((side * height) / long));
-  return {
-    left: Math.round((side - across) / 2),
-    top: Math.round((side - down) / 2),
-    width: across,
-    height: down,
-  };
 }
 
 /**

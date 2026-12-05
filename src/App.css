@@ -707,26 +707,46 @@ button.notice-close:hover:not(:disabled) {
   border-radius: 2px;
   background: var(--placeholder);
   background-clip: padding-box;
-  /* A soft shadow so the thumbnail sits above the white background. */
+  /* A soft shadow on the placeholder, so a tile that has no picture yet
+     still sits above the white background. A loaded photo carries its
+     own shadow, on the photo, not on this square. */
   box-shadow:
     0 1px 2px rgb(0 0 0 / 22%),
     0 2px 5px rgb(0 0 0 / 14%);
 }
 
-/* The thumbnail: the whole photo, fitted inside the square. The neutral
-   square behind it goes once the picture has loaded. */
+/* The thumbnail. Until its own size is known it fills the square. Once
+   it is known (the .fitted class) it is that size, centred, and the
+   square behind it is no longer drawn. */
 .tile-image {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  border-radius: 3px;
+  border-radius: 2px;
   object-fit: contain;
   opacity: 0;
 }
 
+.tile-image.fitted {
+  inset: auto;
+  object-fit: fill;
+  /* The same soft shadow the square used to cast, now around the photo. */
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 22%),
+    0 2px 5px rgb(0 0 0 / 14%);
+}
+
 .tile-picture.has-image {
   background-color: transparent;
+  box-shadow: none;
+}
+
+/* Star, cloud, and video length, placed on the photo's own rectangle. */
+.tile-on-photo {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
 }
 
 /* A moving picture, playing over its thumbnail: an opening placed exactly
@@ -820,14 +840,50 @@ button.notice-close:hover:not(:disabled) {
   fill: #fff;
 }
 
-.tile.selected .tile-picture {
+/* A tile with no picture yet: the square itself is the selection. A tile
+   whose photo has been measured keeps that square clear, and the blue
+   line goes around the photo. */
+.tile.selected .tile-picture:not(:has(.tile-image.fitted)) {
   border-color: var(--accent);
   background-color: var(--selected);
 }
 
-.grid:focus-visible .tile.cursor .tile-picture {
+.tile.selected .tile-image.fitted {
+  box-shadow:
+    0 0 0 3px var(--accent),
+    0 1px 2px rgb(0 0 0 / 22%),
+    0 2px 5px rgb(0 0 0 / 14%);
+}
+
+/* Pointing at a photo draws a lighter line around the photo, not a square.
+   The selection's line wins while the photo is selected. */
+.tile:hover .tile-image.fitted {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent),
+    0 1px 2px rgb(0 0 0 / 28%),
+    0 3px 8px rgb(0 0 0 / 18%);
+}
+
+.tile.selected:hover .tile-image.fitted {
+  box-shadow:
+    0 0 0 3px var(--accent),
+    0 1px 2px rgb(0 0 0 / 22%),
+    0 2px 5px rgb(0 0 0 / 14%);
+}
+
+.tile:hover .tile-picture:not(.has-image) {
+  outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  outline-offset: -2px;
+}
+
+.grid:focus-visible .tile.cursor .tile-picture:not(:has(.tile-image.fitted)) {
   outline: 2px solid var(--text);
   outline-offset: -1px;
+}
+
+.grid:focus-visible .tile.cursor .tile-image.fitted {
+  outline: 2px solid var(--text);
+  outline-offset: 5px;
 }
 
 .status-bar {
