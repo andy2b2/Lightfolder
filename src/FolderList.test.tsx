@@ -482,6 +482,25 @@ test("a folder with a new or changed photo is bold until it is opened", async ()
   await waitFor(() => expect(skiing()).not.toHaveAttribute("data-changed"));
 });
 
+test("a watched folder says whether it is live or checked on a timer, in Folder manager", async () => {
+  fakeCore({
+    ...library,
+    libraryFolders: [
+      { ...library.libraryFolders[0], pace: "live" },
+      { ...library.libraryFolders[1], pace: "timed" },
+    ],
+  });
+  render(<App />);
+  await folderList();
+  fireEvent.click(screen.getByRole("button", { name: "Folder manager" }));
+  const manager = screen.getByRole("dialog", { name: "Folder manager" });
+  expect(within(manager).getByRole("listitem", { name: "Pictures, Watching live" })).toBeInTheDocument();
+  expect(
+    within(manager).getByRole("listitem", { name: "Scans, Checking every 15 minutes" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("navigation", { name: "Folders" })).not.toHaveTextContent("Watching live");
+});
+
 test("a folder's right-click menu shows it in the file manager, hides it, or unhides it with no PIN", async () => {
   const core = fakeCore(library);
   render(<App />);
