@@ -1,14 +1,22 @@
-import { useEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKey, UIEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKey, MouseEvent, UIEvent } from "react";
+import { runAt } from "./continuous";
 import {
+  cancelSave,
   openOriginal,
+  programsFor,
   setHidden,
   setStarred,
   thumbnailUrl,
   viewSide,
   viewUrl,
+  type OpenWithProgram,
+  type SaveProgress,
   type ThumbState,
 } from "./core";
+import type { FolderSpan } from "./gridLayout";
+import { itemMenuItems, type ItemMenuActions } from "./itemMenu";
+import TileMenu from "./TileMenu";
 import { useElementSize } from "./useElementSize";
 import { useItemDetails } from "./useItemDetails";
 import { useThumbnails } from "./useThumbnails";
@@ -19,21 +27,34 @@ const STRIP_CELL = 84;
  * One photo fitted to the window, with the current view's thumbnails along
  * the bottom (v1 plan, section 10). Opens with Enter, Space, or a
  * double-click on a photo. A video's double-click still opens the player.
+ * A right-click on the photo opens the same menu as a right-click on its tile.
  */
 export default function Viewer({
   ids,
   index,
   folderId,
+  runs,
   onIndex,
   onClose,
   onNotice,
+  notice,
+  saving,
+  onDismissNotice,
+  actions,
 }: {
   ids: Uint32Array;
   index: number;
   folderId: number | null;
+  /** Each folder's place in `ids`, so Split stays inside the photo's folder. */
+  runs: readonly FolderSpan[];
   onIndex: (index: number) => void;
   onClose: () => void;
   onNotice: (message: string) => void;
+  /** A sentence from the last action, shown here because this view covers the grid. */
+  notice: string | null;
+  saving: SaveProgress | null;
+  onDismissNotice: () => void;
+  actions: ItemMenuActions;
 }) {
   const dialog = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
@@ -42,6 +63,9 @@ export default function Viewer({
   const [side, setSide] = useState(viewSide);
   const [failedId, setFailedId] = useState<number | null>(null);
   const [photoReady, setPhotoReady] = useState<number | null>(null);
+  /** The right-click menu, open on the photo it was asked for. */
+  const [menu, setMenu] = useState<{ x: number; y: number; id: number } | null>(null);
+  const [programs, setPrograms] = useState<{ id: number; list: OpenWithProgram[] } | null>(null);
 
   const first = Math.max(0, Math.floor(stripScroll / STRIP_CELL) - 3);
   const visibleCount = Math.ceil(stripSize.width / STRIP_CELL) + 6;
@@ -70,7 +94,25 @@ export default function Viewer({
     }
   }, [index]);
 
+  // Asked only when Open with is opened. Listing the programs as the menu
+  // appears would start a helper that takes the window's focus on Windows.
+  function loadPrograms(itemId: number) {
+    if (programs?.id === itemId) return;
+    programsFor(itemId)
+      .then((list) => setPrograms({ id: itemId, list }))
+      .catch(() => setPrograms({ id: itemId, list: [] }));
+  }
+
+  const closeMenu = useCallback(() => {
+    setMenu(null);
+    // Back to the view, so the arrow keys go on moving between photos.
+    dialog.current?.focus();
+  }, []);
+
   const id = ids[index];
+  // The menu belongs to the photo it was opened on. Moving to another
+  // photo closes it, in this render, before it can act on the new one.
+  if (menu !== null && menu.id !== id) setMenu(null);
   const details = detailsOf(id);
   const thumb = thumbOf(id);
   const video = details?.kind === "video";
@@ -91,6 +133,15 @@ export default function Viewer({
   }
 
   function onKeyDown(event: ReactKey) {
+    // While the menu is open its own keys apply. Escape closes the menu
+    // and leaves the photo up; the next Escape leaves the view.
+    if (menu !== null) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu();
+      }
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       onClose();
@@ -116,6 +167,46 @@ export default function Viewer({
       command.catch((error: unknown) => onNotice(String(error)));
     }
   }
+
+  // A right-click on the photo opens the same menu as its tile. The bar,
+  // the previous and next buttons, and the filmstrip are not the photo.
+  // The keyboard's menu key opens it for the photo on screen.
+  function onContextMenu(event: MouseEvent<HTMLDivElement>) {
+    const target = event.target as Element | null;
+    if (target?.closest?.(".menu")) {
+      event.preventDefault();
+      return;
+    }
+    const onPicture = target?.closest?.(".viewer-picture") != null;
+    const menuKey = event.button !== 2;
+    if (!onPicture && !menuKey) return;
+    event.preventDefault();
+    let x = event.clientX;
+    let y = event.clientY;
+    if (!onPicture) {
+      const area = dialog.current?.querySelector(".viewer-picture")?.getBoundingClientRect();
+      if (area && area.width > 0) {
+        x = area.left + area.width / 2;
+        y = area.top + area.height / 2;
+      }
+    }
+    setMenu({ x, y, id });
+  }
+
+  const menuItems =
+    menu === null
+      ? null
+      : itemMenuItems({
+          id: menu.id,
+          several: false,
+          video: detailsOf(menu.id)?.kind === "video",
+          name: detailsOf(menu.id)?.name,
+          chosen: [menu.id],
+          ...sliceFrom(ids, runs, menu.id),
+          programs: programs?.id === menu.id ? programs.list : [],
+          onExpandOpenWith: () => loadPrograms(menu.id),
+          actions,
+        });
 
   const name = details?.name ?? "";
   const cells = [];
@@ -147,6 +238,7 @@ export default function Viewer({
       aria-label={name || "Photo"}
       tabIndex={-1}
       onKeyDown={onKeyDown}
+      onContextMenu={onContextMenu}
     >
       <div className="viewer-bar">
         <button type="button" onClick={onClose}>
@@ -179,6 +271,35 @@ export default function Viewer({
           {details?.hidden ? "Hidden" : "Hide"}
         </button>
       </div>
+      {(saving || notice) && (
+        <div className="viewer-notices">
+          {saving && (
+            <p className="notice" role="status">
+              <progress value={saving.done} max={Math.max(saving.total, 1)} />
+              <span>
+                Saving {saving.index} of {saving.count}: {saving.name}
+              </span>
+              <button type="button" onClick={() => void cancelSave()}>
+                Cancel
+              </button>
+            </p>
+          )}
+          {notice && (
+            <p className="notice" role="status">
+              <span>{notice}</span>
+              <button
+                type="button"
+                className="notice-close"
+                aria-label="Close this message"
+                title="Close this message"
+                onClick={onDismissNotice}
+              >
+                ×
+              </button>
+            </p>
+          )}
+        </div>
+      )}
       <div className="viewer-stage">
         <button type="button" className="viewer-step" aria-label="Previous" onClick={() => step(-1)} disabled={index === 0}>
           ‹
@@ -262,8 +383,38 @@ export default function Viewer({
         <div className="filmstrip-space" style={{ width: ids.length * STRIP_CELL }} />
         {cells}
       </div>
+      {menu && menuItems && (
+        <TileMenu
+          x={menu.x}
+          y={menu.y}
+          items={menuItems}
+          unavailable={null}
+          onClose={closeMenu}
+        />
+      )}
     </div>
   );
+}
+
+/**
+ * This photo and the ones after it in its folder. Later folders stay put,
+ * the same rule as a right-click on a tile.
+ */
+function sliceFrom(
+  ids: Uint32Array,
+  runs: readonly FolderSpan[],
+  id: number,
+): { fromHere: number[]; folderId: number; canSplit: boolean } {
+  const start = ids.indexOf(id);
+  const run = start < 0 ? null : runAt(runs, start);
+  if (run === null || start < 0) {
+    return { fromHere: [id], folderId: 0, canSplit: false };
+  }
+  return {
+    fromHere: Array.from(ids.subarray(start, run.start + run.count)),
+    folderId: run.folderId,
+    canSplit: true,
+  };
 }
 
 function VideoFrame({

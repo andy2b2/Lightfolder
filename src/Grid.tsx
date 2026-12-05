@@ -14,23 +14,17 @@ import { flushSync } from "react-dom";
 import { usePlaying } from "./animations";
 import Film from "./Film";
 import {
-  copyFullPath,
   openOriginal,
-  openWith,
-  openWithProgram,
   programsFor,
-  saveCopy,
-  saveSelected,
   setHidden,
   setStarred,
-  showInFolder,
   thumbnailUrl,
   type OpenWithProgram,
   type ThumbState,
 } from "./core";
 import { ITEM_DRAG } from "./dragging";
 import { fittedInSquare } from "./fitted";
-import { fileManagerName, formatCount, formatDuration } from "./format";
+import { formatCount, formatDuration } from "./format";
 import {
   contentTop,
   folderAt,
@@ -57,7 +51,8 @@ import {
 import { useElementSize } from "./useElementSize";
 import { useItemDetails } from "./useItemDetails";
 import { useThumbnails } from "./useThumbnails";
-import TileMenu, { type TileMenuItem } from "./TileMenu";
+import { itemMenuItems } from "./itemMenu";
+import TileMenu from "./TileMenu";
 
 /** The width of the frame around a tile's picture, as in App.css. */
 const TILE_BORDER = 3;
@@ -383,8 +378,8 @@ export default function Grid({
     scroller.current?.focus();
   }, []);
 
-  function menuItems(id: number, several: boolean): TileMenuItem[] {
-    const video = detailsOf(id)?.kind === "video";
+  function menuItems(id: number, several: boolean) {
+    const details = detailsOf(id);
     const chosen = several
       ? Array.from(ids).filter((item) => selection.ids.has(item))
       : [id];
@@ -396,124 +391,29 @@ export default function Grid({
       section === null || start < 0
         ? [id]
         : Array.from(ids.subarray(start, section.start + section.count));
-    return [
-      {
-        label: "Open",
-        disabled: several,
-        onChoose: () => {
-          openOriginal(id).catch((error) => onNotice(String(error)));
-        },
+    return itemMenuItems({
+      id,
+      several,
+      video: details?.kind === "video",
+      name: details?.name,
+      chosen,
+      fromHere,
+      folderId: section?.folderId ?? 0,
+      canSplit: section !== null && fromHere.length > 0,
+      programs: several || programs?.id !== id ? [] : programs.list,
+      onExpandOpenWith: () => loadPrograms(id),
+      actions: {
+        onNotice,
+        onRename,
+        onBatchRename,
+        onNewFolder,
+        onSplitHere,
+        onUndo,
+        onDelete,
+        onRotate,
+        onExport,
       },
-      {
-        label: "Open with",
-        disabled: several,
-        onChoose: () => {
-          openWith(id).catch((error) => onNotice(String(error)));
-        },
-        onExpand: () => {
-          if (!several) loadPrograms(id);
-        },
-        children: [
-          ...(several || programs?.id !== id ? [] : programs.list).map((program) => ({
-            label: program.name,
-            onChoose: () => {
-              openWithProgram(id, program.token).catch((error) => onNotice(String(error)));
-            },
-          })),
-          {
-            label: "Choose another program…",
-            onChoose: () => {
-              openWith(id).catch((error) => onNotice(String(error)));
-            },
-          },
-        ],
-      },
-      {
-        label: "Rename…",
-        disabled: several,
-        onChoose: () => onRename(id, detailsOf(id)?.name ?? ""),
-      },
-      {
-        label: "Batch rename…",
-        disabled: !several,
-        onChoose: () => onBatchRename(chosen),
-      },
-      {
-        label: "Move to new folder…",
-        onChoose: () => onNewFolder(chosen, section?.folderId ?? 0),
-      },
-      {
-        label: "Split folder here",
-        disabled: section === null || fromHere.length === 0,
-        onChoose: () => {
-          if (section) onSplitHere(fromHere, section.folderId);
-        },
-      },
-      {
-        label: several ? "Save the selected as…" : video ? "Save video as…" : "Save image as…",
-        onChoose: () => {
-          const finished = several ? saveSelected(chosen) : saveCopy(id);
-          finished
-            .then((result) => {
-              if (result.outcome === "cancelled") return;
-              if (result.outcome === "saved") {
-                const original = detailsOf(id)?.name;
-                const what =
-                  original === undefined || original === result.name
-                    ? result.name
-                    : `${original} as ${result.name}`;
-                onNotice(`Saved a copy of ${what} in ${result.folder}`);
-                return;
-              }
-              const skipped =
-                result.skipped > 0
-                  ? ` ${result.skipped} were left as they were (already there, or online only).`
-                  : "";
-              const lead = result.stopped ? "Stopped. " : "";
-              onNotice(
-                `${lead}Saved ${result.saved} in ${result.folder}.${skipped}`,
-              );
-            })
-            .catch((error) => onNotice(String(error)));
-        },
-      },
-      {
-        label: `Show in ${fileManagerName()}`,
-        disabled: several,
-        onChoose: () => {
-          showInFolder(id).catch((error) => onNotice(String(error)));
-        },
-      },
-      {
-        label: "Copy full path",
-        disabled: several,
-        onChoose: () => {
-          copyFullPath(id)
-            .then(() => onNotice("Copied the path."))
-            .catch((error) => onNotice(String(error)));
-        },
-      },
-      {
-        label: "Delete",
-        onChoose: () => onDelete(chosen),
-      },
-      {
-        label: "Rotate right",
-        onChoose: () => onRotate(chosen, "right"),
-      },
-      {
-        label: "Rotate left",
-        onChoose: () => onRotate(chosen, "left"),
-      },
-      {
-        label: "Export…",
-        onChoose: () => onExport(chosen),
-      },
-      {
-        label: "Undo",
-        onChoose: () => onUndo(),
-      },
-    ];
+    });
   }
 
   function onDragStart(event: DragEvent<HTMLDivElement>) {
