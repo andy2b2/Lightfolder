@@ -1,7 +1,6 @@
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -11,16 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import {
-  getSettings,
-  rememberSetting,
-  showFolder,
-  type Folder,
-  type LibraryFolder,
-  type View,
-} from "./core";
-import { HIDE_PIN_SETTING, readStoredPin, type StoredPin } from "./hidePin";
-import PinDialog from "./PinDialog";
+import { showFolder, type Folder, type LibraryFolder, type View } from "./core";
 import TileMenu from "./TileMenu";
 import {
   folderTree,
@@ -114,29 +104,11 @@ export default memo(function FolderList({
   const [menu, setMenu] = useState<{ x: number; y: number; folder: Folder; name: string } | null>(
     null,
   );
-  /** The hidden folder waiting for a PIN, and the PIN already stored, once known. */
-  const [pinFor, setPinFor] = useState<{ id: number; name: string } | null>(null);
-  const [storedPin, setStoredPin] = useState<StoredPin | null | undefined>(undefined);
   // Rows of the tree that have been closed. Everything starts open, the
   // first time.
   const [closed, setClosed] = useState<ReadonlySet<string>>(
     () => new Set(startClosed),
   );
-
-  useEffect(() => {
-    if (pinFor === null) return;
-    let stale = false;
-    getSettings()
-      .then((saved) => {
-        if (!stale) setStoredPin(readStoredPin(saved[HIDE_PIN_SETTING]));
-      })
-      .catch(() => {
-        if (!stale) setStoredPin(null);
-      });
-    return () => {
-      stale = true;
-    };
-  }, [pinFor]);
 
   const listed = showHidden ? libraryFolders : withoutHiddenFolders(libraryFolders);
   if (listed.length === 0) return null;
@@ -246,10 +218,7 @@ export default memo(function FolderList({
                     },
                     {
                       label: "Unhide",
-                      onChoose: () => {
-                        setStoredPin(undefined);
-                        setPinFor({ id: menu.folder.id, name: menu.name });
-                      },
+                      onChoose: () => onHideFolder(menu.folder.id, false),
                     },
                   ]
                 : [
@@ -269,30 +238,6 @@ export default memo(function FolderList({
             }
             unavailable={null}
             onClose={() => setMenu(null)}
-          />,
-          document.body,
-        )}
-      {pinFor &&
-        storedPin !== undefined &&
-        createPortal(
-          <PinDialog
-            stored={storedPin}
-            folderName={pinFor.name}
-            onCancel={() => setPinFor(null)}
-            onAccept={(created) => {
-              const folderId = pinFor.id;
-              const finish = () => {
-                onHideFolder(folderId, false);
-                setPinFor(null);
-              };
-              if (created === null) {
-                finish();
-                return;
-              }
-              rememberSetting(HIDE_PIN_SETTING, JSON.stringify(created))
-                .then(finish)
-                .catch((error: unknown) => onNotice(String(error)));
-            }}
           />,
           document.body,
         )}
