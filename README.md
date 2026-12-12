@@ -106,7 +106,7 @@ Things to try in the grid:
 | See a photo's details | Click it and look at the **Properties** panel on the right. |
 | See a photo large | Double-click it, or press Enter or Space. It fills the window, fitted, with no white frame. Left and right move through the photos and videos you are looking at, Home and End jump, and Esc goes back to the same place in the grid. A kind of picture the window cannot show itself (an iPhone photo, a RAW file, and others) is prepared by Lightfolder at the size of the window. A video shows its thumbnail and a button, **Open in default player**. |
 | Open the original file | Right-click it and choose **Open**. A double-click does this for a video. The original file opens in the program your computer uses for that kind of file, as it would from Explorer or Finder. If nothing on your computer opens that kind of file, your computer asks what to use, as it would there. |
-| Open with another program | Right-click it and choose **Open with**. Programs for that kind of file are listed. **Choose another program…** opens your system's list. Closing that list changes nothing. |
+| Open with another program | Right-click it and choose **Open with…**. Your computer's own Open With dialog opens. Closing that dialog changes nothing. |
 | Rename one file | Select it and press F2, or right-click and choose **Rename…**. The ending stays as it is. A sentence says what will change, and nothing changes until you choose Rename. |
 | Rename several files | Select them, right-click, and choose **Batch rename…**. A table shows each old name and the name it would get. A name that is already there, or that two files would share, is flagged and nothing is renamed until that is fixed. |
 | Save a copy of a photo or video somewhere else | Right-click it and choose **Save image as…** (see below). |
@@ -233,12 +233,12 @@ How it works: Lightfolder does not hand the file to the window, which would open
 
 ### Right-clicking a tile
 
-Right-clicking a tile opens a menu. Open, Open with, Rename, and Show in folder work on one photo or video at a time: with several selected they are greyed out.
+Right-clicking a tile opens a menu. Open, Open with…, Rename, and Show in folder work on one photo or video at a time: with several selected they are greyed out.
 
 | Item | What it does |
 |---|---|
 | **Open** | Opens the original file in the program your computer uses for it. A double-click does this for a video. A double-click on a photo opens the full-window view instead. |
-| **Open with** | Lists programs for that kind of file. Choosing one opens the file in it. **Choose another program…** opens your system's list. Closing the list changes nothing. The file is not opened just to build the list. |
+| **Open with…** | Opens your computer's own Open With dialog. On Windows that is the Open with dialog. On a Mac it is the dialog that asks which application to use. Closing it changes nothing. Lightfolder does not list programs itself, and it does not open the file. |
 | **Rename…** | Asks for a new name. The ending stays exactly as it is, and a name already there is refused. Notes kept beside the photo (`.xmp` and `.aae`) are renamed with it. Nothing changes until you choose Rename. |
 | **Batch rename…** | Renames the selected files from one pattern (text, the date taken, a number, the original name). The table shows every old name and new name first. A clash is flagged and nothing is renamed until it is fixed. |
 | **Move to new folder…** | Moves the selected files into a new folder. A sentence says where, and nothing moves until you choose Move. |

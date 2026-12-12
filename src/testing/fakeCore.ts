@@ -604,13 +604,6 @@ export function fakeCore(library: Library): FakeCore {
           return core.liveFrame;
         case "open_with":
           return null;
-        case "programs_for_item":
-          return [
-            { name: "Photos", token: "photos" },
-            { name: "Preview", token: "preview" },
-          ];
-        case "open_with_program":
-          return null;
         case "item_path":
           return "C:\\Pictures\\Skiing\\IMG_0009.jpg";
         case "copy_item":
