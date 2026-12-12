@@ -291,21 +291,11 @@ input[type="range"]::-moz-range-thumb {
   height: 27px;
 }
 
-.library-folder,
 .folder {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 3px 12px;
-}
-
-.library-folder {
-  position: sticky;
-  top: 0;
-  padding-top: 8px;
-  padding-bottom: 4px;
-  background: var(--surface);
-  font-weight: 600;
 }
 
 .folder {
@@ -348,12 +338,6 @@ button.folder:active:not(:disabled) {
 .folder-listings button:last-child {
   border-left: 0;
   border-radius: 0 6px 6px 0;
-}
-
-/* By date, the library folders are a few lines at the top, not headings
-   that stay in place over what belongs to them. */
-.by-date .library-folder {
-  position: static;
 }
 
 .year-heading {
@@ -438,53 +422,6 @@ button.folder[aria-current]:hover:not(:disabled) {
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   font-weight: 400;
-}
-
-.icon-button {
-  padding: 0 6px;
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
-  font-size: 16px;
-  line-height: 20px;
-}
-
-.icon-button:hover:not(:disabled),
-.icon-button:active:not(:disabled) {
-  background: var(--hover);
-  box-shadow: none;
-}
-
-.scan-line {
-  margin: 0;
-  padding: 0 12px 4px 24px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.folder-setting {
-  padding: 0 6px;
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-button.folder-setting:hover:not(:disabled),
-button.folder-setting:active:not(:disabled),
-button.folder-setting[aria-pressed="true"] {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
-}
-
-button.folder-setting:hover:not(:disabled),
-button.folder-setting:active:not(:disabled) {
-  background: var(--hover);
 }
 
 .scan-failed {

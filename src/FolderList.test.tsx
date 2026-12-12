@@ -81,7 +81,6 @@ test("to begin with, folders are listed by date: grouped by year, newest first",
   expect(listing(list, "By date")).toHaveAttribute("aria-pressed", "true");
   expect(listing(list, "Tree")).toHaveAttribute("aria-pressed", "false");
   expect(groups(list)).toEqual([
-    ["Library folders", []],
     // Folders of both library folders, by their own names.
     ["2021", ["Family11", "Pictures4"]],
     ["2019", ["2019 Lisbon1,100", "Day 240"]],
@@ -96,13 +95,14 @@ test("to begin with, folders are listed by date: grouped by year, newest first",
   ).toHaveTextContent("All photos1,370");
 });
 
-test("by date, each library folder is still there to be removed", async () => {
+test("the list is folders only: no watch, rescan, remove, or scan status", async () => {
   fakeCore({
     ...library,
     libraryFolders: [
-      library.libraryFolders[0],
+      { ...library.libraryFolders[0], pace: "live" },
       {
         ...library.libraryFolders[1],
+        pace: "timed",
         scan: { state: "scanning", filesFound: 10 },
       },
     ],
@@ -110,22 +110,21 @@ test("by date, each library folder is still there to be removed", async () => {
   render(<App />);
   const list = await folderList();
 
-  const libraryFolders = within(list).getByRole("region", {
-    name: "Library folders",
-  });
-  expect(libraryFolders).toHaveTextContent("Pictures1,360");
-  expect(libraryFolders).toHaveTextContent("Scans10");
-  expect(libraryFolders).toHaveTextContent("Scanning… 10 files found");
+  expect(within(list).queryByRole("region", { name: "Library folders" })).toBeNull();
+  expect(within(list).queryByRole("button", { name: "Watch always" })).toBeNull();
+  expect(within(list).queryByRole("button", { name: "Scan once" })).toBeNull();
+  expect(within(list).queryByRole("button", { name: "Rescan now" })).toBeNull();
+  expect(within(list).queryByRole("button", { name: /Remove .+ from library/ })).toBeNull();
+  expect(within(list).queryByText("Watching live.")).toBeNull();
+  expect(within(list).queryByText("Checking every 15 minutes.")).toBeNull();
+  expect(within(list).queryByText("Scanning… 10 files found")).toBeNull();
+  expect(groups(list)[0][0]).toBe("2021");
 
-  fireEvent.click(
-    within(libraryFolders).getByRole("button", {
-      name: "Remove Scans from library",
-    }),
-  );
+  fireEvent.click(listing(list, "Tree"));
 
-  expect(
-    screen.getByRole("dialog", { name: "Remove “Scans” from Lightfolder?" }),
-  ).toBeInTheDocument();
+  expect(within(list).queryByRole("button", { name: /Remove .+ from library/ })).toBeNull();
+  expect(within(list).queryByText("Watching live.")).toBeNull();
+  expect(groups(list).map(([name]) => name)).toEqual(["Pictures", "Scans"]);
 });
 
 test("“Tree” lists folders inside one another, as they are on disk", async () => {
@@ -159,13 +158,6 @@ test("“Tree” lists folders inside one another, as they are on disk", async (
     ],
     ["Scans", ["Grandparents10"]],
   ]);
-  const pictures = within(list).getByRole("region", { name: "Pictures" });
-  expect(pictures).toHaveTextContent("Pictures1,360");
-  expect(
-    within(pictures).getByRole("button", {
-      name: "Remove Pictures from library",
-    }),
-  ).toBeInTheDocument();
 });
 
 test("a folder of the tree can be closed and opened again, and stays as it was left", async () => {
@@ -265,7 +257,7 @@ test("folders move to their year as the core reads when their photos were taken"
   render(<App />);
   const list = await folderList();
   await screen.findByText("215 items");
-  expect(groups(list).slice(1)).toEqual([
+  expect(groups(list)).toEqual([
     ["2025", ["2018 Skiing205", "Family10"]],
   ]);
   const asked = callsTo(core, "get_library").length;
@@ -287,7 +279,7 @@ test("folders move to their year as the core reads when their photos were taken"
   await act(() => emit("details-progress", { done: 215, total: 215 }));
 
   await waitFor(() =>
-    expect(groups(list).slice(1)).toEqual([
+    expect(groups(list)).toEqual([
       ["2025", ["Family10"]],
       ["2018", ["2018 Skiing205"]],
     ]),
@@ -334,7 +326,7 @@ test("a folder with no date at all is listed last", async () => {
   render(<App />);
   const list = await folderList();
 
-  expect(groups(list).slice(1)).toEqual([
+  expect(groups(list)).toEqual([
     ["2021", ["Family10"]],
     ["No date", ["Odd5"]],
   ]);
@@ -488,19 +480,6 @@ test("a folder with a new or changed photo is bold until it is opened", async ()
 
   fireEvent.click(skiing());
   await waitFor(() => expect(skiing()).not.toHaveAttribute("data-changed"));
-});
-
-test("a watched folder says whether it is live or checked on a timer", async () => {
-  fakeCore({
-    ...library,
-    libraryFolders: [
-      { ...library.libraryFolders[0], pace: "live" },
-      { ...library.libraryFolders[1], pace: "timed" },
-    ],
-  });
-  render(<App />);
-  expect(await screen.findByText("Watching live.")).toBeTruthy();
-  expect(screen.getByText("Checking every 15 minutes.")).toBeTruthy();
 });
 
 test("a folder's right-click menu shows it in the file manager, hides it, or unhides it with no PIN", async () => {
