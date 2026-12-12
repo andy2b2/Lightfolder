@@ -5,6 +5,8 @@ import {
   foldersByDate,
   foldersInOrder,
   rowsInView,
+  scrollTopToReveal,
+  treeAncestorKeys,
   treeRows,
   type TreeNode,
 } from "./folderViews";
@@ -252,6 +254,27 @@ test("the continuous scroll follows the list, including a closed branch", () => 
     "Skiing",
     "Lisbon",
   ]);
+});
+
+test("a folder's tree ancestors are the rows that contain it", () => {
+  expect(treeAncestorKeys(1, "")).toEqual([]);
+  expect(treeAncestorKeys(1, "Family")).toEqual([]);
+  expect(treeAncestorKeys(1, "Trips/2018 Skiing")).toEqual(["1/Trips"]);
+  expect(treeAncestorKeys(2, "Trips/2019 Lisbon/Day 2")).toEqual([
+    "2/Trips",
+    "2/Trips/2019 Lisbon",
+  ]);
+});
+
+test("scrolling a row into view leaves a row that is already showing", () => {
+  expect(scrollTopToReveal(0, 600, 100, 27)).toBe(0);
+  expect(scrollTopToReveal(400, 600, 500, 27)).toBe(400);
+  // Above the window: the row comes to the top, one row clear of the edge.
+  expect(scrollTopToReveal(1_000, 600, 100, 27)).toBe(73);
+  // Below the window: the row comes to the bottom, one row clear.
+  expect(scrollTopToReveal(0, 600, 2_000, 27)).toBe(1_454);
+  // Nothing has been measured, so the scroll stays where it was.
+  expect(scrollTopToReveal(40, 0, 2_000, 27)).toBe(40);
 });
 
 test("a list that is out of view has no rows to draw", () => {

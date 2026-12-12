@@ -197,6 +197,22 @@ export function folderTree(libraryFolder: LibraryFolder): TreeNode[] {
   return own ? [own, ...top] : top;
 }
 
+/**
+ * The keys of the tree rows that contain `relPath`, not including the
+ * folder itself. A folder at the top of a library folder has none. The
+ * keys match `folderTree`: the library folder's number, a slash, then the
+ * path of that row.
+ */
+export function treeAncestorKeys(libraryFolderId: number, relPath: string): string[] {
+  if (relPath === "") return [];
+  const parts = relPath.split("/");
+  const keys: string[] = [];
+  for (let depth = 1; depth < parts.length; depth++) {
+    keys.push(`${libraryFolderId}/${parts.slice(0, depth).join("/")}`);
+  }
+  return keys;
+}
+
 /** One row of the tree as it is drawn: a folder and how deep it is nested. */
 export interface TreeRow {
   node: TreeNode;
@@ -255,4 +271,28 @@ export function rowsInView(
   const end = Math.ceil((endInView + ROWS_TO_SPARE) / ROW_STEP) * ROW_STEP;
   const clamp = (row: number) => Math.min(count, Math.max(0, row));
   return { first: clamp(first), end: clamp(end) };
+}
+
+/**
+ * Where to put the scroll bar so a row is inside the window. A row that is
+ * already inside stays put, so choosing another photo in a folder you can
+ * already see does not jump the list. `viewHeight` of 0 means the list has
+ * not been measured yet, and the scroll is left as it is. One row of space
+ * is kept at the edge when the window is tall enough, so a heading that
+ * stays put does not cover the row.
+ */
+export function scrollTopToReveal(
+  scrollTop: number,
+  viewHeight: number,
+  rowTop: number,
+  rowHeight: number,
+): number {
+  if (viewHeight <= 0 || rowHeight <= 0) return scrollTop;
+  const inset = viewHeight >= rowHeight * 3 ? rowHeight : 0;
+  if (rowTop < scrollTop + inset) return Math.max(0, rowTop - inset);
+  const rowBottom = rowTop + rowHeight;
+  if (rowBottom > scrollTop + viewHeight - inset) {
+    return Math.max(0, rowBottom - viewHeight + inset);
+  }
+  return scrollTop;
 }
