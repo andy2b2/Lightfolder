@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 use chrono::Local;
 use rusqlite::OptionalExtension;
+use rusqlite::types::{ToSql, ToSqlOutput};
 use serde::{Deserialize, Serialize};
 
 use crate::library::Library;
-use crate::media::MediaKind;
+use crate::media::{self, MediaKind};
 use crate::{Error, Result};
 
 /// A set of items the grid can show.
@@ -43,8 +44,12 @@ pub struct Sort {
 }
 
 /// Which items of a view stay in the grid. The usual value leaves the view
-/// as it is: every photo and video, starred or not, with or without a place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// as it is: every photo and video, starred or not, with or without a place,
+/// of any date, size, kind, shape, and name.
+///
+/// A bound that is missing is open. An empty `kinds` is every kind. An
+/// empty `filename` is every name. Nothing here opens a file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Filter {
     #[serde(default)]
@@ -53,6 +58,25 @@ pub struct Filter {
     pub starred_only: bool,
     #[serde(default)]
     pub geotagged_only: bool,
+    /// Inclusive, in the same wall-clock milliseconds the index stores.
+    #[serde(default)]
+    pub date_from_ms: Option<i64>,
+    #[serde(default)]
+    pub date_to_ms: Option<i64>,
+    /// Inclusive file size, in bytes.
+    #[serde(default)]
+    pub size_from: Option<i64>,
+    #[serde(default)]
+    pub size_to: Option<i64>,
+    /// Type-menu ids. Empty means every kind that is present.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    #[serde(default)]
+    pub orientation: ShapeFilter,
+    /// A piece of the file name. Capitals do not matter. `%` and `_` are
+    /// ordinary characters, not wildcards.
+    #[serde(default)]
+    pub filename: String,
 }
 
 impl Default for Filter {
@@ -61,8 +85,27 @@ impl Default for Filter {
             media: MediaFilter::All,
             starred_only: false,
             geotagged_only: false,
+            date_from_ms: None,
+            date_to_ms: None,
+            size_from: None,
+            size_to: None,
+            kinds: Vec::new(),
+            orientation: ShapeFilter::Any,
+            filename: String::new(),
         }
     }
+}
+
+/// Landscape, portrait, or square, after the camera's turn is applied.
+/// `Any` does not look at the width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ShapeFilter {
+    #[default]
+    Any,
+    Landscape,
+    Portrait,
+    Square,
 }
 
 /// Photos, videos, or both. The top bar's three-way control.
@@ -126,22 +169,158 @@ fn listing_clause(
     })
 }
 
-/// The extra AND clauses for a filter. The usual filter adds nothing, so a
-/// large view stays a plain read.
-fn narrow_clause(filter: &Filter) -> String {
-    let mut clause = String::new();
+/// A value bound into a filter question. Never written into the SQL text.
+enum Bound {
+    Integer(i64),
+    Text(String),
+}
+
+impl ToSql for Bound {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        match self {
+            Bound::Integer(value) => value.to_sql(),
+            Bound::Text(value) => value.to_sql(),
+        }
+    }
+}
+
+struct Narrow {
+    sql: String,
+    params: Vec<Bound>,
+}
+
+/// The characters after a file's last dot, in lower case. The short end is
+/// checked first, so the last dot wins. An ending longer than 8 characters
+/// is not a kind the app lists.
+const EXTENSION_SQL: &str = "CASE \
+    WHEN substr(items.name, -2, 1) = '.' THEN lower(substr(items.name, -1)) \
+    WHEN substr(items.name, -3, 1) = '.' THEN lower(substr(items.name, -2)) \
+    WHEN substr(items.name, -4, 1) = '.' THEN lower(substr(items.name, -3)) \
+    WHEN substr(items.name, -5, 1) = '.' THEN lower(substr(items.name, -4)) \
+    WHEN substr(items.name, -6, 1) = '.' THEN lower(substr(items.name, -5)) \
+    WHEN substr(items.name, -7, 1) = '.' THEN lower(substr(items.name, -6)) \
+    WHEN substr(items.name, -8, 1) = '.' THEN lower(substr(items.name, -7)) \
+    WHEN substr(items.name, -9, 1) = '.' THEN lower(substr(items.name, -8)) \
+    ELSE '' END";
+
+/// Width and height as the photo is shown, after the camera's turn.
+const SHOWN_WIDTH: &str = "CASE WHEN COALESCE(items.orientation, 1) IN (5, 6, 7, 8) \
+    THEN items.height ELSE items.width END";
+const SHOWN_HEIGHT: &str = "CASE WHEN COALESCE(items.orientation, 1) IN (5, 6, 7, 8) \
+    THEN items.width ELSE items.height END";
+
+/// The extra AND clauses for a filter, and the values that fill them.
+/// The usual filter adds nothing, so a large view stays a plain read.
+fn narrow_clause(filter: &Filter) -> Narrow {
+    let mut sql = String::new();
+    let mut params = Vec::new();
     match filter.media {
         MediaFilter::All => {}
-        MediaFilter::Photos => clause.push_str(" AND items.kind = 0"),
-        MediaFilter::Videos => clause.push_str(" AND items.kind = 1"),
+        MediaFilter::Photos => sql.push_str(" AND items.kind = 0"),
+        MediaFilter::Videos => sql.push_str(" AND items.kind = 1"),
     }
     if filter.starred_only {
-        clause.push_str(" AND items.starred = 1");
+        sql.push_str(" AND items.starred = 1");
     }
     if filter.geotagged_only {
-        clause.push_str(" AND items.latitude IS NOT NULL AND items.longitude IS NOT NULL");
+        sql.push_str(" AND items.latitude IS NOT NULL AND items.longitude IS NOT NULL");
     }
-    clause
+    let (date_from, date_to) = ordered(filter.date_from_ms, filter.date_to_ms);
+    let date = item_date_sql();
+    if let Some(from) = date_from {
+        sql.push_str(&format!(" AND ({date}) >= ?"));
+        params.push(Bound::Integer(from));
+    }
+    if let Some(to) = date_to {
+        sql.push_str(&format!(" AND ({date}) <= ?"));
+        params.push(Bound::Integer(to));
+    }
+    let (size_from, size_to) = ordered(filter.size_from, filter.size_to);
+    if let Some(from) = size_from {
+        sql.push_str(" AND items.size >= ?");
+        params.push(Bound::Integer(from));
+    }
+    if let Some(to) = size_to {
+        sql.push_str(" AND items.size <= ?");
+        params.push(Bound::Integer(to));
+    }
+    let mut extensions = Vec::new();
+    for id in &filter.kinds {
+        if let Some(listed) = media::extensions_for_kind(id) {
+            for extension in listed {
+                if !extensions.contains(&extension) {
+                    extensions.push(extension);
+                }
+            }
+        }
+    }
+    if !filter.kinds.is_empty() {
+        if extensions.is_empty() {
+            // A kind the app does not list must not show the whole library.
+            sql.push_str(" AND 0 = 1");
+        } else {
+            let marks = extensions
+                .iter()
+                .map(|_| "?")
+                .collect::<Vec<_>>()
+                .join(", ");
+            sql.push_str(&format!(" AND {EXTENSION_SQL} IN ({marks})"));
+            for extension in extensions {
+                params.push(Bound::Text(extension.to_owned()));
+            }
+        }
+    }
+    match filter.orientation {
+        ShapeFilter::Any => {}
+        ShapeFilter::Landscape => sql.push_str(&format!(
+            " AND items.width IS NOT NULL AND items.height IS NOT NULL AND {SHOWN_WIDTH} > {SHOWN_HEIGHT}"
+        )),
+        ShapeFilter::Portrait => sql.push_str(&format!(
+            " AND items.width IS NOT NULL AND items.height IS NOT NULL AND {SHOWN_HEIGHT} > {SHOWN_WIDTH}"
+        )),
+        ShapeFilter::Square => sql.push_str(&format!(
+            " AND items.width IS NOT NULL AND items.height IS NOT NULL AND {SHOWN_WIDTH} = {SHOWN_HEIGHT}"
+        )),
+    }
+    let filename = filter.filename.trim();
+    if !filename.is_empty() {
+        sql.push_str(" AND items.name LIKE ? ESCAPE '\\'");
+        params.push(Bound::Text(like_contains(filename)));
+    }
+    Narrow { sql, params }
+}
+
+/// Puts the two ends in order. A missing end stays missing.
+fn ordered(from: Option<i64>, to: Option<i64>) -> (Option<i64>, Option<i64>) {
+    match (from, to) {
+        (Some(from), Some(to)) if from > to => (Some(to), Some(from)),
+        other => other,
+    }
+}
+
+/// `%` and `_` are written as ordinary characters, so a search for `100%`
+/// does not match every name.
+fn like_contains(text: &str) -> String {
+    let mut pattern = String::from("%");
+    for character in text.chars() {
+        if character == '\\' || character == '%' || character == '_' {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern.push('%');
+    pattern
+}
+
+fn collect_rows<T>(
+    connection: &rusqlite::Connection,
+    sql: &str,
+    params: &[Bound],
+    row: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    let mut statement = connection.prepare_cached(sql)?;
+    let rows = statement.query_map(rusqlite::params_from_iter(params), row)?;
+    rows.collect()
 }
 
 /// The piece of a question to the index that gives the date an item is
@@ -206,21 +385,28 @@ impl Library {
             // keeps a large view inside its time. A filter that is off adds
             // nothing to that read.
             let (from, hidden) = listing_clause(connection, show_hidden)?;
-            match view {
-                View::All => connection
-                    .prepare_cached(&format!(
-                        "SELECT items.id, items.name, {sort_value} {from} WHERE 1 = 1{hidden}{narrow}"
-                    ))?
-                    .query_map([], row)?
-                    .collect(),
-                View::Folder { folder_id } => connection
-                    .prepare_cached(&format!(
-                        "SELECT items.id, items.name, {sort_value} {from}
-                         WHERE items.folder_id = ?1{hidden}{narrow}"
-                    ))?
-                    .query_map([folder_id], row)?
-                    .collect(),
-            }
+            let (sql, params) = match view {
+                View::All => (
+                    format!(
+                        "SELECT items.id, items.name, {sort_value} {from} WHERE 1 = 1{hidden}{}",
+                        narrow.sql
+                    ),
+                    narrow.params,
+                ),
+                View::Folder { folder_id } => {
+                    let mut params = vec![Bound::Integer(folder_id)];
+                    params.extend(narrow.params);
+                    (
+                        format!(
+                            "SELECT items.id, items.name, {sort_value} {from}
+                             WHERE items.folder_id = ?{hidden}{}",
+                            narrow.sql
+                        ),
+                        params,
+                    )
+                }
+            };
+            collect_rows(connection, &sql, &params, row)
         })
     }
 
@@ -323,15 +509,103 @@ impl Library {
         let narrow = narrow_clause(filter);
         self.index.read(|connection| {
             let (from, hidden) = listing_clause(connection, show_hidden)?;
-            connection
-                .prepare_cached(&format!(
+            collect_rows(
+                connection,
+                &format!(
                     "SELECT items.id, items.folder_id, items.name, {sort_value}
-                     {from} WHERE 1 = 1{hidden}{narrow}"
-                ))?
-                .query_map([], row)?
-                .collect()
+                     {from} WHERE 1 = 1{hidden}{}",
+                    narrow.sql
+                ),
+                &narrow.params,
+                row,
+            )
         })
     }
+
+    /// Which kinds are in the library, and the smallest and largest file,
+    /// for the top bar. Only the Photos / Videos / All choice, the star,
+    /// and the map pin narrow this. The other filters do not, so the Type
+    /// menu does not disappear while you are choosing. Nothing is opened.
+    pub fn filter_facts(&self, show_hidden: bool, filter: &Filter) -> Result<FilterFacts> {
+        let standing = Filter {
+            media: filter.media,
+            starred_only: filter.starred_only,
+            geotagged_only: filter.geotagged_only,
+            ..Filter::default()
+        };
+        let narrow = narrow_clause(&standing);
+        self.index.read(|connection| {
+            let (from, hidden) = listing_clause(connection, show_hidden)?;
+            let mut counts: std::collections::BTreeMap<String, (String, i64)> =
+                std::collections::BTreeMap::new();
+            let mut statement = connection.prepare_cached(&format!(
+                "SELECT {EXTENSION_SQL} AS ext, COUNT(*) {from} WHERE 1 = 1{hidden}{} GROUP BY ext",
+                narrow.sql
+            ))?;
+            let mut rows = statement.query(rusqlite::params_from_iter(narrow.params.iter()))?;
+            while let Some(row) = rows.next()? {
+                let extension: String = row.get(0)?;
+                let count: i64 = row.get(1)?;
+                if let Some((id, label)) = media::kind_of_extension(&extension) {
+                    let entry = counts.entry(id).or_insert((label, 0));
+                    entry.1 += count;
+                }
+            }
+            drop(rows);
+            drop(statement);
+            let (smallest, largest) = connection.query_row(
+                &format!(
+                    "SELECT MIN(items.size), MAX(items.size) {from} WHERE 1 = 1{hidden}{}",
+                    narrow.sql
+                ),
+                rusqlite::params_from_iter(narrow.params.iter()),
+                |row| {
+                    let smallest: Option<i64> = row.get(0)?;
+                    let largest: Option<i64> = row.get(1)?;
+                    Ok((smallest.unwrap_or(0), largest.unwrap_or(0)))
+                },
+            )?;
+            let mut kinds: Vec<PresentKind> = counts
+                .into_iter()
+                .map(|(id, (label, count))| PresentKind {
+                    id,
+                    label,
+                    count: u32::try_from(count).unwrap_or(u32::MAX),
+                })
+                .collect();
+            kinds.sort_by(|one, other| {
+                other
+                    .count
+                    .cmp(&one.count)
+                    .then_with(|| one.label.cmp(&other.label))
+            });
+            Ok(FilterFacts {
+                kinds,
+                smallest: u64::try_from(smallest).unwrap_or(0),
+                largest: u64::try_from(largest).unwrap_or(0),
+            })
+        })
+    }
+}
+
+/// One kind the Type menu can offer, and how many files of it there are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresentKind {
+    pub id: String,
+    pub label: String,
+    pub count: u32,
+}
+
+/// What the top bar needs in order to draw Type and Size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterFacts {
+    pub kinds: Vec<PresentKind>,
+    /// The smallest file, in bytes. Zero when the library has no files.
+    pub smallest: u64,
+    /// The largest file, in bytes.
+    pub largest: u64,
 }
 
 /// The items of one folder, already in the order the grid should show them.
@@ -981,6 +1255,114 @@ mod tests {
         };
         assert_eq!(names_filtered(&library, placed), ["a.jpg", "c.mov"]);
         let _ = home;
+    }
+
+    #[test]
+    fn top_bar_filters_use_only_the_index() {
+        let (home, library) = library_with(&["cat.JPG", "dog.png", "clip.mp4", "100%.jpg"]);
+        library
+            .index
+            .write(|transaction| {
+                transaction.execute(
+                    "UPDATE items SET date_ms = ?1, size = 100, width = 4000, height = 3000, orientation = 1
+                     WHERE name = 'cat.JPG'",
+                    [1_577_836_800_000i64],
+                )?;
+                transaction.execute(
+                    "UPDATE items SET date_ms = ?1, size = 500, width = 3000, height = 4000, orientation = 1
+                     WHERE name = 'dog.png'",
+                    [1_609_459_200_000i64],
+                )?;
+                transaction.execute(
+                    "UPDATE items SET date_ms = ?1, size = 900, width = 4000, height = 3000, orientation = 6
+                     WHERE name = 'clip.mp4'",
+                    [1_577_923_200_000i64],
+                )?;
+                transaction.execute(
+                    "UPDATE items SET date_ms = ?1, size = 200, width = 1000, height = 1000, orientation = 1
+                     WHERE name = '100%.jpg'",
+                    [1_577_836_800_000i64],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        // 1 January 2020, as wall-clock milliseconds. The video is 2 January,
+        // so it stays out.
+        let january = Filter {
+            date_from_ms: Some(1_577_836_800_000),
+            date_to_ms: Some(1_577_923_199_999),
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, january), ["100%.jpg", "cat.JPG"]);
+
+        let jpeg = Filter {
+            kinds: vec!["jpeg".to_owned()],
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, jpeg), ["100%.jpg", "cat.JPG"]);
+
+        let mid_size = Filter {
+            size_from: Some(150),
+            size_to: Some(600),
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, mid_size), ["100%.jpg", "dog.png"]);
+
+        let landscape = Filter {
+            orientation: ShapeFilter::Landscape,
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, landscape), ["cat.JPG"]);
+        let portrait = Filter {
+            orientation: ShapeFilter::Portrait,
+            ..Filter::default()
+        };
+        // The video was stored landscape and turned on its side.
+        assert_eq!(
+            names_filtered(&library, portrait.clone()),
+            ["clip.mp4", "dog.png"]
+        );
+        let square = Filter {
+            orientation: ShapeFilter::Square,
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, square), ["100%.jpg"]);
+
+        let named = Filter {
+            filename: "CaT".to_owned(),
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, named), ["cat.JPG"]);
+        let percent = Filter {
+            filename: "100%".to_owned(),
+            ..Filter::default()
+        };
+        assert_eq!(names_filtered(&library, percent.clone()), ["100%.jpg"]);
+
+        library
+            .index
+            .write(|transaction| {
+                transaction.execute(
+                    "UPDATE items SET width = NULL, height = NULL WHERE name = 'dog.png'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(names_filtered(&library, portrait.clone()), ["clip.mp4"]);
+
+        let facts = library.filter_facts(false, &Filter::default()).unwrap();
+        let ids: Vec<&str> = facts.kinds.iter().map(|kind| kind.id.as_str()).collect();
+        assert!(ids.contains(&"jpeg"));
+        assert!(ids.contains(&"png"));
+        assert!(ids.contains(&"mp4"));
+        assert_eq!(facts.smallest, 100);
+        assert_eq!(facts.largest, 900);
+
+        let sections = library.continuous_items(BY_NAME, false, percent).unwrap();
+        assert_eq!(sections.len(), 1);
+        let _ = (home, portrait);
     }
 
     fn names_filtered(library: &Library, filter: Filter) -> Vec<String> {
