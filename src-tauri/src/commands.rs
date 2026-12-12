@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lightfolder_core::batch::{BatchPreview, NamePiece};
+use lightfolder_core::clipboard::clipboard_image;
 use lightfolder_core::copy::{self, CopyJob, SaveError};
 use lightfolder_core::delete::{DeleteDone, DeletePreview};
 use lightfolder_core::disk::{Disk, RealDisk};
@@ -15,13 +16,15 @@ use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
 use lightfolder_core::rotate::{RotatePreview, Turn};
-use lightfolder_core::thumbs::{Film, ThumbInfo};
+use lightfolder_core::thumbs::picture::MOST_WINDOW_SIDE;
+use lightfolder_core::thumbs::{Film, ThumbInfo, WindowView};
 use lightfolder_core::views::{Filter, ItemDetails, Sort, View, continuous_item_bytes};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Response;
 use tauri::{Emitter, State, Window};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::clipboard::{self, Offer, PictureGap};
 use crate::{AppState, reveal};
 
 /// Sent to the window as a copy is written, so a bar can show how far it
@@ -964,6 +967,65 @@ pub fn item_path(state: State<'_, AppState>, id: u32) -> Result<String, String> 
         return Err("It is no longer in the library.".into());
     };
     Ok(reveal::path_to_show(&path))
+}
+
+/// Copies the photo onto the clipboard, as a picture and as the file when
+/// the system can hold both. A video is copied as the file. A file that is
+/// online only is not opened, and so is not downloaded.
+///
+/// The item is named by its number. The window names no file.
+#[tauri::command(async)]
+pub fn copy_item(state: State<'_, AppState>, id: u32) -> Result<String, String> {
+    let file = library(&state)?
+        .item_file(id)
+        .map_err(|error| error.to_string())?;
+    let Some((kind, path)) = file else {
+        return Err("That item is no longer in the library.".into());
+    };
+    let name = file_name(&path);
+    // Said before the file is opened. Only its attributes are read, which
+    // downloads nothing.
+    match RealDisk.is_cloud_only(&path) {
+        Ok(true) => return Err(online_only(&name)),
+        Ok(false) => {}
+        Err(_) => return Err(format!("{} is no longer there.", path.display())),
+    }
+
+    let mut gap = match kind {
+        MediaKind::Video => PictureGap::NotAPicture,
+        MediaKind::Photo => PictureGap::Unreadable,
+    };
+    let mut png = None;
+    let mut dib = None;
+    if kind == MediaKind::Photo
+        && let Ok(thumbnailer) = &state.thumbnailer
+    {
+        match thumbnailer.for_the_window(id, MOST_WINDOW_SIDE) {
+            Ok(WindowView::Picture(picture)) => {
+                if let Some(image) = clipboard_image(picture.mime, &picture.bytes) {
+                    png = Some(image.png);
+                    dib = Some(image.dib);
+                    gap = PictureGap::None;
+                }
+            }
+            Ok(WindowView::Cloud) => return Err(online_only(&name)),
+            Ok(WindowView::TooLarge) => gap = PictureGap::TooLarge,
+            Ok(WindowView::Unavailable) | Err(_) => gap = PictureGap::Unreadable,
+        }
+    }
+
+    let placed = clipboard::place(&Offer {
+        png: png.as_deref(),
+        dib: dib.as_deref(),
+        file: &path,
+    })?;
+    clipboard::words(gap, placed)
+}
+
+fn online_only(name: &str) -> String {
+    format!(
+        "{name} is online only: OneDrive or iCloud keeps it, and it is not on this computer. Lightfolder never downloads a file by itself, so it was not copied."
+    )
 }
 
 fn could_not_open(kind: MediaKind) -> String {

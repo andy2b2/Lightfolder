@@ -634,6 +634,16 @@ export function itemPath(id: number): Promise<string> {
   return invoke<string>("item_path", { id });
 }
 
+/**
+ * Copies the photo onto the clipboard: the picture, and the file, as far
+ * as this computer's clipboard can hold both. A video is copied as the
+ * file. Resolves with a sentence to show. Fails with a sentence when it
+ * cannot, including when the file is online only.
+ */
+export function copyItem(id: number): Promise<string> {
+  return invoke<string>("copy_item", { id });
+}
+
 /** Copies that path. Fails with a sentence when it cannot. */
 export async function copyFullPath(id: number): Promise<void> {
   const path = await itemPath(id);

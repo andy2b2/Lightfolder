@@ -6,6 +6,7 @@
 
 pub mod batch;
 pub mod changer;
+pub mod clipboard;
 pub mod copy;
 pub mod delete;
 pub mod disk;
