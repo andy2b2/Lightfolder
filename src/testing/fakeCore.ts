@@ -54,6 +54,8 @@ export interface FakeCore {
   showInFolderProblem: string | null;
   /** Set to make Copy fail, with this as the reason. Otherwise it copies. */
   copyProblem: string | null;
+  /** Set so deleting a folder from disk is refused, with a sentence. */
+  folderDeleteBlocked: string | null;
   /**
    * What is remembered about how the window was left, by name. Empty to
    * begin with, as on the first run. What the window asks to be
@@ -248,6 +250,7 @@ export function fakeCore(library: Library): FakeCore {
     }),
     showInFolderProblem: null,
     copyProblem: null,
+    folderDeleteBlocked: null,
     settings: {},
     settingsProblem: null,
     propertiesOf: (item) => ({
@@ -621,6 +624,31 @@ export function fakeCore(library: Library): FakeCore {
             deleted: 1,
             skipped: 0,
             sentence: "Deleted 1 file. It is in the Recycle Bin or Trash.",
+          };
+        case "preview_delete_folder":
+          if (core.folderDeleteBlocked !== null) {
+            return {
+              sentence: core.folderDeleteBlocked,
+              name: "Family",
+              path: "/Users/me/Pictures/Family",
+              count: 0,
+              blocked: core.folderDeleteBlocked,
+            };
+          }
+          return {
+            sentence:
+              'Delete the folder "Family" from disk? The folder and everything inside it will go to the Recycle Bin or Trash, including files Lightfolder does not show. The library lists 11 photos and videos there. This is not Hide, and it is not Remove from library: those leave the folder on disk. To get it back, restore it from the Recycle Bin or Trash. Undo will not bring it back.',
+            name: "Family",
+            path: "/Users/me/Pictures/Family",
+            count: 11,
+            blocked: null,
+          };
+        case "commit_delete_folder":
+          return {
+            deleted: 1,
+            skipped: 0,
+            sentence:
+              'Deleted the folder "Family". It is in the Recycle Bin or Trash. Restore it from there to get it back. Undo will not bring it back.',
           };
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
