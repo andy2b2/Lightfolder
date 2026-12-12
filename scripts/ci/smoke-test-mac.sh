@@ -201,7 +201,24 @@ try_the_menu() {
       fi
       sleep 0.5
     done
-    [ -n "$shown" ] && break
+    if [ -n "$shown" ]; then
+      sleep 1
+      # The later Open step hands this file to Preview. A pretend camera
+      # file is not a picture Preview can show, so that step would fail
+      # even though Open did the right thing. Try another tile.
+      candidate=$(within 15 osascript -e 'tell application "Finder" to POSIX path of ((item 1 of (get selection)) as alias)' 2>/dev/null || true)
+      case "$(printf '%s' "$candidate" | tr '[:upper:]' '[:lower:]')" in
+        *.jpg|*.jpeg|*.png|*.gif|*.webp|*.bmp|*.tif|*.tiff) original=$candidate; break ;;
+        "") break ;;
+        *)
+          note "Show in Finder landed on $(basename "$candidate"), which Preview on this Mac does not open, so another tile is tried"
+          shown=""
+          within 15 osascript -e 'tell application "Finder" to close every window' >/dev/null 2>&1 || true
+          open "$app"
+          sleep 1
+          ;;
+      esac
+    fi
     # Kept, to see afterwards what happened at each place that did not
     # lead to a Finder window.
     cp "$MENU_SCREENSHOTS/1-right-click-on-a-tile.png" "$MENU_SCREENSHOTS/place-$step-menu.png" 2>/dev/null || true
