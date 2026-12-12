@@ -244,6 +244,41 @@ export function rescanLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("rescan_library_folder", { libraryFolderId });
 }
 
+/** A folder directly inside an added folder, or inside one of those. */
+export interface ChildFolder {
+  name: string;
+  /** Path below the added folder, with "/" between names. */
+  relPath: string;
+  /** This folder and everything inside it are in the library. */
+  included: boolean;
+  /** Included, and a folder inside it has been left out. */
+  partial: boolean;
+}
+
+/**
+ * The folders directly inside an added folder, or inside one folder of it.
+ * `relPath` is empty for the added folder itself. Only names are read, so a
+ * file that is online only is not downloaded.
+ */
+export function listChildFolders(
+  libraryFolderId: number,
+  relPath: string,
+): Promise<ChildFolder[]> {
+  return invoke<ChildFolder[]>("list_child_folders", { libraryFolderId, relPath });
+}
+
+/**
+ * Includes a folder inside one that was added, or leaves it out. Leaving it
+ * out forgets it here and does not delete or change anything on disk.
+ */
+export function setFolderIncluded(
+  libraryFolderId: number,
+  relPath: string,
+  included: boolean,
+): Promise<void> {
+  return invoke<void>("set_folder_included", { libraryFolderId, relPath, included });
+}
+
 /** Stars or unstars items. Nothing on disk is changed. */
 export function setStarred(ids: number[], starred: boolean): Promise<void> {
   return invoke<void>("set_starred", { ids, starred });

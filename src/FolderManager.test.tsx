@@ -239,6 +239,58 @@ test("Escape leaves the manager open while a removal is being confirmed", async 
   expect(screen.getByRole("dialog", { name: "Folder manager" })).toBeInTheDocument();
 });
 
+test("a child folder starts included, and clearing its box leaves it out", async () => {
+  const core = fakeCore(library);
+  core.childFolders["1:"] = [
+    { name: "Lisbon", relPath: "Lisbon" },
+    { name: "Private", relPath: "Private" },
+  ];
+  core.childFolders["1:Lisbon"] = [{ name: "Day 2", relPath: "Lisbon/Day 2" }];
+  render(<App />);
+  await screen.findByText("40 items");
+  const manager = openManager();
+
+  const tree = await within(manager).findByRole("tree", {
+    name: "Folders inside Pictures",
+  });
+  const lisbon = within(tree).getByRole("checkbox", { name: "Lisbon" });
+  expect(lisbon).toBeChecked();
+  expect(within(tree).getByRole("checkbox", { name: "Private" })).toBeChecked();
+
+  fireEvent.click(
+    within(tree).getByRole("button", { name: "Show the folders inside Lisbon" }),
+  );
+  expect(await within(tree).findByRole("checkbox", { name: "Day 2" })).toBeChecked();
+
+  fireEvent.click(within(tree).getByRole("checkbox", { name: "Private" }));
+  await waitFor(() =>
+    expect(callsTo(core, "set_folder_included")).toEqual([
+      [
+        "set_folder_included",
+        { libraryFolderId: 1, relPath: "Private", included: false },
+      ],
+    ]),
+  );
+  expect(within(tree).getByRole("checkbox", { name: "Private" })).not.toBeChecked();
+  expect(within(tree).getByRole("checkbox", { name: "Lisbon" })).toBeChecked();
+  expect(within(tree).getByRole("checkbox", { name: "Day 2" })).toBeChecked();
+});
+
+test("a folder that still has something left out inside is mixed", async () => {
+  const core = fakeCore(library);
+  core.childFolders["1:"] = [{ name: "Lisbon", relPath: "Lisbon" }];
+  core.excluded[1] = ["Lisbon/Private"];
+  render(<App />);
+  await screen.findByText("40 items");
+  const manager = openManager();
+  const tree = await within(manager).findByRole("tree", {
+    name: "Folders inside Pictures",
+  });
+  await waitFor(() =>
+    expect(within(tree).getByRole("checkbox", { name: "Lisbon" })).toBePartiallyChecked(),
+  );
+});
+
 test("the manager stays closed when the index cannot be opened", async () => {
   mockIPC((command) => {
     if (command === "get_library") throw new Error("the index is damaged");

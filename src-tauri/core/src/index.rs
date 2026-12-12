@@ -174,6 +174,16 @@ const MIGRATIONS: &[&str] = &[
         whole BLOB
     );
     ",
+    // Version 12: a folder inside one you added can be left out. The row is
+    // the folder, and everything inside it, that the scan does not enter.
+    // Nothing on disk is removed. The folder you added is never in this table.
+    "
+    CREATE TABLE folder_exclusions (
+        library_folder_id INTEGER NOT NULL REFERENCES library_folders (id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        PRIMARY KEY (library_folder_id, rel_path)
+    );
+    ",
 ];
 
 pub const LAYOUT_VERSION: u32 = MIGRATIONS.len() as u32;

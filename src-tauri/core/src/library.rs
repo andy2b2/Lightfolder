@@ -35,6 +35,13 @@ pub struct Library {
     /// the app started.
     scans: Mutex<HashMap<i64, Arc<Scan>>>,
     scan_finished: Condvar,
+    /// Folders inside an added folder that the scan does not enter, by the
+    /// added folder's id. Kept beside the index so a running scan can see a
+    /// change without a query for every folder it lists.
+    exclusions: Mutex<HashMap<i64, Vec<String>>>,
+    /// Bumped whenever those folders change, so a scan that started before
+    /// the change does not finish by deleting what was just included.
+    inclusion_epoch: AtomicU64,
     /// Tells the live-watching thread which folders to follow.
     watch_tx: Mutex<Option<Sender<watch::Command>>>,
     /// How many times a notice was followed by a check of just the folders
@@ -163,11 +170,15 @@ impl Library {
     /// that was cut short the last time the app ran.
     pub fn open(index_path: &Path, on_change: ChangeListener) -> Result<Arc<Library>> {
         let (watch_tx, watch_rx) = mpsc::channel();
+        let index = Index::open(index_path)?;
+        let exclusions = load_exclusions(&index)?;
         let library = Arc::new(Library {
-            index: Index::open(index_path)?,
+            index,
             on_change,
             scans: Mutex::new(HashMap::new()),
             scan_finished: Condvar::new(),
+            exclusions: Mutex::new(exclusions),
+            inclusion_epoch: AtomicU64::new(0),
             watch_tx: Mutex::new(Some(watch_tx.clone())),
             partial_checks: AtomicU64::new(0),
         });
@@ -259,6 +270,7 @@ impl Library {
             if let Some(scan) = scans.remove(id) {
                 scan.cancel.store(true, Ordering::Relaxed);
             }
+            self.exclusions.lock().unwrap().remove(id);
         }
 
         let added_at_ms = now_ms();
@@ -307,6 +319,7 @@ impl Library {
         if removed == 0 {
             return Err(Error::UnknownLibraryFolder(library_folder_id));
         }
+        self.exclusions.lock().unwrap().remove(&library_folder_id);
         (self.on_change)();
         Ok(())
     }
@@ -584,6 +597,7 @@ impl Library {
         });
 
         let known = self.known_rel_paths(library_folder_id);
+        let exclusions = self.exclusions_for(library_folder_id);
         let mut scope: HashSet<String> = paths.iter().cloned().collect();
         let mut queue: Vec<String> = paths.to_vec();
         let mut listed: Vec<ListedFolder> = Vec::new();
@@ -596,6 +610,9 @@ impl Library {
             .map_or(0, |elapsed| elapsed.as_nanos() as i64);
 
         while let Some(rel) = queue.pop() {
+            if exclusion_covers(&rel, &exclusions) {
+                continue;
+            }
             let abs = scanner::absolute(&root, &rel);
             if !abs.exists() {
                 continue;
@@ -637,6 +654,9 @@ impl Library {
                         } else {
                             format!("{rel}/{}", child.name)
                         };
+                        if exclusion_covers(&child_rel, &exclusions) {
+                            continue;
+                        }
                         listed.push(ListedFolder {
                             rel_path: child_rel.clone(),
                             file_id: child.file_id,
@@ -1081,6 +1101,216 @@ impl Library {
         Ok(())
     }
 
+    /// The folders directly inside an added folder, or inside one of them.
+    ///
+    /// Only the names are read. No file is opened, so a file that is online
+    /// only is not downloaded. A folder that was left out is still named, so
+    /// it can be included again.
+    pub fn list_child_folders(
+        &self,
+        library_folder_id: i64,
+        rel_path: &str,
+    ) -> Result<Vec<ChildFolder>> {
+        if !rel_path.is_empty() && !valid_rel(rel_path) {
+            return Err(Error::UnsupportedPath(rel_path.to_owned()));
+        }
+        let root = self.library_root(library_folder_id)?;
+        let names = child_names(&root, rel_path)?;
+        let exclusions = self.exclusions_for(library_folder_id);
+        let parent_excluded = exclusion_covers(rel_path, &exclusions);
+        Ok(names
+            .into_iter()
+            .map(|name| {
+                let rel_path = join_rel(rel_path, &name);
+                let included = !parent_excluded && !exclusion_covers(&rel_path, &exclusions);
+                let partial = included
+                    && exclusions
+                        .iter()
+                        .any(|excluded| excluded.starts_with(&format!("{rel_path}/")));
+                ChildFolder {
+                    name,
+                    rel_path,
+                    included,
+                    partial,
+                }
+            })
+            .collect())
+    }
+
+    /// Includes or leaves out a folder inside one that was added.
+    ///
+    /// Leaving a folder out forgets it in the index and does not delete or
+    /// change anything on disk. Including it again lists that folder and
+    /// what is inside it. The folder that was added cannot be left out this
+    /// way; removing it is a separate step.
+    pub fn set_included(
+        self: &Arc<Self>,
+        library_folder_id: i64,
+        rel_path: &str,
+        included: bool,
+    ) -> Result<()> {
+        if !valid_rel(rel_path) {
+            return Err(Error::UnsupportedPath(rel_path.to_owned()));
+        }
+        let root = self.library_root(library_folder_id)?;
+        let current = self.exclusions_for(library_folder_id);
+        let next = plan_exclusions(&current, rel_path, included, &root)?;
+        self.store_exclusions(library_folder_id, next)?;
+        self.inclusion_epoch.fetch_add(1, Ordering::AcqRel);
+
+        if included {
+            if self.scan_is_running(library_folder_id) {
+                self.restart_scan(library_folder_id)?;
+            } else {
+                self.index_subtree(library_folder_id, &root, rel_path)?;
+            }
+        } else {
+            self.forget_subtree(library_folder_id, rel_path)?;
+            if self.scan_is_running(library_folder_id) {
+                self.restart_scan(library_folder_id)?;
+            }
+        }
+        (self.on_change)();
+        Ok(())
+    }
+
+    fn library_root(&self, library_folder_id: i64) -> Result<PathBuf> {
+        match self.index.read(|connection| {
+            connection.query_row(
+                "SELECT path FROM library_folders WHERE id = ?1",
+                [library_folder_id],
+                |row| row.get::<_, String>(0),
+            )
+        }) {
+            Ok(path) => Ok(PathBuf::from(path)),
+            Err(Error::Index(rusqlite::Error::QueryReturnedNoRows)) => {
+                Err(Error::UnknownLibraryFolder(library_folder_id))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn exclusions_for(&self, library_folder_id: i64) -> Vec<String> {
+        self.exclusions
+            .lock()
+            .unwrap()
+            .get(&library_folder_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn store_exclusions(&self, library_folder_id: i64, paths: Vec<String>) -> Result<()> {
+        let writing = paths.clone();
+        self.index.write(move |transaction| {
+            transaction.execute(
+                "DELETE FROM folder_exclusions WHERE library_folder_id = ?1",
+                [library_folder_id],
+            )?;
+            for path in &writing {
+                transaction.execute(
+                    "INSERT INTO folder_exclusions (library_folder_id, rel_path) VALUES (?1, ?2)",
+                    params![library_folder_id, path],
+                )?;
+            }
+            Ok(())
+        })?;
+        let mut stored = self.exclusions.lock().unwrap();
+        if paths.is_empty() {
+            stored.remove(&library_folder_id);
+        } else {
+            stored.insert(library_folder_id, paths);
+        }
+        Ok(())
+    }
+
+    fn forget_subtree(&self, library_folder_id: i64, rel_path: &str) -> Result<()> {
+        let prefix = format!("{rel_path}/");
+        let rel_path = rel_path.to_owned();
+        self.index.write(move |transaction| {
+            let mut query = transaction
+                .prepare("SELECT id, rel_path FROM folders WHERE library_folder_id = ?1")?;
+            let rows = query
+                .query_map([library_folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<(i64, String)>>>()?;
+            drop(query);
+            for (folder_id, path) in rows {
+                if path == rel_path || path.starts_with(&prefix) {
+                    transaction.execute("DELETE FROM folders WHERE id = ?1", [folder_id])?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Lists one folder that was just included, and the folders inside it.
+    /// A folder that is still left out is not listed.
+    fn index_subtree(&self, library_folder_id: i64, root: &Path, rel_path: &str) -> Result<()> {
+        let exclusions = self.exclusions_for(library_folder_id);
+        if exclusion_covers(rel_path, &exclusions) {
+            return Ok(());
+        }
+        let mut scope = HashSet::new();
+        let mut queue = vec![rel_path.to_owned()];
+        scope.insert(rel_path.to_owned());
+        let mut listed = Vec::new();
+        let mut failed = Vec::new();
+        let mut seen = Vec::new();
+        let mut batch = Vec::new();
+        while let Some(rel) = queue.pop() {
+            if exclusion_covers(&rel, &exclusions) {
+                continue;
+            }
+            match crate::listing::list_folder(&scanner::absolute(root, &rel)) {
+                Ok(listing) => {
+                    listed.push(ListedFolder {
+                        rel_path: rel.clone(),
+                        file_id: None,
+                    });
+                    if !listing.files.is_empty() {
+                        seen.push(seen_folder(&rel, &listing.files));
+                        batch.push(ScannedFolder {
+                            rel_path: rel.clone(),
+                            file_id: None,
+                            files: listing.files,
+                        });
+                    }
+                    for child in listing.subfolders {
+                        let child_rel = join_rel(&rel, &child.name);
+                        if exclusion_covers(&child_rel, &exclusions) {
+                            continue;
+                        }
+                        if scope.insert(child_rel.clone()) {
+                            queue.push(child_rel);
+                        }
+                    }
+                }
+                Err(_) => failed.push(rel),
+            }
+        }
+        self.save_batch(library_folder_id, batch)?;
+        self.index.write(move |transaction| {
+            apply_reconcile(
+                transaction,
+                library_folder_id,
+                &listed,
+                &failed,
+                &seen,
+                Some(&scope),
+            )
+        })?;
+        Ok(())
+    }
+
+    fn restart_scan(self: &Arc<Self>, library_folder_id: i64) -> Result<()> {
+        let root = self.library_root(library_folder_id)?;
+        let mut scans = self.scans.lock().unwrap();
+        if let Some(scan) = scans.get(&library_folder_id) {
+            scan.cancel.store(true, Ordering::Relaxed);
+        }
+        self.start_scan(&mut scans, library_folder_id, root);
+        Ok(())
+    }
+
     fn start_scan(
         self: &Arc<Self>,
         scans: &mut HashMap<i64, Arc<Scan>>,
@@ -1124,46 +1354,54 @@ impl Library {
         let mut batch_files = 0;
         let mut last_notified = Instant::now();
         let mut failure: Option<Error> = None;
+        let epoch = self.inclusion_epoch.load(Ordering::Acquire);
 
         let mut seen: Vec<SeenFolder> = Vec::new();
-        let scanned = scanner::scan(root, &scan.cancel, |folder| {
-            if failure.is_some() {
-                return;
-            }
-            seen.push(SeenFolder {
-                rel_path: folder.rel_path.clone(),
-                files: folder
-                    .files
-                    .iter()
-                    .map(|file| SeenFile {
-                        name: file.name.clone(),
-                        size: file.size as i64,
-                        modified_ns: file.modified_ns,
-                        file_id: file.file_id.map(|id| id as i64),
-                    })
-                    .collect(),
-            });
-            batch_files += folder.files.len();
-            batch.push(folder);
-            if batch_files < BATCH_FILES {
-                return;
-            }
-            let saved = batch_files as u64;
-            batch_files = 0;
-            match self.save_batch(library_folder_id, std::mem::take(&mut batch)) {
-                Ok(()) => {
-                    scan.files_found.fetch_add(saved, Ordering::Relaxed);
-                    if last_notified.elapsed() >= NOTIFY_INTERVAL {
-                        last_notified = Instant::now();
-                        (self.on_change)();
+        let scanned = scanner::scan(
+            root,
+            &scan.cancel,
+            &|rel| exclusion_covers(rel, &self.exclusions_for(library_folder_id)),
+            |folder| {
+                if failure.is_some()
+                    || exclusion_covers(&folder.rel_path, &self.exclusions_for(library_folder_id))
+                {
+                    return;
+                }
+                seen.push(SeenFolder {
+                    rel_path: folder.rel_path.clone(),
+                    files: folder
+                        .files
+                        .iter()
+                        .map(|file| SeenFile {
+                            name: file.name.clone(),
+                            size: file.size as i64,
+                            modified_ns: file.modified_ns,
+                            file_id: file.file_id.map(|id| id as i64),
+                        })
+                        .collect(),
+                });
+                batch_files += folder.files.len();
+                batch.push(folder);
+                if batch_files < BATCH_FILES {
+                    return;
+                }
+                let saved = batch_files as u64;
+                batch_files = 0;
+                match self.save_batch(library_folder_id, std::mem::take(&mut batch)) {
+                    Ok(()) => {
+                        scan.files_found.fetch_add(saved, Ordering::Relaxed);
+                        if last_notified.elapsed() >= NOTIFY_INTERVAL {
+                            last_notified = Instant::now();
+                            (self.on_change)();
+                        }
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        scan.cancel.store(true, Ordering::Relaxed);
                     }
                 }
-                Err(error) => {
-                    failure = Some(error);
-                    scan.cancel.store(true, Ordering::Relaxed);
-                }
-            }
-        });
+            },
+        );
         let summary = match scanned {
             Ok(summary) => summary,
             Err(error) => {
@@ -1176,13 +1414,23 @@ impl Library {
         if let Some(error) = failure {
             return Err(error);
         }
-        if summary.cancelled {
+        if summary.cancelled || self.inclusion_epoch.load(Ordering::Acquire) != epoch {
             return Ok(());
         }
         self.save_batch(library_folder_id, batch)?;
         scan.files_found
             .fetch_add(batch_files as u64, Ordering::Relaxed);
-        self.reconcile(library_folder_id, &summary.listed, &summary.failed, &seen)?;
+        let exclusions = self.exclusions_for(library_folder_id);
+        let listed: Vec<ListedFolder> = summary
+            .listed
+            .into_iter()
+            .filter(|folder| !exclusion_covers(&folder.rel_path, &exclusions))
+            .collect();
+        let seen: Vec<SeenFolder> = seen
+            .into_iter()
+            .filter(|folder| !exclusion_covers(&folder.rel_path, &exclusions))
+            .collect();
+        self.reconcile(library_folder_id, &listed, &summary.failed, &seen)?;
         self.rewrite_unwritten(library_folder_id)?;
 
         let finished_at_ms = now_ms();
@@ -1726,6 +1974,121 @@ impl FolderDate {
     }
 }
 
+/// One folder directly inside an added folder, or inside one of those.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildFolder {
+    pub name: String,
+    /// Path below the added folder, with '/' between names.
+    pub rel_path: String,
+    /// This folder and everything inside it are in the library.
+    pub included: bool,
+    /// Included, and a folder inside it has been left out.
+    pub partial: bool,
+}
+
+fn load_exclusions(index: &Index) -> Result<HashMap<i64, Vec<String>>> {
+    index.read(|connection| {
+        let mut query =
+            connection.prepare("SELECT library_folder_id, rel_path FROM folder_exclusions")?;
+        let mut rows = query.query([])?;
+        let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            map.entry(row.get(0)?).or_default().push(row.get(1)?);
+        }
+        Ok(map)
+    })
+}
+
+fn valid_rel(rel_path: &str) -> bool {
+    !rel_path.is_empty()
+        && rel_path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn join_rel(parent: &str, child: &str) -> String {
+    if parent.is_empty() {
+        child.to_owned()
+    } else {
+        format!("{parent}/{child}")
+    }
+}
+
+fn exclusion_covers(rel_path: &str, exclusions: &[String]) -> bool {
+    exclusions
+        .iter()
+        .any(|excluded| rel_path == excluded || rel_path.starts_with(&format!("{excluded}/")))
+}
+
+fn child_names(root: &Path, rel_path: &str) -> Result<Vec<String>> {
+    let mut names: Vec<String> = crate::listing::list_folder(&scanner::absolute(root, rel_path))?
+        .subfolders
+        .into_iter()
+        .map(|folder| folder.name)
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The exclusion list after checking or clearing one folder.
+///
+/// Checking a folder that sits inside one that was left out includes the
+/// path down to it, and leaves out the neighbouring folders that were not
+/// checked. That needs their names, which are listed and not opened.
+fn plan_exclusions(
+    current: &[String],
+    rel_path: &str,
+    included: bool,
+    root: &Path,
+) -> Result<Vec<String>> {
+    let under = format!("{rel_path}/");
+    let mut next: Vec<String> = current
+        .iter()
+        .filter(|excluded| *excluded != rel_path && !excluded.starts_with(&under))
+        .cloned()
+        .collect();
+    if included {
+        let ancestor = current
+            .iter()
+            .filter(|excluded| rel_path.starts_with(&format!("{excluded}/")))
+            .max_by_key(|excluded| excluded.len());
+        if let Some(ancestor) = ancestor {
+            next.retain(|excluded| excluded != ancestor);
+            let mut at = ancestor.clone();
+            let rest = &rel_path[ancestor.len() + 1..];
+            for component in rest.split('/') {
+                for child in child_names(root, &at)? {
+                    if child != component {
+                        next.push(join_rel(&at, &child));
+                    }
+                }
+                at = join_rel(&at, component);
+            }
+        }
+    } else {
+        next.push(rel_path.to_owned());
+    }
+    next.sort();
+    next.dedup();
+    Ok(next)
+}
+
+fn seen_folder(rel_path: &str, files: &[crate::listing::FileEntry]) -> SeenFolder {
+    SeenFolder {
+        rel_path: rel_path.to_owned(),
+        files: files
+            .iter()
+            .map(|file| SeenFile {
+                name: file.name.clone(),
+                size: file.size as i64,
+                modified_ns: file.modified_ns,
+                file_id: file.file_id.map(|id| id as i64),
+            })
+            .collect(),
+    }
+}
+
 fn display_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -1832,6 +2195,49 @@ mod tests {
             [("", 1), ("2018/Skiing", 2), ("2019/Lisbon", 3)]
         );
         assert!(fixture.changes.load(Ordering::Relaxed) >= 2);
+    }
+
+    #[test]
+    fn leaving_out_a_child_forgets_it_in_the_index_and_keeps_the_files() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+        let files_before = fixture.files_on_disk();
+
+        library.set_included(id, "2018", false).unwrap();
+        library.wait_for_scans();
+
+        let snapshot = library.snapshot().unwrap();
+        assert_eq!(snapshot.total_items, 4);
+        assert!(
+            snapshot.library_folders[0]
+                .folders
+                .iter()
+                .all(|folder| !folder.rel_path.starts_with("2018"))
+        );
+        assert_eq!(fixture.files_on_disk(), files_before);
+        assert!(fixture.photos.join("2018/Skiing/d.png").is_file());
+
+        let children = library.list_child_folders(id, "").unwrap();
+        let year = children.iter().find(|child| child.name == "2018").unwrap();
+        assert!(!year.included);
+        assert!(!year.partial);
+        let other = children.iter().find(|child| child.name == "2019").unwrap();
+        assert!(other.included);
+        assert!(!other.partial);
+
+        library.set_included(id, "2018/Skiing", true).unwrap();
+        library.wait_for_scans();
+        let snapshot = library.snapshot().unwrap();
+        assert_eq!(snapshot.total_items, 6);
+        let children = library.list_child_folders(id, "2018").unwrap();
+        assert!(
+            children
+                .iter()
+                .any(|child| child.name == "Skiing" && child.included)
+        );
+        assert_eq!(fixture.files_on_disk(), files_before);
     }
 
     #[test]
