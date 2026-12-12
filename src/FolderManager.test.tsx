@@ -286,7 +286,9 @@ test("a folder that still has something left out inside is mixed", async () => {
   const tree = await within(manager).findByRole("tree", {
     name: "Folders inside Pictures",
   });
-  expect(within(tree).getByRole("checkbox", { name: "Lisbon" })).toBePartiallyChecked();
+  await waitFor(() =>
+    expect(within(tree).getByRole("checkbox", { name: "Lisbon" })).toBePartiallyChecked(),
+  );
 });
 
 test("the manager stays closed when the index cannot be opened", async () => {

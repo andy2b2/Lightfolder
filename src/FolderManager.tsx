@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChildFolder, LibraryFolder } from "./core";
 import { countOf, formatCount } from "./format";
 
@@ -291,7 +291,8 @@ function IncludeBox({
   onChange: (included: boolean) => void;
 }) {
   const box = useRef<HTMLInputElement>(null);
-  useEffect(() => {
+  // `checked` clears the mixed mark, so it is put back after that write.
+  useLayoutEffect(() => {
     if (box.current) box.current.indeterminate = partial;
   }, [partial]);
   return (
