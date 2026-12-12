@@ -592,7 +592,7 @@ function Window({ saved }: { saved: Settings }) {
             </p>
           )}
           {notice && viewerIndex < 0 && (
-            <p className="notice" role="status">
+            <p className="notice notice-float" role="status">
               <span>{notice}</span>
               <button
                 type="button"

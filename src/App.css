@@ -533,6 +533,7 @@ button.folder[aria-current]:hover:not(:disabled) {
 }
 
 .content {
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -619,6 +620,24 @@ button[aria-pressed="true"] {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--surface);
+}
+
+/* A finished message sits over the grid instead of pushing the photos
+   down, so a click that was on a photo stays on that photo. The close
+   button still takes the click. */
+.notice-float {
+  position: absolute;
+  z-index: 5;
+  top: 8px;
+  right: 12px;
+  left: 12px;
+  margin: 0;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+}
+
+.notice-float .notice-close {
+  pointer-events: auto;
 }
 
 .notice progress {
