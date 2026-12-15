@@ -151,6 +151,57 @@ button.primary:hover:not(:disabled) {
   margin-left: auto;
 }
 
+.toolbar > button,
+.toolbar .filter-group > button,
+.folder-listings button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.chrome-icon {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.toolbar .chrome-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.folder-listings .chrome-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.folder-mark {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.folder-mark .chrome-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* The same "new or changed" state the bold name already marks. */
+.folder-status {
+  position: absolute;
+  right: -1px;
+  bottom: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #2a9a4a;
+  box-shadow: 0 0 0 1px #fff;
+  pointer-events: none;
+}
+
 select {
   font: inherit;
   color: var(--text);
@@ -398,13 +449,13 @@ input[type="range"]::-moz-range-thumb {
 .folder {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 3px 12px;
+  gap: 6px;
+  padding: 3px 10px 3px 8px;
 }
 
 .folder {
   width: 100%;
-  padding-left: 24px;
+  padding-left: 8px;
   border: 0;
   border-radius: 0;
   background: none;
@@ -419,7 +470,7 @@ button.folder:active:not(:disabled) {
 }
 
 .folder.all-photos {
-  padding: 8px 12px 4px;
+  padding: 8px 10px 4px 8px;
   font-weight: 600;
 }
 
@@ -430,6 +481,7 @@ button.folder:active:not(:disabled) {
 
 .folder-listings button {
   flex: 1;
+  justify-content: center;
   padding: 2px 8px;
   border-radius: 0;
   font-size: 12px;
@@ -725,7 +777,7 @@ button.notice-close:hover:not(:disabled) {
   padding: 0 12px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   box-sizing: border-box;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -733,6 +785,19 @@ button.notice-close:hover:not(:disabled) {
   font-size: 13px;
   font-weight: 700;
   z-index: 1;
+}
+
+.section-header .folder-mark,
+.section-header .folder-mark .chrome-icon {
+  width: 18px;
+  height: 18px;
+}
+
+.section-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .section-count {
@@ -1942,4 +2007,41 @@ button.link:active:not(:disabled) {
   gap: 6px 10px;
   align-items: center;
   min-width: 220px;
+}
+
+/* Thin scrollbars drawn by the window, about the weight of Picasa's, so
+   WebView2 and WebKit do not use the chunky system bar. The bevels on the
+   buttons stay as they are; a fuller 3D pass waits for release polish. */
+.app :where(.sidebar, .grid, .properties, .manager-list, .filter-panel, .licence, .duplicates, .filmstrip, .dialog) {
+  scrollbar-width: thin;
+  scrollbar-color: #b7c2cc #e7ecf0;
+}
+
+.app :where(.sidebar, .grid, .properties, .manager-list, .filter-panel, .licence, .duplicates, .filmstrip, .dialog)::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.app :where(.sidebar, .grid, .properties, .manager-list, .filter-panel, .licence, .duplicates, .filmstrip, .dialog)::-webkit-scrollbar-track {
+  background: #e7ecf0;
+}
+
+.app :where(.sidebar, .grid, .properties, .manager-list, .filter-panel, .licence, .duplicates, .filmstrip, .dialog)::-webkit-scrollbar-thumb {
+  background: #c5ced6;
+  border: 2px solid #e7ecf0;
+  border-radius: 8px;
+}
+
+.app :where(.sidebar, .grid, .properties, .manager-list, .filter-panel, .licence, .duplicates, .filmstrip, .dialog)::-webkit-scrollbar-thumb:hover {
+  background: #aeb9c4;
+}
+
+.app :where(.sidebar, .grid, .properties, .manager-list, .filter-panel, .licence, .duplicates, .filmstrip, .dialog)::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.app :where(.sidebar, .grid, .properties, .manager-list, .filter-panel, .licence, .duplicates, .filmstrip, .dialog)::-webkit-scrollbar-corner {
+  background: #e7ecf0;
 }

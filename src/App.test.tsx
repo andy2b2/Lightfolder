@@ -81,6 +81,8 @@ test("lists each folder that has photos or videos, with its count", async () => 
   expect(
     within(folders).getByRole("button", { name: /^All photos/ }),
   ).toHaveTextContent("All photos51,204");
+  expect(screen.getByRole("button", { name: "Folder manager" }).querySelector("svg")).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Add folder" }).querySelector("svg")).not.toBeNull();
   expect(await screen.findByText("51,204 items")).toBeInTheDocument();
 });
 
