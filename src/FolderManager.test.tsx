@@ -287,6 +287,72 @@ test("a child folder starts included, and clearing its box leaves it out", async
   expect(within(tree).getByRole("checkbox", { name: "Day 2" })).toBeChecked();
 });
 
+test("clicking a folder name selects it, and the include box is only the box", async () => {
+  const core = fakeCore(library);
+  core.childFolders["1:"] = [
+    { name: "Lisbon", relPath: "Lisbon" },
+    { name: "Private", relPath: "Private" },
+  ];
+  core.childFolders["2:"] = [{ name: "Old", relPath: "Old" }];
+  render(<App />);
+  await screen.findByText("40 items");
+  const manager = openManager();
+
+  const pictures = within(manager).getByRole("listitem", {
+    name: "Pictures, Watching live",
+  });
+  const picturesTree = await within(pictures).findByRole("tree", {
+    name: "Folders inside Pictures",
+  });
+  fireEvent.click(within(picturesTree).getByText("Lisbon"));
+
+  expect(callsTo(core, "set_folder_included")).toEqual([]);
+  expect(pictures).not.toHaveAttribute("aria-current");
+  const lisbon = within(picturesTree).getByText("Lisbon").closest("[role=treeitem]");
+  expect(lisbon).toHaveAttribute("aria-current", "true");
+
+  const panel = selectedFolder(manager);
+  expect(panel).toHaveTextContent("Lisbon");
+  expect(panel).toHaveTextContent("C:\\Users\\me\\Pictures\\Lisbon");
+  expect(panel).toHaveTextContent("Scan once, Watch always, and Remove are for Pictures.");
+  expect(panel).toHaveTextContent("Pictures: Watching live");
+  expect(within(panel).getByRole("radio", { name: "Watch always" })).toBeChecked();
+  expect(
+    within(panel).getByRole("button", { name: "Remove Pictures from library" }),
+  ).toBeInTheDocument();
+
+  fireEvent.click(within(picturesTree).getByRole("checkbox", { name: "Private" }));
+  await waitFor(() =>
+    expect(callsTo(core, "set_folder_included")).toEqual([
+      [
+        "set_folder_included",
+        { libraryFolderId: 1, relPath: "Private", included: false },
+      ],
+    ]),
+  );
+  expect(selectedFolder(manager)).toHaveTextContent("C:\\Users\\me\\Pictures\\Lisbon");
+  expect(within(picturesTree).getByRole("checkbox", { name: "Lisbon" })).toBeChecked();
+  expect(within(picturesTree).getByRole("checkbox", { name: "Private" })).not.toBeChecked();
+
+  const scans = within(manager).getByRole("listitem", { name: "Scans, Added once" });
+  const scansTree = await within(scans).findByRole("tree", {
+    name: "Folders inside Scans",
+  });
+  fireEvent.click(within(scansTree).getByText("Old"));
+  const scansPanel = selectedFolder(manager);
+  expect(scansPanel).toHaveTextContent("D:\\Scans\\Old");
+  expect(scansPanel).toHaveTextContent("Scan once, Watch always, and Remove are for Scans.");
+  expect(within(scansPanel).getByRole("radio", { name: "Scan once" })).toBeChecked();
+  expect(callsTo(core, "set_folder_included")).toHaveLength(1);
+
+  expect(within(scans).queryByRole("checkbox", { name: "Scans" })).toBeNull();
+  fireEvent.click(within(scans).getByText("Scans"));
+  expect(scans).toHaveAttribute("aria-current", "true");
+  expect(selectedFolder(manager)).toHaveTextContent("D:\\Scans");
+  expect(selectedFolder(manager)).not.toHaveTextContent("are for Scans.");
+  expect(selectedFolder(manager)).toHaveTextContent("Added once");
+});
+
 test("a folder that still has something left out inside is mixed", async () => {
   const core = fakeCore(library);
   core.childFolders["1:"] = [{ name: "Lisbon", relPath: "Lisbon" }];

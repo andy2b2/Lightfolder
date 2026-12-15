@@ -1434,6 +1434,7 @@ button.link:active:not(:disabled) {
 
 .manager-root {
   outline: none;
+  cursor: pointer;
 }
 
 .manager-root:focus-visible {
@@ -1614,6 +1615,18 @@ button.link:active:not(:disabled) {
   align-items: center;
   gap: 4px;
   min-height: 26px;
+  cursor: pointer;
+  outline: none;
+}
+
+.manager-tree-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.manager-tree-row.is-selected {
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 .dialog .manager-tree-row .twist,
@@ -1632,25 +1645,46 @@ button.link:active:not(:disabled) {
   color: var(--text-muted);
 }
 
+.dialog .manager-tree-row.is-selected .twist,
+.dialog .manager-tree-row.is-selected .twist:hover:not(:disabled),
+.dialog .manager-tree-row.is-selected .twist:active:not(:disabled) {
+  color: var(--accent-text);
+}
+
 .include-box {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.include-name {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1;
 }
 
-.include-box span {
+.include-name span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.include-box.left-out span {
+.include-name.left-out span {
   color: var(--text-muted);
 }
 
-.include-box.left-out .folder-glyph {
+.include-name.left-out .folder-glyph {
   opacity: 0.45;
+}
+
+.manager-tree-row.is-selected .include-name.left-out span {
+  color: inherit;
+}
+
+.manager-tree-row.is-selected .include-name.left-out .folder-glyph {
+  opacity: 1;
 }
 
 .dialog h3 {
