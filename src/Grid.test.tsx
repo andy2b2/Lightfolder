@@ -133,6 +133,82 @@ test("scrolling shows the tiles for that part of the view, to the very end", asy
   expect(tile(50_000)).toHaveAttribute("aria-label", "MOV_0010.mp4, video");
 });
 
+/** Six photos in one folder, so a reverse keeps every picture on screen. */
+const sixPhotos: Library = {
+  totalItems: 6,
+  libraryFolders: [
+    {
+      id: 1,
+      path: "/Users/me/Pictures",
+      name: "Pictures",
+      itemCount: 6,
+      scan: { state: "done" },
+      folders: [{ id: 11, relPath: "Trip", itemCount: 6, dateMs: during(2019) }],
+    },
+  ],
+};
+
+/**
+ * Loads the first photo's picture, then applies `choose`. The picture must
+ * stay on that photo and move to its new place, still shown.
+ */
+async function expectPictureToMove(choose: () => void) {
+  const core = fakeCore(sixPhotos);
+  core.thumbStateOf = () => "ready";
+  render(<App />);
+  await screen.findByRole("listbox", { name: "Photos and videos" });
+  await waitForNames();
+  await waitFor(() => expect(imageOf(tile(1))).not.toBeNull());
+  const picture = imageOf(tile(1))!;
+  loadPicture(tile(1), 400, 300);
+  expect(tile(1).querySelector(".tile-picture")).toHaveClass("has-image");
+
+  choose();
+
+  await waitFor(() =>
+    expect(tile(1)).toHaveAttribute("aria-label", "IMG_0006.jpg"),
+  );
+  const moved = screen.getByRole("option", {
+    name: (name) => name === "IMG_0001.jpg",
+  });
+  // The picture that already loaded stays on that photo, still shown, in its
+  // new place. It must not stay in the first slot, hidden, under the next photo.
+  expect(moved).toHaveAttribute("aria-posinset", "6");
+  expect(moved.contains(picture)).toBe(true);
+  expect(imageOf(moved)).toBe(picture);
+  expect(moved.querySelector(".tile-picture")).toHaveClass("has-image");
+  expect(tile(1).contains(picture)).toBe(false);
+  expect(callsTo(core, "get_continuous_items").at(-1)?.[1]).toMatchObject({
+    sort: { by: "name", descending: true },
+  });
+  return core;
+}
+
+test("the Sort box moves a loaded picture with its photo", async () => {
+  await expectPictureToMove(() => {
+    fireEvent.change(screen.getByRole("combobox", { name: "Sort" }), {
+      target: { value: "name-z-a" },
+    });
+  });
+  expect(screen.getByRole("combobox", { name: "Sort" })).toHaveValue("name-z-a");
+});
+
+test("the empty-space menu moves a loaded picture with its photo", async () => {
+  const core = await expectPictureToMove(() => {
+    const space = screen.getByRole("listbox").querySelector(".grid-space");
+    fireEvent.contextMenu(space!, { button: 2, clientX: 12, clientY: 400 });
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Name, Z to A" }));
+  });
+  expect(screen.getByRole("combobox", { name: "Sort" })).toHaveValue("name-z-a");
+  expect(screen.queryByRole("menu")).toBeNull();
+  await waitFor(() => {
+    const saved = callsTo(core, "remember_setting").find(
+      ([, args]) => (args as { name: string }).name === "sort",
+    );
+    expect(saved?.[1]).toEqual({ name: "sort", value: '"name-z-a"' });
+  });
+});
+
 test("the Sort box reverses the order", async () => {
   const { core } = await openApp();
 
