@@ -615,7 +615,10 @@ export default function Grid({
     const { x, y } = sectionCellPosition(layout, index);
     tiles.push(
       <Tile
-        key={index}
+        // The picture stays with the photo. Keying the slot instead left the
+        // old picture in place when the sort changed: the mark moved, and the
+        // photos did not.
+        key={`tile-${id}`}
         index={index}
         id={id}
         x={x}
