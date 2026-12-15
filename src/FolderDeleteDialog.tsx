@@ -15,7 +15,8 @@ interface FolderDeleteDialogProps {
 /**
  * Asks before a folder is deleted from disk. Nothing is deleted until
  * Delete folder from disk is pressed. The folder goes to the Recycle Bin
- * or Trash. This is not Hide, and it is not Remove from library.
+ * or Trash. This is not Hide, and it is not Remove from library. Undo
+ * does not bring the folder back.
  */
 export default function FolderDeleteDialog({
   target,
@@ -76,7 +77,6 @@ export default function FolderDeleteDialog({
         <h2 id="delete-folder-title">Delete folder from disk?</h2>
         <p>{preview === null ? "Checking what would change…" : preview.sentence}</p>
         {preview?.path ? <p className="dialog-path">{preview.path}</p> : null}
-        <p>Nothing is deleted until you choose Delete folder from disk.</p>
         <div className="dialog-buttons">
           <button type="button" onClick={onCancel}>
             Cancel

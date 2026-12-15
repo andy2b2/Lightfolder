@@ -1821,8 +1821,10 @@ test("Delete asks before anything goes to the bin", async () => {
 
   const dialog = await screen.findByRole("dialog", { name: "Delete?" });
   expect(await within(dialog).findByText(/Recycle Bin or Trash/)).toBeInTheDocument();
-  expect(dialog).toHaveTextContent("Nothing is deleted until you choose Delete.");
+  expect(dialog).toHaveTextContent("when you confirm");
   expect(dialog).toHaveTextContent("Undo will not bring it back.");
+  expect(dialog).not.toHaveTextContent("restore it");
+  expect(dialog).not.toHaveTextContent("Nothing is deleted until");
   fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
   expect(
     await screen.findByText("Deleted 1 file. It is in the Recycle Bin or Trash."),

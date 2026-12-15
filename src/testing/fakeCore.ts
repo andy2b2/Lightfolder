@@ -615,7 +615,7 @@ export function fakeCore(library: Library): FakeCore {
         case "preview_delete":
           return {
             sentence:
-              "Delete 1 file? It will go to the Recycle Bin or Trash. To get it back, restore it from there. Undo will not bring it back.",
+              "1 file goes to the Recycle Bin or Trash when you confirm. Undo will not bring it back.",
             count: 1,
             blocked: null,
           };
@@ -637,7 +637,7 @@ export function fakeCore(library: Library): FakeCore {
           }
           return {
             sentence:
-              'Delete the folder "Family" from disk? The folder and everything inside it will go to the Recycle Bin or Trash, including files Lightfolder does not show. The library lists 11 photos and videos there. This is not Hide, and it is not Remove from library: those leave the folder on disk. To get it back, restore it from the Recycle Bin or Trash. Undo will not bring it back.',
+              '"Family" goes to the Recycle Bin or Trash when you confirm. This is not Hide, and it is not Remove from library. Undo will not bring it back.',
             name: "Family",
             path: "/Users/me/Pictures/Family",
             count: 11,
