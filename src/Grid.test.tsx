@@ -1598,7 +1598,7 @@ test("Open says why a photo could not be opened", async () => {
     core.openOriginalProblem = "C:\\Pictures\\IMG_0009.jpg is no longer there.";
   });
 
-  fireEvent.contextMenu(screen.getByRole("option", { name: "IMG_0009.jpg" }), {
+  fireEvent.contextMenu(drawnPicture(screen.getByRole("option", { name: "IMG_0009.jpg" })), {
     button: 2,
     clientX: 300,
     clientY: 200,
@@ -1614,8 +1614,21 @@ test("Open says why a photo could not be opened", async () => {
 
 const photoTile = () => screen.getByRole("option", { name: "IMG_0009.jpg" });
 const menuItem = (name: string | RegExp) => screen.getByRole("menuitem", { name });
+/**
+ * The drawn thumbnail, or the grey square when no picture has been drawn
+ * yet. The cell around that picture is empty space.
+ */
+function drawnPicture(tile: HTMLElement): HTMLElement {
+  return (
+    tile.querySelector<HTMLElement>(
+      ".tile-image, .tile-film, .tile-star, .tile-video, .tile-online, .tile-mark",
+    ) ??
+    tile.querySelector<HTMLElement>(".tile-picture") ??
+    tile
+  );
+}
 const rightClick = (tile: HTMLElement) =>
-  fireEvent.contextMenu(tile, { button: 2, clientX: 300, clientY: 200 });
+  fireEvent.contextMenu(drawnPicture(tile), { button: 2, clientX: 300, clientY: 200 });
 
 test("right-clicking a photo selects it and offers to save a copy or show it in its folder", async () => {
   await openSkiing();
@@ -2035,6 +2048,69 @@ test("right-clicking a folder heading offers the sort, not the tile menu", async
   expect(screen.getByRole("menu", { name: "Sort" })).toBeInTheDocument();
   expect(screen.queryByRole("menuitem", { name: "Open" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: /folder/i })).toBeNull();
+});
+
+test("right-clicking the white around a fitted photo offers the sort", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = () => "ready";
+    const photo = core.items().find((item) => item.name === "IMG_0009.jpg");
+    if (photo) photo.starred = true;
+  });
+
+  const photo = screen.getByRole("option", { name: "IMG_0009.jpg, starred" });
+  fireEvent.mouseDown(photo);
+  await waitFor(() =>
+    expect(imageOf(photo)).toHaveAttribute("src", expect.stringContaining("thumb://")),
+  );
+  // Twice as wide as it is tall, so the square has white above and below.
+  loadPicture(photo, 400, 200);
+  expect(selectedNames()).toEqual(["IMG_0009.jpg, starred"]);
+
+  const square = photo.querySelector(".tile-picture");
+  expect(square).not.toBeNull();
+  // The white inside the square is not the photo.
+  expect(
+    fireEvent.contextMenu(square!, { button: 2, clientX: 40, clientY: 30 }),
+  ).toBe(false);
+  expect(screen.getByRole("menu", { name: "Sort" })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Open" })).toBeNull();
+  expect(selectedNames()).toEqual(["IMG_0009.jpg, starred"]);
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+  // The rest of the cell, outside the square, is the same empty space.
+  expect(fireEvent.contextMenu(photo, { button: 2, clientX: 8, clientY: 8 })).toBe(false);
+  expect(screen.getByRole("menu", { name: "Sort" })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Open" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+  // The drawn thumbnail, and the star that sits on it, still open the photo's menu.
+  fireEvent.contextMenu(imageOf(photo)!, { button: 2, clientX: 90, clientY: 80 });
+  expect(screen.getByRole("menuitem", { name: "Open" })).toBeInTheDocument();
+  expect(screen.queryByRole("menu", { name: "Sort" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+  const star = photo.querySelector(".tile-star");
+  expect(star).not.toBeNull();
+  fireEvent.contextMenu(star!, { button: 2, clientX: 50, clientY: 70 });
+  expect(screen.getByRole("menuitem", { name: "Unstar" })).toBeInTheDocument();
+  expect(screen.queryByRole("menu", { name: "Sort" })).toBeNull();
+});
+
+test("a grey square that has no picture yet still opens the photo's menu", async () => {
+  await openSkiing((core) => {
+    core.thumbStateOf = () => "pending";
+  });
+
+  const photo = screen.getByRole("option", { name: "IMG_0009.jpg" });
+  const square = photo.querySelector(".tile-picture");
+  expect(square).not.toBeNull();
+  expect(photo.querySelector(".tile-image")).toBeNull();
+
+  fireEvent.contextMenu(square!, { button: 2, clientX: 40, clientY: 40 });
+
+  expect(screen.getByRole("menuitem", { name: "Open" })).toBeInTheDocument();
+  expect(screen.queryByRole("menu", { name: "Sort" })).toBeNull();
+  expect(selectedNames()).toEqual(["IMG_0009.jpg"]);
 });
 
 test("choosing the sort that is already in use leaves the order as it is", async () => {

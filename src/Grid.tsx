@@ -393,14 +393,14 @@ export default function Grid({
     onOpen(id);
   }
 
-  // A right-click on a tile opens Lightfolder's own menu for that item.
-  // Like a file manager, it first selects the tile, unless the tile is
-  // already part of what is selected. A right-click on empty space, a
-  // folder heading, or the gap between tiles opens the sort orders instead,
-  // and does not select or clear anything.
+  // A right-click on the drawn thumbnail opens Lightfolder's own menu for
+  // that item. Like a file manager, it first selects the tile, unless the
+  // tile is already part of what is selected. The white left inside the
+  // square, the gap between tiles, and a folder heading are empty space:
+  // they open the sort orders instead, and do not select or clear anything.
   function onContextMenu(event: MouseEvent<HTMLDivElement>) {
     const element = event.currentTarget;
-    let tile = (event.target as Element).closest<HTMLElement>("[data-index]");
+    let tile = tileOfDrawnPicture(event.target);
     let { clientX: x, clientY: y } = event;
     if (!tile && event.button !== 2 && selection.cursor !== null) {
       // Asked for with the keyboard's menu key: the menu is for the item
@@ -721,6 +721,38 @@ export default function Grid({
       )}
     </>
   );
+}
+
+/**
+ * The tile whose picture is under the pointer, or null.
+ *
+ * A tile's cell is a square. A wide or tall photo only fills part of it,
+ * and the rest is the page showing through. That white, the gap that the
+ * cell includes around the square, and anything that is not a tile at all
+ * are empty space. The photo's own rectangle counts, and so does the chrome
+ * that sits on it: the star, a video's length, and the small cloud. Until
+ * the picture has been drawn at its own shape, the grey square is the tile.
+ */
+function tileOfDrawnPicture(target: EventTarget | null): HTMLElement | null {
+  if (!(target instanceof Element)) return null;
+  const tile = target.closest<HTMLElement>("[data-index]");
+  if (tile === null) return null;
+  if (
+    target.closest(
+      ".tile-image, .tile-film, .tile-animation, .tile-on-photo, .tile-star, .tile-video, .tile-online, .tile-mark",
+    ) !== null
+  ) {
+    return tile;
+  }
+  const picture = tile.querySelector(".tile-picture");
+  if (
+    picture !== null &&
+    tile.querySelector(".tile-image.fitted") === null &&
+    picture.contains(target)
+  ) {
+    return tile;
+  }
+  return null;
 }
 
 const CLOUD_NOTE =
