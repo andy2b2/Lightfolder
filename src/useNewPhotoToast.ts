@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onNewPhotos } from "./core";
-import { foldToast, type PhotoToast } from "./newPhotoToast";
+import { foldToast, type PhotoToast } from "./photoToast";
 
 /** Keeps a single toast. Further arrivals update it until it is dismissed. */
 export function useNewPhotoToast(): {

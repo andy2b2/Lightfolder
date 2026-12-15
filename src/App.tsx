@@ -52,7 +52,7 @@ import {
   type SeenFolders,
 } from "./folderSeen";
 import Grid, { type GridJump } from "./Grid";
-import NewPhotoToast from "./NewPhotoToast";
+import PhotoToastCard from "./PhotoToastCard";
 import { useNewPhotoToast } from "./useNewPhotoToast";
 import Viewer from "./Viewer";
 import PropertiesPanel from "./PropertiesPanel";
@@ -824,7 +824,7 @@ function Window({ saved }: { saved: Settings }) {
         )}
       </div>
 
-      {toast && <NewPhotoToast toast={toast} onDismiss={dismiss} />}
+      {toast && <PhotoToastCard toast={toast} onDismiss={dismiss} />}
 
       <footer className="status-bar">
         <span>

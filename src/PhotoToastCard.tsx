@@ -5,7 +5,7 @@ import {
   toastThumbnail,
   type ThumbInfo,
 } from "./core";
-import type { PhotoToast } from "./newPhotoToast";
+import type { PhotoToast } from "./photoToast";
 
 /**
  * The small picture in the toast. Asks once. An online-only file comes
@@ -40,7 +40,7 @@ function useToastPicture(id: number | null): ThumbInfo | null {
  * Picasa's new-photo card: folder or Recents, the file's name, a thumbnail,
  * and a close button. Sits just above the status bar.
  */
-export default function NewPhotoToast({
+export default function PhotoToastCard({
   toast,
   onDismiss,
 }: {
