@@ -131,6 +131,7 @@ pub fn run() {
             commands::get_filter_facts,
             commands::get_item_details,
             commands::request_thumbnails,
+            commands::toast_thumbnail,
             commands::get_animation,
             commands::get_item_properties,
             commands::open_original,
@@ -181,9 +182,10 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
             .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
 
         let app = app.clone();
+        let toast_app = app.clone();
         let thumbnailer = thumbnailer_slot.clone();
         let metadata = metadata_slot.clone();
-        Library::open(
+        let library = Library::open(
             &folder.join("index.db"),
             Arc::new(move || {
                 if let Some(thumbnailer) = thumbnailer.get() {
@@ -195,7 +197,11 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
                 let _ = app.emit(LIBRARY_CHANGED, ());
             }),
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        library.set_new_photos_listener(Arc::new(move |found| {
+            let _ = toast_app.emit("new-photos", found);
+        }));
+        Ok(library)
     })();
 
     let thumbnailer = library.clone().and_then(|library| {

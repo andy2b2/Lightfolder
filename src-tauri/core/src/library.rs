@@ -28,6 +28,35 @@ const NOTIFY_INTERVAL: Duration = Duration::from_millis(250);
 /// changed.
 pub type ChangeListener = Arc<dyn Fn() + Send + Sync>;
 
+/// One batch of photos or videos a check found that the index did not
+/// already have. The window shows one toast for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewPhotos {
+    /// The newest file in the batch, by the time it was last modified.
+    pub id: u32,
+    pub name: String,
+    /// The folder's own name when every file is in that one folder, or
+    /// "Recents" when the batch spans more than one folder.
+    pub label: String,
+    /// The same for every file when `label` is a folder. Empty for Recents,
+    /// so a later batch can be told apart.
+    pub folder_key: String,
+    /// The folder the newest file is in.
+    pub folder_id: i64,
+    /// How many new files this check found, including the newest.
+    pub count: u32,
+}
+
+/// Called, from any thread, when a check finds new photos or videos.
+pub type NewPhotosListener = Arc<dyn Fn(NewPhotos) + Send + Sync>;
+
+struct ArrivalSink {
+    listener: Option<NewPhotosListener>,
+    /// Kept until the window is listening. A check can finish as the app opens.
+    queued: Vec<NewPhotos>,
+}
+
 pub struct Library {
     pub(crate) index: Index,
     on_change: ChangeListener,
@@ -47,6 +76,8 @@ pub struct Library {
     /// How many times a notice was followed by a check of just the folders
     /// it named. The full scan at the start does not count.
     partial_checks: AtomicU64,
+    /// New photos for the toast at the bottom of the window.
+    arrivals: Mutex<ArrivalSink>,
 }
 
 /// What a live check found.
@@ -193,6 +224,10 @@ impl Library {
             inclusion_epoch: AtomicU64::new(0),
             watch_tx: Mutex::new(Some(watch_tx.clone())),
             partial_checks: AtomicU64::new(0),
+            arrivals: Mutex::new(ArrivalSink {
+                listener: None,
+                queued: Vec::new(),
+            }),
         });
 
         // A folder that never finished its first scan is always continued.
@@ -526,6 +561,141 @@ impl Library {
         }
     }
 
+    /// The window calls this once, as it opens. Anything a check already
+    /// found is handed over then, so a photo added while the app was closed
+    /// is not missed.
+    pub fn set_new_photos_listener(&self, listener: NewPhotosListener) {
+        let queued = {
+            let mut sink = self.arrivals.lock().unwrap();
+            sink.listener = Some(Arc::clone(&listener));
+            std::mem::take(&mut sink.queued)
+        };
+        for found in queued {
+            listener(found);
+        }
+    }
+
+    fn announce_new(&self, found: NewPhotos) {
+        let mut sink = self.arrivals.lock().unwrap();
+        if let Some(listener) = sink.listener.clone() {
+            drop(sink);
+            listener(found);
+        } else if sink.queued.len() < 8 {
+            sink.queued.push(found);
+        }
+    }
+
+    /// Whether this folder has finished a full check before. The first one,
+    /// when the folder is added, is the library being filled in, not new
+    /// photos arriving.
+    fn had_full_check(&self, library_folder_id: i64) -> bool {
+        self.index
+            .read(|connection| {
+                connection.query_row(
+                    "SELECT last_full_check_ms IS NOT NULL FROM library_folders WHERE id = ?1",
+                    [library_folder_id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    /// The highest item number in this folder, before a check writes.
+    /// A file the check inserts is above it. A rename keeps its old number.
+    fn max_item_id(&self, library_folder_id: i64) -> i64 {
+        self.index
+            .read(|connection| {
+                connection.query_row(
+                    "SELECT COALESCE(MAX(items.id), 0)
+                     FROM items
+                     JOIN folders ON folders.id = items.folder_id
+                     WHERE folders.library_folder_id = ?1",
+                    [library_folder_id],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap_or(0)
+    }
+
+    /// Files this check inserted that are still there after renames and
+    /// moves have been joined back to their old rows. Nothing is opened.
+    fn note_new(&self, library_folder_id: i64, before_id: i64, scope: Option<&HashSet<String>>) {
+        if let Ok(Some(found)) = self.collect_new(library_folder_id, before_id, scope) {
+            self.announce_new(found);
+        }
+    }
+
+    fn collect_new(
+        &self,
+        library_folder_id: i64,
+        before_id: i64,
+        scope: Option<&HashSet<String>>,
+    ) -> Result<Option<NewPhotos>> {
+        self.index.read(|connection| {
+            let root: String = connection.query_row(
+                "SELECT path FROM library_folders WHERE id = ?1",
+                [library_folder_id],
+                |row| row.get(0),
+            )?;
+            let root_name = display_name(&root);
+            let mut query = connection.prepare(
+                "SELECT items.id, items.name, items.modified_ns, folders.rel_path, folders.id
+                 FROM items
+                 JOIN folders ON folders.id = items.folder_id
+                 WHERE folders.library_folder_id = ?1 AND items.id > ?2",
+            )?;
+            let mut rows = query.query(params![library_folder_id, before_id])?;
+            let mut count = 0u32;
+            let mut mixed = false;
+            let mut only_rel: Option<String> = None;
+            let mut latest: Option<(i64, String, i64, String, i64)> = None;
+            while let Some(row) = rows.next()? {
+                let rel_path: String = row.get(3)?;
+                if scope.is_some_and(|scope| !scope.contains(&rel_path)) {
+                    continue;
+                }
+                count = count.saturating_add(1);
+                match &only_rel {
+                    Some(only) if only != &rel_path => mixed = true,
+                    None => only_rel = Some(rel_path.clone()),
+                    _ => {}
+                }
+                let id: i64 = row.get(0)?;
+                let modified_ns: i64 = row.get(2)?;
+                let take = latest.as_ref().is_none_or(|(_, _, newest, _, newest_id)| {
+                    modified_ns > *newest || (modified_ns == *newest && id > *newest_id)
+                });
+                if take {
+                    latest = Some((id, row.get(1)?, modified_ns, rel_path, row.get(4)?));
+                }
+            }
+            let Some((id, name, _, rel_path, folder_id)) = latest else {
+                return Ok(None);
+            };
+            let Some(id) = u32::try_from(id).ok() else {
+                return Ok(None);
+            };
+            let (label, folder_key) = if mixed {
+                ("Recents".to_owned(), String::new())
+            } else if rel_path.is_empty() {
+                (root_name, format!("{library_folder_id}/"))
+            } else {
+                (
+                    display_name(&rel_path),
+                    format!("{library_folder_id}/{rel_path}"),
+                )
+            };
+            Ok(Some(NewPhotos {
+                id,
+                name,
+                label,
+                folder_key,
+                folder_id,
+                count,
+            }))
+        })
+    }
+
     fn folder_path(&self, library_folder_id: i64) -> Result<String> {
         match self.index.read(|connection| {
             connection.query_row(
@@ -682,6 +852,10 @@ impl Library {
             }
         }
 
+        // Taken before anything is written, so a rename — which keeps its
+        // old number — is not reported as a new photo.
+        let report_new = self.had_full_check(library_folder_id);
+        let before_id = self.max_item_id(library_folder_id);
         if self.save_batch(library_folder_id, batch).is_err() {
             return Checked::Done { again: Vec::new() };
         }
@@ -704,6 +878,9 @@ impl Library {
             .is_err()
         {
             return Checked::Done { again: Vec::new() };
+        }
+        if report_new {
+            self.note_new(library_folder_id, before_id, Some(&scope));
         }
         again.sort();
         again.dedup();
@@ -1312,6 +1489,8 @@ impl Library {
         if exclusion_covers(rel_path, &exclusions) {
             return Ok(());
         }
+        let report_new = self.had_full_check(library_folder_id);
+        let before_id = self.max_item_id(library_folder_id);
         let mut scope = HashSet::new();
         let mut queue = vec![rel_path.to_owned()];
         scope.insert(rel_path.to_owned());
@@ -1351,6 +1530,7 @@ impl Library {
             }
         }
         self.save_batch(library_folder_id, batch)?;
+        let scope_for_write = scope.clone();
         self.index.write(move |transaction| {
             apply_reconcile(
                 transaction,
@@ -1358,9 +1538,12 @@ impl Library {
                 &listed,
                 &failed,
                 &seen,
-                Some(&scope),
+                Some(&scope_for_write),
             )
         })?;
+        if report_new {
+            self.note_new(library_folder_id, before_id, Some(&scope));
+        }
         Ok(())
     }
 
@@ -1413,6 +1596,10 @@ impl Library {
     }
 
     fn run_scan(&self, library_folder_id: i64, root: &Path, scan: &Scan) -> Result<()> {
+        // The first full check of a folder you just added fills the library.
+        // It is not a pile of new arrivals. A later check is.
+        let report_new = self.had_full_check(library_folder_id);
+        let before_id = self.max_item_id(library_folder_id);
         let mut batch: Vec<ScannedFolder> = Vec::new();
         let mut batch_files = 0;
         let mut last_notified = Instant::now();
@@ -1495,6 +1682,9 @@ impl Library {
             .collect();
         self.reconcile(library_folder_id, &listed, &summary.failed, &seen)?;
         self.rewrite_unwritten(library_folder_id)?;
+        if report_new {
+            self.note_new(library_folder_id, before_id, None);
+        }
 
         let finished_at_ms = now_ms();
         self.index.write(move |transaction| {
@@ -2221,6 +2411,12 @@ mod tests {
         }
     }
 
+    fn set_modified(path: &Path, secs: u64) {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    }
+
     fn added(outcome: AddOutcome) -> i64 {
         match outcome {
             AddOutcome::Added { library_folder_id } => library_folder_id,
@@ -2258,6 +2454,71 @@ mod tests {
             [("", 1), ("2018/Skiing", 2), ("2019/Lisbon", 3)]
         );
         assert!(fixture.changes.load(Ordering::Relaxed) >= 2);
+    }
+
+    #[test]
+    fn a_later_check_reports_new_photos_and_the_first_scan_does_not() {
+        let fixture = Fixture::new();
+        let library = fixture.open();
+        let id = added(library.add_folder(&fixture.photos).unwrap());
+        library.wait_for_scans();
+
+        let notices = Arc::new(Mutex::new(Vec::new()));
+        let sink = notices.clone();
+        library.set_new_photos_listener(Arc::new(move |found| {
+            sink.lock().unwrap().push(found);
+        }));
+        assert!(
+            notices.lock().unwrap().is_empty(),
+            "adding a folder is not a new arrival"
+        );
+
+        // The live watcher would check the same files. This is the rescan.
+        library.set_watch(id, false).unwrap();
+        let older = fixture.photos.join("2019/Lisbon/older.jpg");
+        let newer = fixture.photos.join("2018/Skiing/newer.jpg");
+        fs::write(&older, b"older").unwrap();
+        fs::write(&newer, b"newer").unwrap();
+        set_modified(&older, 1_700_000_000);
+        set_modified(&newer, 1_700_000_100);
+        library.rescan_for_tests(id);
+        library.wait_for_scans();
+
+        let found = notices.lock().unwrap().clone();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "newer.jpg");
+        assert_eq!(found[0].label, "Recents");
+        assert_eq!(found[0].folder_key, "");
+        assert_eq!(found[0].count, 2);
+
+        // A rename keeps the old row, so it is not a new photo.
+        fs::rename(&newer, fixture.photos.join("2019/Lisbon/renamed.jpg")).unwrap();
+        library.rescan_for_tests(id);
+        library.wait_for_scans();
+        assert_eq!(notices.lock().unwrap().len(), 1);
+
+        // Rewriting a file that is already indexed is not a new photo either.
+        fs::write(&older, b"changed").unwrap();
+        library.rescan_for_tests(id);
+        library.wait_for_scans();
+        assert_eq!(notices.lock().unwrap().len(), 1);
+
+        library.set_watch(id, true).unwrap();
+        let watched = fixture.photos.join("2019/Lisbon/watched.jpg");
+        fs::write(&watched, b"watched").unwrap();
+        let checked = library.check_changed(id, &["2019/Lisbon".to_owned()]);
+        assert!(matches!(checked, Checked::Done { .. }));
+        let watched_notices: Vec<_> = notices
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|found| found.name == "watched.jpg")
+            .cloned()
+            .collect();
+        assert!(!watched_notices.is_empty());
+        assert_eq!(watched_notices[0].label, "Lisbon");
+        assert_eq!(watched_notices[0].count, 1);
+        assert!(watched_notices[0].folder_key.ends_with("2019/Lisbon"));
     }
 
     #[test]

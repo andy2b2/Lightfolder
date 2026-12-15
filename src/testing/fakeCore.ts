@@ -441,6 +441,19 @@ export function fakeCore(library: Library): FakeCore {
             ? core.delayThumbnailAnswer.then(() => answer)
             : answer;
         }
+        case "toast_thumbnail": {
+          const { id } = args as { id: number };
+          const item = currentItems()[id - 1];
+          const state = item ? core.thumbStateOf(item) : "cloud";
+          const made = state === "ready" || state === "readyCloud";
+          return {
+            id,
+            state,
+            version: made ? 1 : 0,
+            animated: false,
+            seq: core.newsSeq(),
+          };
+        }
         case "get_animation": {
           const { id } = args as { id: number };
           const item = currentItems()[id - 1];
