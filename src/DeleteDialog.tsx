@@ -4,7 +4,7 @@ import { commitDelete, previewDelete, type DeletePreview } from "./core";
 interface DeleteDialogProps {
   ids: number[];
   onCancel: () => void;
-  onDone: (sentence: string) => void;
+  onDone: (sentence: string, removed?: number[]) => void;
 }
 
 /**
@@ -46,7 +46,7 @@ export default function DeleteDialog({ ids, onCancel, onDone }: DeleteDialogProp
     setBusy(true);
     try {
       const done = await commitDelete(ids);
-      onDone(done.sentence);
+      onDone(done.sentence, done.removed);
     } catch (error) {
       onDone(String(error));
     }

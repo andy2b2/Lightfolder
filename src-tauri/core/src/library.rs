@@ -979,6 +979,7 @@ impl Library {
                         "{} Lightfolder could not take it out of the library: {error}",
                         commit.done.sentence
                     ),
+                    removed: commit.done.removed,
                 });
             }
         } else if commit.changed {

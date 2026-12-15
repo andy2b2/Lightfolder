@@ -39,6 +39,7 @@ import RotateDialog from "./RotateDialog";
 import DeleteDialog from "./DeleteDialog";
 import RenameDialog from "./RenameDialog";
 import { arrangeFolders, runAt } from "./continuous";
+import { leaveOut, withoutItems, type LeftOut } from "./gridNow";
 import { OPEN_TOP_FILTER, type TopFilterValue } from "./filters";
 import TopFilters from "./TopFilters";
 import { countOf } from "./format";
@@ -59,7 +60,7 @@ import { remember, useSavedSettings, type Settings } from "./settings";
 import { useDetailsProgress } from "./useDetails";
 import { useLibrary } from "./useLibrary";
 import { useThumbnailProgress } from "./useThumbnails";
-import { useView } from "./useView";
+import { onViewSettled, useView, viewRequestsSoFar } from "./useView";
 
 const ALL_PHOTOS: View = { kind: "all" };
 
@@ -246,15 +247,28 @@ function Window({ saved }: { saved: Settings }) {
     showHidden,
     filter,
   );
+  // Files the bin has taken, hidden until a list asked for after the
+  // deletion arrives. The full list is what is slow; this is not.
+  const [leftOut, setLeftOut] = useState<LeftOut | null>(null);
+  useEffect(
+    () =>
+      onViewSettled((askedAt) => {
+        setLeftOut((current) =>
+          current !== null && askedAt > current.after ? null : current,
+        );
+      }),
+    [],
+  );
   const ordered = useMemo(() => {
     if (!loaded || library === null) return null;
     const folders = foldersInOrder(library.libraryFolders, listing, showHidden);
-    return arrangeFolders(
+    const arranged = arrangeFolders(
       loaded.ids,
       loaded.runs,
       folders.map((folder) => ({ folderId: folder.folder.id, name: folder.name })),
     );
-  }, [loaded, library, listing, showHidden]);
+    return leftOut === null ? arranged : withoutItems(arranged, leftOut.ids);
+  }, [loaded, library, listing, showHidden, leftOut]);
   const ids = ordered?.ids;
   // The folder of the chosen photo. The list scrolls to it. The grid does
   // not: All photos and the continuous scroll stay as they are.
@@ -398,6 +412,15 @@ function Window({ saved }: { saved: Settings }) {
   const tell = useCallback((message: string) => {
     setSaving(null);
     setNotice(message);
+  }, []);
+
+  /** Drops items the bin has taken, before the next full list arrives. */
+  const dropDeleted = useCallback((removed: readonly number[]) => {
+    if (removed.length === 0) return;
+    setLeftOut((current) => leaveOut(current, removed, viewRequestsSoFar()));
+    setViewId((current) =>
+      current !== null && removed.includes(current) ? null : current,
+    );
   }, []);
 
   const onCancelRemove = useCallback(() => setRemoving(null), []);
@@ -642,8 +665,9 @@ function Window({ saved }: { saved: Settings }) {
             <DuplicatesView
               report={duplicates}
               onClose={() => setDuplicates(null)}
-              onRemoved={(sentence) => {
+              onRemoved={(sentence, removed) => {
                 setDuplicates(null);
+                if (removed) dropDeleted(removed);
                 tell(sentence);
               }}
             />
@@ -874,8 +898,9 @@ function Window({ saved }: { saved: Settings }) {
         <DeleteDialog
           ids={pendingDelete}
           onCancel={() => setPendingDelete(null)}
-          onDone={(sentence) => {
+          onDone={(sentence, removed) => {
             setPendingDelete(null);
+            if (removed) dropDeleted(removed);
             tell(sentence);
           }}
         />

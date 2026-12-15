@@ -1831,6 +1831,60 @@ test("Delete asks before anything goes to the bin", async () => {
   ).toBeInTheDocument();
 });
 
+test("a deleted photo leaves the grid before the library is listed again", async () => {
+  const core = await openSkiing();
+  const asked = callsTo(core, "get_continuous_items").length;
+  fireEvent.mouseDown(photoTile());
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Delete" });
+  const dialog = await screen.findByRole("dialog", { name: "Delete?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+  await waitFor(() =>
+    expect(screen.queryByRole("option", { name: "IMG_0009.jpg" })).toBeNull(),
+  );
+  expect(screen.getByText("49,999 items")).toBeInTheDocument();
+  expect(screen.queryByText("1 selected")).toBeNull();
+  // The full list was not asked for again. The thumbnail is already gone.
+  expect(callsTo(core, "get_continuous_items")).toHaveLength(asked);
+});
+
+test("a delete that leaves a file as it was keeps that thumbnail", async () => {
+  const core = await openSkiing();
+  const photo = core
+    .items()
+    .find((item) => item.folderId === 11 && item.name === "IMG_0009.jpg");
+  core.deleteRemoved = [photo!.id];
+  fireEvent.mouseDown(photoTile());
+  fireEvent.mouseDown(videoTile(), { ctrlKey: true });
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Delete" });
+  const dialog = await screen.findByRole("dialog", { name: "Delete?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+  await waitFor(() =>
+    expect(screen.queryByRole("option", { name: "IMG_0009.jpg" })).toBeNull(),
+  );
+  expect(screen.getByRole("option", { name: /^MOV_0010\.mp4/ })).toBeInTheDocument();
+  expect(screen.getByText("49,999 items")).toBeInTheDocument();
+});
+
+test("a file put back from the bin shows again when a later list arrives", async () => {
+  await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "Delete" });
+  const dialog = await screen.findByRole("dialog", { name: "Delete?" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("option", { name: "IMG_0009.jpg" })).toBeNull(),
+  );
+
+  // The stand-in still lists the file, as the index would after a restore.
+  await emit("library-changed");
+  expect(
+    await screen.findByRole("option", { name: "IMG_0009.jpg" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("50,000 items")).toBeInTheDocument();
+});
+
 test("batch rename shows the old and new names and waits for a yes", async () => {
   const core = await openSkiing();
   fireEvent.mouseDown(photoTile());
