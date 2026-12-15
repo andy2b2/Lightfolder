@@ -28,7 +28,7 @@ interface FolderManagerProps {
 /**
  * What a row says at a glance. "Offline" wins over the setting, because a
  * missing drive is not being watched live even when the setting says so.
- * The setting itself stays on the two buttons.
+ * The setting itself stays on the two radios.
  */
 type Glance = "live" | "timed" | "once" | "offline";
 
@@ -50,7 +50,7 @@ function glanceOf(folder: LibraryFolder): Glance {
   return "live";
 }
 
-/** The sentences under a folder's path. An alert is something that went wrong. */
+/** Lines that add something the radios do not already say. An alert is something that went wrong. */
 function detailsOf(folder: LibraryFolder): { text: string; alert: boolean }[] {
   const lines: { text: string; alert: boolean }[] = [];
   if (folder.scan.state === "scanning") {
@@ -70,21 +70,6 @@ function detailsOf(folder: LibraryFolder): { text: string; alert: boolean }[] {
       text: "This folder could not be listed, so nothing was removed.",
       alert: true,
     });
-  } else if (!watched(folder)) {
-    lines.push({
-      text: "Checked when you added it, and again only when you ask.",
-      alert: false,
-    });
-  } else if (folder.pace === "timed") {
-    lines.push({
-      text: "Checked every 15 minutes while Lightfolder is open.",
-      alert: false,
-    });
-  } else {
-    lines.push({
-      text: "Kept current while Lightfolder is open, and checked again each time it starts.",
-      alert: false,
-    });
   }
   if (folder.marksInIndexOnly) {
     lines.push({
@@ -95,10 +80,109 @@ function detailsOf(folder: LibraryFolder): { text: string; alert: boolean }[] {
   return lines;
 }
 
+function FolderGlyph() {
+  return (
+    <svg className="folder-glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <path
+        fill="#f4c542"
+        stroke="#c49212"
+        strokeWidth="0.6"
+        d="M1.6 4.3c0-.7.5-1.2 1.2-1.2h3.1l1.2 1.3h6c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H2.8c-.7 0-1.2-.5-1.2-1.2V4.3z"
+      />
+    </svg>
+  );
+}
+
+function ScanOnceIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <circle cx="8" cy="8" r="7" fill="#2f9e44" />
+      <path
+        d="M4.6 8.2 7 10.5 11.5 5.5"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function WatchIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <circle cx="8" cy="8" r="7" fill="#1c7ed6" />
+      <path
+        d="M8 4.3a3.7 3.7 0 0 1 3.1 1.7"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M11.3 4.2v2.2H9.1"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8 11.7a3.7 3.7 0 0 1-3.1-1.7"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M4.7 11.8V9.6h2.2"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function RemoveIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <circle cx="8" cy="8" r="7" fill="#e03131" />
+      <path
+        d="M5.3 5.3 10.7 10.7M10.7 5.3 5.3 10.7"
+        fill="none"
+        stroke="#fff"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function OfflineIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.2" fill="#fff8e8" stroke="#c47d00" strokeWidth="1.6" />
+      <path d="M8 4.7v4" stroke="#c47d00" strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="8" cy="11.1" r="0.8" fill="#c47d00" />
+    </svg>
+  );
+}
+
+function StatusIcon({ glance }: { glance: Glance }) {
+  if (glance === "offline") return <OfflineIcon />;
+  if (glance === "once") return <ScanOnceIcon />;
+  return <WatchIcon />;
+}
+
 /**
  * The list of every folder that was added, and the folders inside each one.
- * Adding, removing, watching, rescanning, and each folder's status live only
- * here. The list on the left is navigation.
+ * The left pane is that tree. The right pane is the selected folder:
+ * Scan once, Watch always, Rescan now, and Remove. The list on the left
+ * of the main window is navigation.
  */
 export default function FolderManager({
   folders,
@@ -116,6 +200,7 @@ export default function FolderManager({
 }: FolderManagerProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const focused = useRef(false);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
 
   useEffect(() => {
     if (!focused.current) {
@@ -131,6 +216,8 @@ export default function FolderManager({
 
   const watching = folders.filter(watched).length;
   const addedOnce = folders.length - watching;
+  const selected =
+    folders.find((folder) => folder.id === selectedId) ?? folders[0] ?? null;
 
   return (
     <div className="dialog-backdrop">
@@ -141,15 +228,10 @@ export default function FolderManager({
         aria-labelledby="folder-manager-title"
       >
         <h2 id="folder-manager-title">Folder manager</h2>
-        <p>
-          Every folder you added is listed here, with the folders inside it.
-          Those start included. Clear a box to leave that folder, and
-          everything inside it, out. Nothing on disk is deleted, and listing
-          the folders does not download a file that is only online.{" "}
-          <strong>Watch always</strong> keeps an added folder up to date.{" "}
-          <strong>Scan once</strong> means it was added once, and is checked
-          again only when you ask. Removing a folder forgets it here and does
-          not delete anything on disk.
+        <p className="manager-lead">
+          Choose Scan once or Watch always for the selected folder.
+          <br />
+          Clear a box to leave a folder out. Nothing on disk is deleted.
         </p>
         {notice && (
           <p className="manager-notice" role="status">
@@ -167,94 +249,77 @@ export default function FolderManager({
         {folders.length === 0 ? (
           <p>No folders added yet.</p>
         ) : (
-          <>
-            <p className="manager-summary">
-              {formatCount(watching)} watched · {formatCount(addedOnce)} added
-              once
-            </p>
-            <ul className="manager-list" aria-label="Folders you added">
-              {folders.map((folder) => {
-                const glance = glanceOf(folder);
-                const isWatched = watched(folder);
-                return (
-                  <li
-                    key={folder.id}
-                    className={`manager-row ${glance}`}
-                    aria-label={`${folder.name}, ${GLANCE_LABEL[glance]}`}
-                  >
-                    <div className="manager-row-head">
-                      <span className={`manager-badge ${glance}`}>
-                        {GLANCE_LABEL[glance]}
-                      </span>
-                      <span className="manager-name" title={folder.path}>
-                        {folder.name}
-                      </span>
-                      <span className="folder-count">
-                        {formatCount(folder.itemCount)}
-                      </span>
-                    </div>
-                    <p className="manager-path">{folder.path}</p>
-                    {detailsOf(folder).map((line) => (
-                      <p
-                        key={line.text}
-                        className={
-                          line.alert ? "manager-detail warning" : "manager-detail"
+          <div className="manager-split">
+            <div className="manager-list-pane">
+              <div className="manager-pane-head">
+                <span className="manager-pane-label">Folder list</span>
+                <span className="manager-summary">
+                  {formatCount(watching)} watched · {formatCount(addedOnce)} added
+                  once
+                </span>
+              </div>
+              <ul className="manager-list" aria-label="Folders you added">
+                {folders.map((folder) => {
+                  const glance = glanceOf(folder);
+                  const isSelected = selected?.id === folder.id;
+                  return (
+                    <li
+                      key={folder.id}
+                      className="manager-root"
+                      aria-label={`${folder.name}, ${GLANCE_LABEL[glance]}`}
+                      aria-current={isSelected ? "true" : undefined}
+                      tabIndex={0}
+                      onClick={() => setSelectedId(folder.id)}
+                      onKeyDown={(event) => {
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          setSelectedId(folder.id);
                         }
-                        role={line.alert ? "alert" : undefined}
-                      >
-                        {line.text}
-                      </p>
-                    ))}
-                    <div className="manager-actions">
+                      }}
+                    >
                       <div
-                        className="manager-choice"
-                        role="group"
-                        aria-label={`Setting for ${folder.name}`}
+                        className={
+                          isSelected ? "manager-root-row is-selected" : "manager-root-row"
+                        }
                       >
-                        <button
-                          type="button"
-                          aria-pressed={isWatched}
-                          title="Checked again every time Lightfolder starts, and kept current while it is open."
-                          onClick={() => {
-                            if (!isWatched) onSetWatch(folder, true);
-                          }}
-                        >
-                          Watch always
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={!isWatched}
-                          title="Checked only when added or when you ask."
-                          onClick={() => {
-                            if (isWatched) onSetWatch(folder, false);
-                          }}
-                        >
-                          Scan once
-                        </button>
+                        <span className="manager-status-icon" title={GLANCE_LABEL[glance]}>
+                          <StatusIcon glance={glance} />
+                        </span>
+                        <FolderGlyph />
+                        <span className="manager-name" title={folder.path}>
+                          {folder.name}
+                        </span>
+                        {glance === "timed" && <span className="manager-pace">15 min</span>}
+                        {folder.scan.state === "scanning" && (
+                          <span className="manager-pace">Scanning…</span>
+                        )}
+                        {folder.scan.state === "failed" && (
+                          <span className="manager-fail" title="This folder could not be read" />
+                        )}
+                        <span className="folder-count">{formatCount(folder.itemCount)}</span>
                       </div>
-                      <button type="button" onClick={() => onRescan(folder)}>
-                        Rescan now
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Remove ${folder.name} from library`}
-                        onClick={() => onRemove(folder)}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                    {!folder.offline && (
-                      <InclusionTree
-                        folder={folder}
-                        onListChildren={onListChildren}
-                        onSetIncluded={onSetIncluded}
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </>
+                      {!folder.offline && (
+                        <InclusionTree
+                          folder={folder}
+                          onListChildren={onListChildren}
+                          onSetIncluded={onSetIncluded}
+                        />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+            {selected && (
+              <FolderActions
+                folder={selected}
+                onSetWatch={onSetWatch}
+                onRescan={onRescan}
+                onRemove={onRemove}
+              />
+            )}
+          </div>
         )}
         <div className="dialog-buttons">
           <button type="button" ref={closeButton} onClick={onClose}>
@@ -271,6 +336,85 @@ export default function FolderManager({
         </div>
       </div>
     </div>
+  );
+}
+
+function FolderActions({
+  folder,
+  onSetWatch,
+  onRescan,
+  onRemove,
+}: {
+  folder: LibraryFolder;
+  onSetWatch: (folder: LibraryFolder, watch: boolean) => void;
+  onRescan: (folder: LibraryFolder) => void;
+  onRemove: (folder: LibraryFolder) => void;
+}) {
+  const glance = glanceOf(folder);
+  const isWatched = watched(folder);
+  return (
+    <aside className="manager-side" role="region" aria-label="For the current folder">
+      <p className="manager-current-name">{folder.name}</p>
+      <p className="manager-path">{folder.path}</p>
+      <fieldset className="manager-modes">
+        <legend>For the current folder</legend>
+        <div role="group" aria-label={`Setting for ${folder.name}`}>
+          <label className="mode" title="Checked when you added it, and again only when you ask.">
+            <input
+              type="radio"
+              name="folder-watch"
+              checked={!isWatched}
+              onChange={() => {
+                if (isWatched) onSetWatch(folder, false);
+              }}
+            />
+            <ScanOnceIcon />
+            <span>Scan once</span>
+          </label>
+          <label
+            className="mode"
+            title="Kept current while Lightfolder is open. A network folder is checked every 15 minutes."
+          >
+            <input
+              type="radio"
+              name="folder-watch"
+              checked={isWatched}
+              onChange={() => {
+                if (!isWatched) onSetWatch(folder, true);
+              }}
+            />
+            <WatchIcon />
+            <span>Watch always</span>
+          </label>
+          <button
+            type="button"
+            className="mode mode-remove"
+            aria-label={`Remove ${folder.name} from library`}
+            title="Forgets this folder here. Nothing on disk is deleted."
+            onClick={() => onRemove(folder)}
+          >
+            <span className="mode-radio" aria-hidden="true" />
+            <RemoveIcon />
+            <span>Remove</span>
+          </button>
+        </div>
+      </fieldset>
+      <button type="button" className="manager-rescan" onClick={() => onRescan(folder)}>
+        Rescan now
+      </button>
+      <div className="manager-status">
+        <p className="manager-glance">{GLANCE_LABEL[glance]}</p>
+        {detailsOf(folder).map((line) => (
+          <p
+            key={line.text}
+            className={line.alert ? "manager-detail warning" : "manager-detail"}
+            role={line.alert ? "alert" : undefined}
+          >
+            {line.text}
+          </p>
+        ))}
+      </div>
+    </aside>
   );
 }
 
@@ -296,13 +440,14 @@ function IncludeBox({
     if (box.current) box.current.indeterminate = partial;
   }, [partial]);
   return (
-    <label className="include-box">
+    <label className={included ? "include-box" : "include-box left-out"}>
       <input
         ref={box}
         type="checkbox"
         checked={included && !partial}
         onChange={() => onChange(!included)}
       />
+      <FolderGlyph />
       <span>{name}</span>
     </label>
   );
@@ -389,7 +534,7 @@ function InclusionTree({
   if (top.length === 0) return null;
 
   return (
-    <div role="tree" aria-label={`Folders inside ${folder.name}`}>
+    <div className="manager-children" role="tree" aria-label={`Folders inside ${folder.name}`}>
       <InclusionLevel
         relPath=""
         level={1}

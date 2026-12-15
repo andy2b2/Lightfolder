@@ -64,6 +64,10 @@ function openManager() {
   return screen.getByRole("dialog", { name: "Folder manager" });
 }
 
+function selectedFolder(manager: HTMLElement) {
+  return within(manager).getByRole("region", { name: "For the current folder" });
+}
+
 test("lists every added folder and says which are watched and which were added once", async () => {
   fakeCore(library);
   render(<App />);
@@ -72,60 +76,68 @@ test("lists every added folder and says which are watched and which were added o
   const manager = openManager();
   expect(manager).toHaveTextContent("3 watched · 2 added once");
   expect(manager).toHaveTextContent(
-    "Scan once means it was added once, and is checked again only when you ask.",
+    "Choose Scan once or Watch always for the selected folder.",
+  );
+  expect(manager).toHaveTextContent(
+    "Clear a box to leave a folder out. Nothing on disk is deleted.",
   );
 
   const pictures = within(manager).getByRole("listitem", {
     name: "Pictures, Watching live",
   });
-  expect(pictures).toHaveTextContent("C:\\Users\\me\\Pictures");
   expect(pictures).toHaveTextContent("20");
-  expect(pictures).toHaveTextContent("Scanning… 12 files found");
-  expect(pictures).toHaveTextContent(
-    "Kept current while Lightfolder is open, and checked again each time it starts.",
-  );
-  expect(
-    within(pictures).getByRole("button", { name: "Watch always" }),
-  ).toHaveAttribute("aria-pressed", "true");
+  expect(pictures).toHaveTextContent("Scanning…");
+  expect(pictures).toHaveAttribute("aria-current", "true");
+
+  const picturesPanel = selectedFolder(manager);
+  expect(picturesPanel).toHaveTextContent("C:\\Users\\me\\Pictures");
+  expect(picturesPanel).toHaveTextContent("Scanning… 12 files found");
+  expect(picturesPanel).toHaveTextContent("Watching live");
+  expect(within(picturesPanel).getByRole("radio", { name: "Watch always" })).toBeChecked();
+  expect(within(picturesPanel).getByRole("radio", { name: "Scan once" })).not.toBeChecked();
 
   const scans = within(manager).getByRole("listitem", {
     name: "Scans, Added once",
   });
-  expect(scans).toHaveTextContent("D:\\Scans");
-  expect(scans).toHaveTextContent(
-    "Checked when you added it, and again only when you ask.",
-  );
-  expect(scans).toHaveTextContent(
+  fireEvent.click(scans);
+  const scansPanel = selectedFolder(manager);
+  expect(scansPanel).toHaveTextContent("D:\\Scans");
+  expect(scansPanel).toHaveTextContent("Added once");
+  expect(scansPanel).toHaveTextContent(
     "Stars and hidden marks stay in the index only.",
   );
-  expect(
-    within(scans).getByRole("button", { name: "Scan once" }),
-  ).toHaveAttribute("aria-pressed", "true");
+  expect(within(scansPanel).getByRole("radio", { name: "Scan once" })).toBeChecked();
 
-  expect(
-    within(manager).getByRole("listitem", {
-      name: "photos, Checking every 15 minutes",
-    }),
-  ).toHaveTextContent("Checked every 15 minutes while Lightfolder is open.");
-
-  const camera = within(manager).getByRole("listitem", {
-    name: "Camera, Offline",
+  const photos = within(manager).getByRole("listitem", {
+    name: "photos, Checking every 15 minutes",
   });
-  expect(camera).toHaveTextContent(
+  expect(photos).toHaveTextContent("15 min");
+  fireEvent.click(photos);
+  expect(selectedFolder(manager)).toHaveTextContent("Checking every 15 minutes");
+  expect(
+    within(selectedFolder(manager)).getByRole("radio", { name: "Watch always" }),
+  ).toBeChecked();
+
+  fireEvent.click(within(manager).getByRole("listitem", { name: "Camera, Offline" }));
+  const cameraPanel = selectedFolder(manager);
+  expect(cameraPanel).toHaveTextContent("Offline");
+  expect(cameraPanel).toHaveTextContent(
     "This folder could not be listed, so nothing was removed.",
   );
-  expect(
-    within(camera).getByRole("button", { name: "Watch always" }),
-  ).toHaveAttribute("aria-pressed", "true");
+  expect(within(cameraPanel).getByRole("radio", { name: "Watch always" })).toBeChecked();
 
-  expect(
+  fireEvent.click(
     within(manager).getByRole("listitem", { name: "Broken, Added once" }),
-  ).toHaveTextContent("This folder could not be read. The device is not ready.");
+  );
+  expect(selectedFolder(manager)).toHaveTextContent(
+    "This folder could not be read. The device is not ready.",
+  );
 
   // Watch, rescan, remove, and status stay in this window.
   const sidebar = screen.getByRole("navigation", { name: "Folders" });
   expect(within(sidebar).queryByRole("button", { name: "Rescan now" })).toBeNull();
-  expect(within(sidebar).queryByRole("button", { name: "Watch always" })).toBeNull();
+  expect(within(sidebar).queryByRole("radio", { name: "Watch always" })).toBeNull();
+  expect(within(sidebar).queryByRole("radio", { name: "Scan once" })).toBeNull();
   expect(within(sidebar).queryByRole("button", { name: /Remove .+ from library/ })).toBeNull();
   expect(within(sidebar).queryByText(/Watching live/)).toBeNull();
 });
@@ -136,18 +148,17 @@ test("watch, rescan, remove, and add are done from the manager", async () => {
   await screen.findByText("40 items");
   const manager = openManager();
 
-  const pictures = within(manager).getByRole("listitem", {
-    name: "Pictures, Watching live",
-  });
-  fireEvent.click(within(pictures).getByRole("button", { name: "Watch always" }));
-  fireEvent.click(within(pictures).getByRole("button", { name: "Scan once" }));
-  fireEvent.click(within(pictures).getByRole("button", { name: "Rescan now" }));
+  const picturesPanel = selectedFolder(manager);
+  fireEvent.click(within(picturesPanel).getByRole("radio", { name: "Watch always" }));
+  fireEvent.click(within(picturesPanel).getByRole("radio", { name: "Scan once" }));
+  fireEvent.click(within(picturesPanel).getByRole("button", { name: "Rescan now" }));
 
-  const scans = within(manager).getByRole("listitem", {
-    name: "Scans, Added once",
-  });
-  fireEvent.click(within(scans).getByRole("button", { name: "Scan once" }));
-  fireEvent.click(within(scans).getByRole("button", { name: "Watch always" }));
+  fireEvent.click(
+    within(manager).getByRole("listitem", { name: "Scans, Added once" }),
+  );
+  const scansPanel = selectedFolder(manager);
+  fireEvent.click(within(scansPanel).getByRole("radio", { name: "Scan once" }));
+  fireEvent.click(within(scansPanel).getByRole("radio", { name: "Watch always" }));
 
   await waitFor(() => {
     expect(callsTo(core, "set_library_folder_watch")).toEqual([
@@ -160,7 +171,7 @@ test("watch, rescan, remove, and add are done from the manager", async () => {
   });
 
   fireEvent.click(
-    within(scans).getByRole("button", { name: "Remove Scans from library" }),
+    within(scansPanel).getByRole("button", { name: "Remove Scans from library" }),
   );
   const confirm = screen.getByRole("dialog", {
     name: "Remove “Scans” from Lightfolder?",
@@ -176,7 +187,7 @@ test("watch, rescan, remove, and add are done from the manager", async () => {
   expect(callsTo(core, "remove_library_folder")).toHaveLength(0);
 
   fireEvent.click(
-    within(scans).getByRole("button", { name: "Remove Scans from library" }),
+    within(scansPanel).getByRole("button", { name: "Remove Scans from library" }),
   );
   fireEvent.click(screen.getByRole("button", { name: "Remove from library" }));
   await waitFor(() =>
