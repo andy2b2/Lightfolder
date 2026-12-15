@@ -12,10 +12,19 @@ export type PendingMove =
   | { kind: "newFolder"; ids: number[]; suggested: string }
   | { kind: "merge"; sourceFolderId: number; destFolderId: number };
 
+/** What a finished move, or a move that failed, reports to the window. */
+export interface MoveFinished {
+  sentence: string;
+  /** Files that left their folder. Zero when the move did not happen. */
+  moved: number;
+  /** Files that were left where they were. */
+  skipped: number;
+}
+
 interface MoveDialogProps {
   pending: PendingMove;
   onCancel: () => void;
-  onDone: (sentence: string) => void;
+  onDone: (result: MoveFinished) => void;
 }
 
 function askFor(pending: PendingMove, name: string): MoveAsk {
@@ -76,9 +85,9 @@ export default function MoveDialog({ pending, onCancel, onDone }: MoveDialogProp
     setBusy(true);
     try {
       const done = await commitMove(askFor(pending, name));
-      onDone(done.sentence);
+      onDone({ sentence: done.sentence, moved: done.moved, skipped: done.skipped });
     } catch (error) {
-      onDone(String(error));
+      onDone({ sentence: String(error), moved: 0, skipped: 0 });
     }
   }
 

@@ -1905,6 +1905,111 @@ test("moving to a new folder shows what will happen, and waits for a yes", async
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
+test("a moved photo leaves the folder at once, without scrolling", async () => {
+  const core = await openSkiing();
+  const grid = screen.getByRole("listbox");
+  const scrollTop = grid.scrollTop;
+  expect(screen.getByRole("heading", { name: "Skiing" })).toHaveTextContent("12");
+
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Move to new folder…"));
+  const move = await screen.findByRole("button", { name: "Move" });
+  await waitFor(() => expect(move).toBeEnabled());
+  const asked = callsTo(core, "get_continuous_items").length;
+  fireEvent.click(move);
+
+  expect(await screen.findByText("Moved 1 file to Skiing 2.")).toBeInTheDocument();
+  // The stand-in core has not moved the file, and the window was not scrolled.
+  expect(screen.queryByRole("option", { name: "IMG_0009.jpg" })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Skiing" })).toHaveTextContent("11");
+  // The left-hand list follows the library snapshot, which has not moved the file yet.
+  expect(screen.getByRole("button", { name: /^Skiing/ })).toHaveTextContent("12");
+  expect(grid.scrollTop).toBe(scrollTop);
+  expect(screen.getByText("49,999 items")).toBeInTheDocument();
+  expect(callsTo(core, "get_continuous_items")).toHaveLength(asked);
+
+  // A list asked for after the move is the truth. This one still has the file in Skiing.
+  await act(() => emit("library-changed"));
+  expect(await screen.findByRole("option", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Skiing" })).toHaveTextContent("12");
+
+  // Once the core lists it in the new folder, that is where it shows.
+  // Folders are shared with later tests, so put them back afterwards.
+  const pictures = core.library.libraryFolders[0];
+  const originalFolders = pictures.folders;
+  const skiing = originalFolders.find((folder) => folder.id === 11);
+  expect(skiing).toBeDefined();
+  const originalCount = skiing!.itemCount;
+  const moved = core.items().find((item) => item.id === 9);
+  expect(moved?.folderId).toBe(11);
+  try {
+    moved!.folderId = 99;
+    skiing!.itemCount = 11;
+    pictures.folders = [
+      ...originalFolders,
+      {
+        id: 99,
+        relPath: "2018/Skiing 2",
+        itemCount: 1,
+        dateMs: Date.UTC(2020, 0, 1),
+      },
+    ];
+    await act(() => emit("library-changed"));
+    scrollTo(grid, 0);
+    expect(await screen.findByRole("heading", { name: "Skiing 2" })).toBeInTheDocument();
+    // Item 9 is the file that left. Lisbon also has a photo of this name.
+    const shown = document.getElementById("tile-9");
+    expect(shown).toHaveAttribute("aria-posinset", "1");
+    expect(shown).toHaveAttribute("aria-label", "IMG_0009.jpg");
+    expect(screen.getByText("50,000 items")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle("/Users/me/Pictures/2018/Skiing").closest("button")!);
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Skiing" })).toHaveTextContent("11"),
+    );
+    expect(document.getElementById("tile-9")).toBeNull();
+  } finally {
+    skiing!.itemCount = originalCount;
+    pictures.folders = originalFolders;
+  }
+});
+
+test("several selected photos leave together, and a skipped move leaves them put", async () => {
+  const core = await openSkiing();
+  fireEvent.mouseDown(photoTile());
+  fireEvent.mouseDown(videoTile(), { ctrlKey: true });
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Move to new folder…"));
+  const move = await screen.findByRole("button", { name: "Move" });
+  await waitFor(() => expect(move).toBeEnabled());
+  fireEvent.click(move);
+
+  expect(await screen.findByText("Moved 1 file to Skiing 2.")).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: "IMG_0009.jpg" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: /^MOV_0010\.mp4/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Skiing" })).toHaveTextContent("10");
+
+  core.undoMoveResult = { moved: 2, skipped: 0, sentence: "Put 2 files back." };
+  fireEvent.keyDown(screen.getByRole("listbox"), { key: "z", ctrlKey: true });
+  expect(await screen.findByText("Put 2 files back.")).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: /^MOV_0010\.mp4/ })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Skiing" })).toHaveTextContent("12");
+
+  core.moveResult = {
+    moved: 0,
+    skipped: 1,
+    sentence: "Moved 0 files to Skiing 2. 1 left as they were.",
+  };
+  rightClick(photoTile());
+  fireEvent.click(menuItem("Move to new folder…"));
+  const skipped = await screen.findByRole("button", { name: "Move" });
+  await waitFor(() => expect(skipped).toBeEnabled());
+  fireEvent.click(skipped);
+  expect(await screen.findByText(/left as they were/)).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "IMG_0009.jpg" })).toBeInTheDocument();
+});
+
 test("Delete asks before anything goes to the bin", async () => {
   await openSkiing();
   fireEvent.mouseDown(photoTile());

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ArrangedFolders } from "./continuous";
-import { leaveOut, withoutItems } from "./gridNow";
+import { leaveOut, putBack, withoutItems } from "./gridNow";
 
 function arranged(): ArrangedFolders {
   return {
@@ -34,4 +34,15 @@ test("a later leave-out is not answered by a list already asked for", () => {
   expect(leaveOut(again, [8], 4)).toBe(again);
   expect(leaveOut(again, [], 9)).toBe(again);
   expect(leaveOut(null, [], 1)).toBeNull();
+});
+
+test("putting a move back shows those items and keeps a deleted one hidden", () => {
+  const both = leaveOut(null, [7, 8], 3);
+  const back = putBack(both, [7]);
+  expect(back?.ids).toEqual(new Set([8]));
+  expect(back?.after).toBe(3);
+  expect(putBack(back, [8])).toBeNull();
+  expect(putBack(both, [9])).toBe(both);
+  expect(putBack(null, [7])).toBeNull();
+  expect(putBack(both, [])).toBe(both);
 });
