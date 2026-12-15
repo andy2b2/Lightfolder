@@ -1225,6 +1225,24 @@ button.link:active:not(:disabled) {
   user-select: text;
 }
 
+.dialog button.notice-close,
+.dialog button.notice-close:hover:not(:disabled),
+.dialog button.notice-close:active:not(:disabled) {
+  flex: none;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  font-weight: 400;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+
+.dialog button.notice-close:hover:not(:disabled) {
+  color: var(--text);
+}
+
 .manager-list {
   flex: 1;
   min-height: 0;
@@ -1358,9 +1376,15 @@ button.link:active:not(:disabled) {
   flex: none;
 }
 
-button.mode-remove {
+.dialog button.mode-remove,
+.dialog button.mode-remove:hover:not(:disabled),
+.dialog button.mode-remove:active:not(:disabled) {
   width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 1px 4px;
   border: 0;
+  border-radius: 4px;
   background: none;
   box-shadow: none;
   font-weight: 400;
@@ -1368,11 +1392,9 @@ button.mode-remove {
   color: inherit;
 }
 
-button.mode-remove:hover:not(:disabled),
-button.mode-remove:active:not(:disabled) {
-  border: 0;
+.dialog button.mode-remove:hover:not(:disabled),
+.dialog button.mode-remove:active:not(:disabled) {
   background: var(--hover);
-  box-shadow: none;
 }
 
 .manager-rescan {
@@ -1418,15 +1440,19 @@ button.mode-remove:active:not(:disabled) {
   min-height: 26px;
 }
 
-.manager-tree-row .twist,
+.dialog .manager-tree-row .twist,
+.dialog .manager-tree-row .twist:hover:not(:disabled),
+.dialog .manager-tree-row .twist:active:not(:disabled),
 .twist-spacer {
   flex: none;
   width: 22px;
   height: 22px;
   padding: 0;
   border: 0;
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
+  font-weight: 400;
   color: var(--text-muted);
 }
 
