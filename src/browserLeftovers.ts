@@ -66,6 +66,19 @@ export function isBrowserShortcut(event: {
 }
 
 /**
+ * A drag Lightfolder started itself. Photo tiles and folder rows carry
+ * `data-drag`. Everything else — a loose picture, selected words — is the
+ * browser trying to drag a file out of the window.
+ */
+export function isAppDrag(event: Event): boolean {
+  const target = event.target;
+  if (!(target instanceof Element)) return false;
+  const source = target.closest("[data-drag]");
+  const kind = source?.getAttribute("data-drag");
+  return kind === "items" || kind === "folder";
+}
+
+/**
  * Turns the browser's leftovers off in this window. Returns a function
  * that turns them back on.
  */
@@ -76,8 +89,13 @@ export function turnOffBrowserLeftovers(target: Window = window): () => void {
   // a tile, and on the photo in the full-window view, is drawn by the
   // window and is not affected.
   target.addEventListener("contextmenu", stop);
-  // Dragging a thumbnail, or selected words, out of the window as a file.
-  target.addEventListener("dragstart", stop);
+  // Dragging a picture, or selected words, out of the window as a file.
+  // A photo tile and a folder row are draggable on purpose: that is how a
+  // photo moves into another folder, and how one folder merges into another.
+  const stopDrag = (event: Event) => {
+    if (!isAppDrag(event)) event.preventDefault();
+  };
+  target.addEventListener("dragstart", stopDrag);
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (isBrowserShortcut(event)) event.preventDefault();
@@ -104,7 +122,7 @@ export function turnOffBrowserLeftovers(target: Window = window): () => void {
 
   return () => {
     target.removeEventListener("contextmenu", stop);
-    target.removeEventListener("dragstart", stop);
+    target.removeEventListener("dragstart", stopDrag);
     target.removeEventListener("keydown", onKeyDown, true);
     target.removeEventListener("wheel", onWheel);
     target.removeEventListener("mousedown", onMouseButton);

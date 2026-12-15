@@ -19,7 +19,7 @@ import {
   thumbnailUrl,
   type ThumbState,
 } from "./core";
-import { ITEM_DRAG } from "./dragging";
+import { beginItemDrag, endDrag, ITEM_DRAG } from "./dragging";
 import { fittedInSquare } from "./fitted";
 import { formatCount, formatDuration } from "./format";
 import {
@@ -162,6 +162,30 @@ type OpenMenu =
 
 const ONE_AT_A_TIME = "Open, rename, and show in folder work on one item at a time.";
 
+/** A small label carried with the pointer, so a group reads as one move. */
+function showDragCount(data: DataTransfer, count: number) {
+  if (typeof data.setDragImage !== "function") return;
+  try {
+    const label = count === 1 ? "1 file" : `${count.toLocaleString("en-US")} files`;
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (ctx === null) return;
+    ctx.font = "600 13px sans-serif";
+    const width = Math.ceil(ctx.measureText(label).width) + 20;
+    canvas.width = width;
+    canvas.height = 28;
+    // Setting the size clears the canvas, and the font with it.
+    ctx.font = "600 13px sans-serif";
+    ctx.fillStyle = "#2b6cb0";
+    ctx.fillRect(0, 0, width, 28);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, 10, 18);
+    data.setDragImage(canvas, 10, 14);
+  } catch {
+    // The drag still carries the files. The label is only a hint.
+  }
+}
+
 /**
  * The thumbnail grid. Only the tiles in and near the window are ever built,
  * a couple of hundred at most, so a view of 50,000 items costs the same as
@@ -194,6 +218,10 @@ export default function Grid({
   onExport,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
+  // A press on a photo that is already one of several selected. The group
+  // stays until the press ends, so a drag can move all of them. A click
+  // that never becomes a drag selects just that photo.
+  const keepGroup = useRef<number | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const size = useElementSize(scroller);
   const [scrollTop, setScrollTop] = useState(0);
@@ -328,10 +356,22 @@ export default function Grid({
     }
     const index = Number(tile.dataset.index);
     if (event.shiftKey) {
+      keepGroup.current = null;
       onSelectionChange(selectTo(selection, ids, index, adding));
     } else if (adding) {
+      keepGroup.current = null;
       onSelectionChange(toggle(selection, ids, index));
+    } else if (selection.ids.has(ids[index]) && selection.ids.size > 1) {
+      keepGroup.current = index;
+      const onUp = () => {
+        window.removeEventListener("mouseup", onUp);
+        if (keepGroup.current !== index) return;
+        keepGroup.current = null;
+        onSelectionChange(selectOnly(ids, index));
+      };
+      window.addEventListener("mouseup", onUp);
     } else {
+      keepGroup.current = null;
       onSelectionChange(selectOnly(ids, index));
     }
   }
@@ -438,15 +478,33 @@ export default function Grid({
   function onDragStart(event: DragEvent<HTMLDivElement>) {
     const tile = (event.target as Element).closest<HTMLElement>("[data-index]");
     if (!tile) return;
+    // A drag is not a click, so the group stays selected.
+    keepGroup.current = null;
     const index = Number(tile.dataset.index);
     const id = ids[index];
     const chosen = selection.ids.has(id)
       ? Array.from(ids).filter((item) => selection.ids.has(item))
       : [id];
+    const folders: number[] = [];
+    for (const item of chosen) {
+      const at = ids.indexOf(item);
+      const section = at < 0 ? null : sectionAtIndex(layout, at);
+      if (section !== null && !folders.includes(section.folderId)) {
+        folders.push(section.folderId);
+      }
+    }
     const payload = chosen.join(",");
     event.dataTransfer.setData(ITEM_DRAG, payload);
     event.dataTransfer.setData("text/plain", `items:${payload}`);
     event.dataTransfer.effectAllowed = "move";
+    beginItemDrag({ ids: chosen, folderIds: folders });
+    // The installed app cancels every other drag. This one is ours.
+    event.stopPropagation();
+    showDragCount(event.dataTransfer, chosen.length);
+  }
+
+  function onDragEnd() {
+    endDrag();
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -616,6 +674,7 @@ export default function Grid({
         onDoubleClick={onDoubleClick}
         onContextMenu={onContextMenu}
         onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
         onKeyDown={onKeyDown}
         style={
           {
@@ -843,6 +902,7 @@ const Tile = memo(function Tile({
       aria-posinset={index + 1}
       aria-setsize={count}
       data-index={index}
+      data-drag="items"
       data-thumb={unreadable && !tooLarge ? "failed" : thumbState}
       draggable
       style={{ transform: `translate(${x}px, ${y}px)` }}
@@ -866,6 +926,7 @@ const Tile = memo(function Tile({
             style={frameStyle}
             src={src}
             alt=""
+            draggable={false}
             decoding="async"
             onLoad={(event) => {
               const image = event.currentTarget;

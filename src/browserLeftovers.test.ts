@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { isBrowserShortcut, turnOffBrowserLeftovers } from "./browserLeftovers";
+import { isAppDrag, isBrowserShortcut, turnOffBrowserLeftovers } from "./browserLeftovers";
 
 function key(
   key: string,
@@ -71,10 +71,49 @@ describe("with the browser's leftovers turned off", () => {
     picture.remove();
   });
 
-  it("lets nothing be dragged out of the window", () => {
-    expect(stopped(new Event("dragstart", { bubbles: true, cancelable: true }))).toBe(
+  it("lets nothing be dragged out of the window, except a photo or a folder", () => {
+    expect(stopped(new Event("dragstart", { bubbles: true, cancelable: true }))).toBe(true);
+    const picture = document.body.appendChild(document.createElement("img"));
+    expect(stopped(new Event("dragstart", { bubbles: true, cancelable: true }), picture)).toBe(
       true,
     );
+    picture.remove();
+
+    const tile = document.body.appendChild(document.createElement("div"));
+    tile.dataset.drag = "items";
+    expect(stopped(new Event("dragstart", { bubbles: true, cancelable: true }), tile)).toBe(
+      false,
+    );
+    const inside = tile.appendChild(document.createElement("img"));
+    expect(stopped(new Event("dragstart", { bubbles: true, cancelable: true }), inside)).toBe(
+      false,
+    );
+    tile.remove();
+
+    const folder = document.body.appendChild(document.createElement("button"));
+    folder.dataset.drag = "folder";
+    expect(stopped(new Event("dragstart", { bubbles: true, cancelable: true }), folder)).toBe(
+      false,
+    );
+    folder.remove();
+  });
+
+  it("recognises a photo or folder drag, and not a loose picture", () => {
+    const tile = document.body.appendChild(document.createElement("div"));
+    tile.dataset.drag = "items";
+    const picture = tile.appendChild(document.createElement("img"));
+    const event = new Event("dragstart", { bubbles: true, cancelable: true });
+    picture.dispatchEvent(event);
+    expect(isAppDrag(event)).toBe(true);
+    expect(event.defaultPrevented).toBe(false);
+    tile.remove();
+
+    const loose = document.body.appendChild(document.createElement("img"));
+    const other = new Event("dragstart", { bubbles: true, cancelable: true });
+    loose.dispatchEvent(other);
+    expect(isAppDrag(other)).toBe(false);
+    expect(other.defaultPrevented).toBe(true);
+    loose.remove();
   });
 
   it("stops reload, print, find, and zoom keys, and leaves the app's keys", () => {
