@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lightfolder_core::batch::{BatchPreview, NamePiece};
-use lightfolder_core::clipboard::clipboard_image;
 use lightfolder_core::copy::{self, CopyJob, SaveError};
 use lightfolder_core::delete::{DeleteDone, DeletePreview, FolderDeletePreview};
 use lightfolder_core::disk::{Disk, RealDisk};
@@ -16,8 +15,7 @@ use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
 use lightfolder_core::rotate::{RotatePreview, Turn};
-use lightfolder_core::thumbs::picture::MOST_WINDOW_SIDE;
-use lightfolder_core::thumbs::{Film, ThumbInfo, WindowView};
+use lightfolder_core::thumbs::{Film, ThumbInfo};
 use lightfolder_core::views::{
     Filter, FilterFacts, ItemDetails, Sort, View, continuous_item_bytes,
 };
@@ -26,7 +24,7 @@ use tauri::ipc::Response;
 use tauri::{Emitter, State, Window};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::clipboard::{self, Offer, PictureGap};
+use crate::clipboard;
 use crate::{AppState, reveal};
 
 /// Sent to the window as a copy is written, so a bar can show how far it
@@ -1025,57 +1023,127 @@ pub fn item_path(state: State<'_, AppState>, id: u32) -> Result<String, String> 
     Ok(reveal::path_to_show(&path))
 }
 
-/// Copies the photo onto the clipboard, as a picture and as the file when
-/// the system can hold both. A video is copied as the file. A file that is
-/// online only is not opened, and so is not downloaded.
+/// Copies the original files onto the clipboard, so a paste into Explorer
+/// or Finder gets those files. One file or several. A file that is online
+/// only is not opened, and so is not downloaded: it is left out. When every
+/// chosen file is online only, nothing is copied and the sentence says so.
+/// When some are on this computer, those are copied and the sentence says
+/// what was left out.
 ///
-/// The item is named by its number. The window names no file.
+/// Each item is named by its number. The window names no file.
 #[tauri::command(async)]
-pub fn copy_item(state: State<'_, AppState>, id: u32) -> Result<String, String> {
-    let file = library(&state)?
-        .item_file(id)
-        .map_err(|error| error.to_string())?;
-    let Some((kind, path)) = file else {
-        return Err("That item is no longer in the library.".into());
-    };
-    let name = file_name(&path);
-    // Said before the file is opened. Only its attributes are read, which
-    // downloads nothing.
-    match RealDisk.is_cloud_only(&path) {
-        Ok(true) => return Err(online_only(&name)),
-        Ok(false) => {}
-        Err(_) => return Err(format!("{} is no longer there.", path.display())),
+pub fn copy_item(state: State<'_, AppState>, ids: Vec<u32>) -> Result<String, String> {
+    if ids.is_empty() {
+        return Err("Nothing was copied.".into());
     }
-
-    let mut gap = match kind {
-        MediaKind::Video => PictureGap::NotAPicture,
-        MediaKind::Photo => PictureGap::Unreadable,
-    };
-    let mut png = None;
-    let mut dib = None;
-    if kind == MediaKind::Photo
-        && let Ok(thumbnailer) = &state.thumbnailer
-    {
-        match thumbnailer.for_the_window(id, MOST_WINDOW_SIDE) {
-            Ok(WindowView::Picture(picture)) => {
-                if let Some(image) = clipboard_image(picture.mime, &picture.bytes) {
-                    png = Some(image.png);
-                    dib = Some(image.dib);
-                    gap = PictureGap::None;
+    let library = library(&state)?;
+    let one = ids.len() == 1;
+    let mut paths = Vec::new();
+    let mut online_names = Vec::new();
+    let mut missing = 0u32;
+    let mut seen = HashSet::new();
+    for id in ids {
+        let file = library.item_file(id).map_err(|error| error.to_string())?;
+        let Some((_, path)) = file else {
+            if one {
+                return Err("That item is no longer in the library.".into());
+            }
+            missing += 1;
+            continue;
+        };
+        // Only the file's attributes are read, which downloads nothing.
+        // The file itself is not opened.
+        match on_disk(&RealDisk, &path) {
+            OnDisk::OnlineOnly => {
+                if seen.insert(path.clone()) {
+                    online_names.push(file_name(&path));
                 }
             }
-            Ok(WindowView::Cloud) => return Err(online_only(&name)),
-            Ok(WindowView::TooLarge) => gap = PictureGap::TooLarge,
-            Ok(WindowView::Unavailable) | Err(_) => gap = PictureGap::Unreadable,
+            OnDisk::Here => {
+                if seen.insert(path.clone()) {
+                    paths.push(path);
+                }
+            }
+            OnDisk::Gone => {
+                if one {
+                    return Err(format!("{} is no longer there.", path.display()));
+                }
+                missing += 1;
+            }
         }
     }
+    if paths.is_empty() {
+        return copy_words(0, &online_names, missing);
+    }
+    clipboard::place(&paths)?;
+    copy_words(paths.len(), &online_names, missing)
+}
 
-    let placed = clipboard::place(&Offer {
-        png: png.as_deref(),
-        dib: dib.as_deref(),
-        file: &path,
-    })?;
-    clipboard::words(gap, placed)
+/// What the attributes say about a file, without opening it.
+enum OnDisk {
+    Here,
+    OnlineOnly,
+    Gone,
+}
+
+fn on_disk(disk: &impl Disk, path: &Path) -> OnDisk {
+    match disk.is_cloud_only(path) {
+        Ok(true) => OnDisk::OnlineOnly,
+        Ok(false) => OnDisk::Here,
+        Err(_) => OnDisk::Gone,
+    }
+}
+
+/// The sentence after Copy. An error is the sentence when nothing was put
+/// on the clipboard.
+fn copy_words(copied: usize, online_names: &[String], missing: u32) -> Result<String, String> {
+    if copied == 0 {
+        return Err(refused(online_names, missing));
+    }
+    let mut sentence = if copied == 1 {
+        "Copied the file.".to_owned()
+    } else {
+        format!("Copied {copied} files.")
+    };
+    push_left_out(&mut sentence, online_names, missing);
+    Ok(sentence)
+}
+
+fn refused(online_names: &[String], missing: u32) -> String {
+    if online_names.len() == 1 && missing == 0 {
+        return online_only(&online_names[0]);
+    }
+    if !online_names.is_empty() && missing == 0 {
+        return "These files are online only: OneDrive or iCloud keeps them, and they are not on this computer. Lightfolder never downloads a file by itself, so they were not copied.".to_owned();
+    }
+    if online_names.is_empty() {
+        return if missing <= 1 {
+            "That file is no longer there.".to_owned()
+        } else {
+            "Those files are no longer there.".to_owned()
+        };
+    }
+    let mut sentence = String::from("Nothing was copied.");
+    push_left_out(&mut sentence, online_names, missing);
+    sentence
+}
+
+fn push_left_out(sentence: &mut String, online_names: &[String], missing: u32) {
+    match online_names {
+        [] => {}
+        [name] => sentence.push_str(&format!(
+            " {name} is online only, so it was not copied. Lightfolder does not download it."
+        )),
+        names => sentence.push_str(&format!(
+            " {} are online only, so they were not copied. Lightfolder does not download them.",
+            names.len()
+        )),
+    }
+    if missing == 1 {
+        sentence.push_str(" 1 is no longer there.");
+    } else if missing > 1 {
+        sentence.push_str(&format!(" {missing} are no longer there."));
+    }
 }
 
 fn online_only(name: &str) -> String {
@@ -1725,5 +1793,77 @@ mod tests {
     #[test]
     fn app_id_is_the_one_the_data_folder_depends_on() {
         assert_eq!(tauri_config()["identifier"], "com.lightfolder.desktop");
+    }
+
+    #[test]
+    fn copy_names_what_landed_and_what_was_left_out() {
+        let holiday = "holiday.jpg".to_owned();
+        assert_eq!(copy_words(1, &[], 0).unwrap(), "Copied the file.");
+        assert_eq!(copy_words(2, &[], 0).unwrap(), "Copied 2 files.");
+        assert_eq!(
+            copy_words(2, std::slice::from_ref(&holiday), 0).unwrap(),
+            "Copied 2 files. holiday.jpg is online only, so it was not copied. Lightfolder does not download it."
+        );
+        assert_eq!(
+            copy_words(1, &["a.jpg".to_owned(), "b.jpg".to_owned()], 1).unwrap(),
+            "Copied the file. 2 are online only, so they were not copied. Lightfolder does not download them. 1 is no longer there."
+        );
+        let refused = copy_words(0, &[holiday], 0).unwrap_err();
+        assert!(refused.contains("holiday.jpg is online only"), "{refused}");
+        assert!(refused.contains("not copied"), "{refused}");
+        assert_eq!(
+            copy_words(0, &["a.jpg".to_owned(), "b.jpg".to_owned()], 0).unwrap_err(),
+            "These files are online only: OneDrive or iCloud keeps them, and they are not on this computer. Lightfolder never downloads a file by itself, so they were not copied."
+        );
+        assert_eq!(
+            copy_words(0, &[], 2).unwrap_err(),
+            "Those files are no longer there."
+        );
+        let mixed = copy_words(0, &["cloud.jpg".to_owned()], 1).unwrap_err();
+        assert!(mixed.starts_with("Nothing was copied."), "{mixed}");
+        assert!(mixed.contains("cloud.jpg is online only"), "{mixed}");
+        assert!(mixed.contains("1 is no longer there"), "{mixed}");
+    }
+
+    /// Asking whether a file is online only reads attributes. It does not
+    /// open the file, so an online-only file is not downloaded.
+    #[test]
+    fn telling_an_online_only_file_does_not_open_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct NeverOpen {
+            opened: AtomicBool,
+        }
+
+        impl Disk for NeverOpen {
+            fn open(&self, _path: &Path) -> std::io::Result<lightfolder_core::disk::Opened> {
+                self.opened.store(true, Ordering::Relaxed);
+                Err(std::io::Error::other("copy opened a file"))
+            }
+
+            fn is_cloud_only(&self, path: &Path) -> std::io::Result<bool> {
+                if path.ends_with("gone.jpg") {
+                    return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"));
+                }
+                Ok(path.ends_with("cloud.jpg"))
+            }
+        }
+
+        let disk = NeverOpen {
+            opened: AtomicBool::new(false),
+        };
+        assert!(matches!(
+            on_disk(&disk, Path::new("/Pictures/cloud.jpg")),
+            OnDisk::OnlineOnly
+        ));
+        assert!(matches!(
+            on_disk(&disk, Path::new("/Pictures/here.jpg")),
+            OnDisk::Here
+        ));
+        assert!(matches!(
+            on_disk(&disk, Path::new("/Pictures/gone.jpg")),
+            OnDisk::Gone
+        ));
+        assert!(!disk.opened.load(Ordering::Relaxed));
     }
 }

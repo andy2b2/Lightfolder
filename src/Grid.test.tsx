@@ -2492,7 +2492,8 @@ test("with several items selected the menu keeps the selection and its items are
   expect(selectedNames()).toHaveLength(2);
   expect(menuItem("Save the selected as…")).toHaveAttribute("aria-disabled", "false");
   expect(menuItem("Show in folder")).toHaveAttribute("aria-disabled", "true");
-  expect(menuItem(/^Copy$/)).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem("Copy full path")).toHaveAttribute("aria-disabled", "true");
+  expect(menuItem(/^Copy$/)).toHaveAttribute("aria-disabled", "false");
   expect(menuItem("Open")).toHaveAttribute("aria-disabled", "true");
   expect(menuItem("Rename…")).toHaveAttribute("aria-disabled", "true");
   expect(menuItem("Batch rename…")).toHaveAttribute("aria-disabled", "false");
@@ -2500,13 +2501,20 @@ test("with several items selected the menu keeps the selection and its items are
     "Open, rename, and show in folder work on one item at a time",
   );
   fireEvent.click(menuItem("Show in folder"));
+  fireEvent.click(menuItem("Copy full path"));
+  expect(callsTo(core, "show_in_folder")).toHaveLength(0);
+  expect(callsTo(core, "item_path")).toHaveLength(0);
+
   fireEvent.click(menuItem(/^Copy$/));
+  await waitFor(() => expect(callsTo(core, "copy_item")).toHaveLength(1));
+  expect(callsTo(core, "copy_item")[0][1]).toEqual({ ids: [9, 10] });
+  expect(await screen.findByText("Copied 2 files.")).toBeInTheDocument();
+
+  rightClick(photoTile());
   fireEvent.click(menuItem("Save the selected as…"));
   await waitFor(() => expect(callsTo(core, "save_selected")).toHaveLength(1));
   const saved = callsTo(core, "save_selected")[0][1] as { ids: number[] };
   expect(saved.ids).toEqual([9, 10]);
-  expect(callsTo(core, "show_in_folder")).toHaveLength(0);
-  expect(callsTo(core, "copy_item")).toHaveLength(0);
   expect(await screen.findByText(/Saved 2 in/)).toBeInTheDocument();
 });
 
@@ -2517,8 +2525,8 @@ test("Copy puts the photo on the clipboard, and says so", async () => {
   fireEvent.click(menuItem(/^Copy$/));
 
   await waitFor(() => expect(callsTo(core, "copy_item")).toHaveLength(1));
-  expect(callsTo(core, "copy_item")[0][1]).toEqual({ id: 9 });
-  expect(await screen.findByText("Copied.")).toBeInTheDocument();
+  expect(callsTo(core, "copy_item")[0][1]).toEqual({ ids: [9] });
+  expect(await screen.findByText("Copied the file.")).toBeInTheDocument();
   expect(callsTo(core, "item_path")).toHaveLength(0);
 });
 
@@ -2552,8 +2560,8 @@ test("right-clicking the full-window photo copies it, and a right-click elsewher
   fireEvent.click(within(dialog).getByRole("menuitem", { name: /^Copy$/ }));
 
   await waitFor(() => expect(callsTo(core, "copy_item")).toHaveLength(1));
-  expect(callsTo(core, "copy_item")[0][1]).toEqual({ id: 9 });
-  expect(await within(dialog).findByText("Copied.")).toBeInTheDocument();
+  expect(callsTo(core, "copy_item")[0][1]).toEqual({ ids: [9] });
+  expect(await within(dialog).findByText("Copied the file.")).toBeInTheDocument();
 
   fireEvent.contextMenu(picture, { button: 2, clientX: 240, clientY: 180 });
   fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
