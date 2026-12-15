@@ -1150,15 +1150,55 @@ button.link:active:not(:disabled) {
   overflow-y: auto;
 }
 
-/* The list of every folder that was added. Wider than a question dialog,
-   and the list scrolls so the buttons stay in reach. */
+/* Two panes, like classic Picasa's Folder Manager: the tree on the left,
+   and one set of choices for the folder that is selected. The tree scrolls;
+   Close and Add folder stay in reach. */
 .dialog.folder-manager {
-  max-width: 640px;
+  max-width: 860px;
   max-height: calc(100vh - 48px);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.dialog .manager-lead {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.manager-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(230px, 0.8fr);
+  gap: 14px;
+  flex: 1;
+  min-height: min(420px, calc(100vh - 220px));
+}
+
+.manager-list-pane,
+.manager-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.manager-side {
+  overflow: auto;
+}
+
+.manager-pane-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 4px;
+}
+
+.manager-pane-label {
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .manager-summary {
@@ -1185,75 +1225,66 @@ button.link:active:not(:disabled) {
   user-select: text;
 }
 
+.dialog button.notice-close,
+.dialog button.notice-close:hover:not(:disabled),
+.dialog button.notice-close:active:not(:disabled) {
+  flex: none;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  font-weight: 400;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+
+.dialog button.notice-close:hover:not(:disabled) {
+  color: var(--text);
+}
+
 .manager-list {
+  flex: 1;
   min-height: 0;
   overflow: auto;
-  margin: 8px 0 0;
-  padding: 0;
+  margin: 0;
+  padding: 4px 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  background: #fff;
+  border: 1px solid #8e9aab;
+  border-radius: 2px;
+  box-shadow: inset 1px 1px 2px rgb(0 0 0 / 14%);
 }
 
-.manager-row {
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--background);
+.manager-root {
+  outline: none;
 }
 
-.manager-row.live,
-.manager-row.timed {
-  box-shadow: inset 3px 0 0 var(--accent);
+.manager-root:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
-.manager-row.once {
-  box-shadow: inset 3px 0 0 var(--text-muted);
-}
-
-.manager-row.offline {
-  box-shadow: inset 3px 0 0 var(--danger);
-}
-
-.manager-row-head {
+.manager-root-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-height: 28px;
+  padding: 1px 8px;
 }
 
-.manager-badge {
-  flex: none;
-  padding: 2px 8px;
-  border: 1px solid var(--button-edge);
-  border-radius: 6px;
-  background: linear-gradient(to bottom, var(--button-top), var(--button-bottom));
-  box-shadow:
-    inset 0 1px 0 var(--button-shine),
-    0 1px 1px rgb(0 0 0 / 12%);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.manager-badge.live {
-  border-color: var(--accent);
-  background: linear-gradient(
-    to bottom,
-    color-mix(in srgb, var(--accent) 72%, white),
-    var(--accent)
-  );
+.manager-root-row.is-selected {
+  background: var(--accent);
   color: var(--accent-text);
 }
 
-.manager-badge.timed {
-  border-color: var(--accent);
-  color: var(--accent);
+.manager-status-icon,
+.folder-glyph {
+  flex: none;
 }
 
-.manager-badge.offline {
-  border-color: var(--danger);
-  color: var(--danger);
+.manager-root-row .manager-name {
+  font-weight: 600;
 }
 
 .manager-name {
@@ -1262,7 +1293,33 @@ button.link:active:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.manager-pace {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.manager-root-row.is-selected .manager-pace,
+.manager-root-row.is-selected .folder-count {
+  color: rgb(255 255 255 / 88%);
+}
+
+.manager-fail {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.dialog .manager-current-name {
+  margin: 0;
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .manager-path {
@@ -1273,8 +1330,97 @@ button.link:active:not(:disabled) {
   user-select: text;
 }
 
+.manager-modes {
+  margin: 10px 0 0;
+  padding: 6px 10px 8px;
+  border: 1px solid #c5ced8;
+  border-radius: 4px;
+  background: #fff;
+  min-width: 0;
+}
+
+.manager-modes legend {
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin: 0;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.mode input[type="radio"] {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: #1c7ed6;
+}
+
+.mode:has(input:checked) {
+  background: #e7f0fa;
+}
+
+.mode-radio {
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border: 1px solid #5c6672;
+  border-radius: 50%;
+  background: #fff;
+  flex: none;
+}
+
+.dialog button.mode-remove,
+.dialog button.mode-remove:hover:not(:disabled),
+.dialog button.mode-remove:active:not(:disabled) {
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  box-shadow: none;
+  font-weight: 400;
+  text-align: left;
+  color: inherit;
+}
+
+.dialog button.mode-remove:hover:not(:disabled),
+.dialog button.mode-remove:active:not(:disabled) {
+  background: var(--hover);
+}
+
+.manager-rescan {
+  align-self: flex-start;
+  margin-top: 10px;
+}
+
+.manager-status {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.dialog .manager-status p {
+  margin: 0;
+}
+
+.dialog .manager-status p + p {
+  margin-top: 2px;
+}
+
+.manager-glance {
+  font-weight: 600;
+}
+
 .manager-detail {
-  margin: 2px 0 0;
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -1283,12 +1429,8 @@ button.link:active:not(:disabled) {
   color: var(--danger);
 }
 
-.manager-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
+.manager-children {
+  padding: 0 0 4px 22px;
 }
 
 .manager-tree-row {
@@ -1298,15 +1440,19 @@ button.link:active:not(:disabled) {
   min-height: 26px;
 }
 
-.manager-tree-row .twist,
+.dialog .manager-tree-row .twist,
+.dialog .manager-tree-row .twist:hover:not(:disabled),
+.dialog .manager-tree-row .twist:active:not(:disabled),
 .twist-spacer {
   flex: none;
   width: 22px;
   height: 22px;
   padding: 0;
   border: 0;
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
+  font-weight: 400;
   color: var(--text-muted);
 }
 
@@ -1323,23 +1469,12 @@ button.link:active:not(:disabled) {
   white-space: nowrap;
 }
 
-.manager-choice {
-  display: flex;
+.include-box.left-out span {
+  color: var(--text-muted);
 }
 
-.manager-choice button {
-  border-radius: 0;
-  font-size: 12px;
-  padding: 3px 10px;
-}
-
-.manager-choice button:first-child {
-  border-radius: 6px 0 0 6px;
-}
-
-.manager-choice button:last-child {
-  border-left: 0;
-  border-radius: 0 6px 6px 0;
+.include-box.left-out .folder-glyph {
+  opacity: 0.45;
 }
 
 .dialog h3 {

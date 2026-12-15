@@ -166,7 +166,7 @@ test("a library folder can be set to scan once, and checked again now", async ()
   fireEvent.click(screen.getByRole("button", { name: "Folder manager" }));
 
   const manager = screen.getByRole("dialog", { name: "Folder manager" });
-  fireEvent.click(within(manager).getByRole("button", { name: "Scan once" }));
+  fireEvent.click(within(manager).getByRole("radio", { name: "Scan once" }));
   fireEvent.click(within(manager).getByRole("button", { name: "Rescan now" }));
 
   await waitFor(() => {
