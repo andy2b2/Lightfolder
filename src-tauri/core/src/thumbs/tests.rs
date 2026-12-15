@@ -703,6 +703,39 @@ fn thumbnails_from_before_moving_pictures_were_looked_for_are_made_again_once() 
 }
 
 #[test]
+fn a_toast_preview_does_not_open_an_online_only_file() {
+    let fixture = Fixture::new(&[("online.jpg", picture(40, 30, [10, 20, 30]))]);
+    fixture.disk.mark_cloud_only("online.jpg");
+    let id = fixture.id("online.jpg");
+    let thumbnailer = fixture.thumbnailer(1, false);
+    let info = thumbnailer.preview(id).unwrap();
+    assert_eq!(info.state, ThumbState::Cloud);
+    thumbnailer.wait_until_idle();
+    assert!(
+        fixture.disk.opened().is_empty(),
+        "the toast must not open an online-only file"
+    );
+    assert_eq!(thumbnailer.preview(id).unwrap().state, ThumbState::Cloud);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_toast_preview_makes_a_thumbnail_of_a_photo_on_this_computer() {
+    let fixture = Fixture::new(&[("here.jpg", picture(40, 30, [1, 2, 3]))]);
+    let id = fixture.id("here.jpg");
+    let thumbnailer = fixture.thumbnailer(1, false);
+    assert_eq!(thumbnailer.preview(id).unwrap().state, ThumbState::Pending);
+    thumbnailer.wait_until_idle();
+    let ready = thumbnailer.preview(id).unwrap();
+    assert_eq!(ready.state, ThumbState::Ready);
+    assert_eq!(fixture.disk.opened(), ["here.jpg"]);
+    // Asking again uses the cache. The file is not opened a second time.
+    assert_eq!(thumbnailer.preview(id).unwrap().state, ThumbState::Ready);
+    assert_eq!(fixture.disk.opened(), ["here.jpg"]);
+    thumbnailer.shutdown();
+}
+
+#[test]
 fn a_cloud_only_file_is_never_opened_and_gets_its_thumbnail_once_downloaded() {
     let fixture = Fixture::new(&[
         ("here.jpg", picture(400, 300, [200, 30, 30])),

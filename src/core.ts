@@ -998,6 +998,14 @@ export function animationUrl(id: number, version: number): string {
   return `${convertFileSrc(String(id), "anim")}?v=${version}`;
 }
 
+/**
+ * The picture for the new-photo toast. An online-only file is not opened:
+ * the answer is `cloud`, or `readyCloud` when a thumbnail was already kept.
+ */
+export function toastThumbnail(id: number): Promise<ThumbInfo> {
+  return invoke<ThumbInfo>("toast_thumbnail", { id });
+}
+
 /** Calls `onChange` with the tiles on screen that have something new to show. */
 export function onThumbnailsChanged(
   onChange: (tiles: ThumbInfo[]) => void,
@@ -1028,6 +1036,31 @@ export function onThumbnailProgress(
  */
 export function onLibraryChanged(onChange: () => void): () => void {
   const listening = listen("library-changed", onChange);
+  return () => {
+    listening.then((stop) => stop()).catch(() => {});
+  };
+}
+
+/**
+ * Photos or videos a watch or a later scan found that were not in the
+ * index. The first scan of a folder you just added does not send this.
+ */
+export interface NewPhotos {
+  /** The newest file in this batch. */
+  id: number;
+  name: string;
+  /** The folder's name, or "Recents" when the batch spans more than one. */
+  label: string;
+  /** Empty when `label` is Recents. */
+  folderKey: string;
+  folderId: number;
+  /** How many new files, including the newest. */
+  count: number;
+}
+
+/** Calls `onArrive` when a check finds new photos or videos. */
+export function onNewPhotos(onArrive: (found: NewPhotos) => void): () => void {
+  const listening = listen<NewPhotos>("new-photos", (event) => onArrive(event.payload));
   return () => {
     listening.then((stop) => stop()).catch(() => {});
   };

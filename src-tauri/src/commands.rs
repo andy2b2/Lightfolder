@@ -835,6 +835,20 @@ pub fn request_thumbnails(
         .map_err(|error| error.to_string())
 }
 
+/// The picture for the new-photo toast. An online-only file is never
+/// opened, and this does not read what is inside a file to learn its date
+/// or camera. A photo on this computer is made in the ordinary thumbnail
+/// line, after the tiles on screen.
+#[tauri::command]
+pub fn toast_thumbnail(state: State<'_, AppState>, id: u32) -> Result<ThumbInfo, String> {
+    state
+        .thumbnailer
+        .as_ref()
+        .map_err(Clone::clone)?
+        .preview(id)
+        .map_err(|error| error.to_string())
+}
+
 /// How a moving picture is played in its tile: where its pictures lie in
 /// the film the window then loads from the animation address, and how
 /// long each is shown.

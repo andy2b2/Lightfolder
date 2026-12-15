@@ -344,3 +344,43 @@ test("find duplicates lists a set and will not remove every copy", async () => {
     ["remove_duplicate_copies", { sets: [[1, 2]], ticked: [1] }],
   ]);
 });
+
+test("new photos show one toast, and a second folder becomes Recents", async () => {
+  const core = fakeCore(scannedLibrary);
+  render(<App />);
+  await screen.findByText("51,204 items");
+
+  await emit("new-photos", {
+    id: 4,
+    name: "a.jpg",
+    label: "Lisbon",
+    folderKey: "1/2019/Lisbon",
+    folderId: 12,
+    count: 1,
+  });
+  const one = await screen.findByRole("status", { name: "New in Lisbon: a.jpg" });
+  expect(within(one).getByText("a.jpg")).toBeInTheDocument();
+  expect(within(one).getByText("Lisbon")).toBeInTheDocument();
+
+  await emit("new-photos", {
+    id: 5,
+    name: "2026-08-14_11-44-45_IMG_1242.JPG",
+    label: "Skiing",
+    folderKey: "1/2018/Skiing",
+    folderId: 11,
+    count: 2,
+  });
+  const batch = await screen.findByRole("status", {
+    name: "3 new in Recents. Latest: 2026-08-14_11-44-45_IMG_1242.JPG",
+  });
+  expect(within(batch).getByText("Recents")).toBeInTheDocument();
+  expect(within(batch).getByText("3 new")).toBeInTheDocument();
+  expect(within(batch).getByText("2026-08-14_11-44-45_IMG_1242.JPG")).toBeInTheDocument();
+  expect(screen.queryByText("a.jpg")).not.toBeInTheDocument();
+  expect(
+    callsTo(core, "toast_thumbnail").some(([, args]) => (args as { id: number }).id === 5),
+  ).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByRole("status", { name: /Recents/ })).not.toBeInTheDocument();
+});

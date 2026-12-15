@@ -52,6 +52,8 @@ import {
   type SeenFolders,
 } from "./folderSeen";
 import Grid, { type GridJump } from "./Grid";
+import NewPhotoToast from "./NewPhotoToast";
+import { useNewPhotoToast } from "./useNewPhotoToast";
 import Viewer from "./Viewer";
 import PropertiesPanel from "./PropertiesPanel";
 import RemoveFolderDialog from "./RemoveFolderDialog";
@@ -133,6 +135,7 @@ function Window({ saved }: { saved: Settings }) {
   // Folders are listed by date, and dates change as files are read.
   const { library, error, changes } = useLibrary(details.version);
   const thumbnailProgress = useThumbnailProgress();
+  const { toast, dismiss } = useNewPhotoToast();
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState<SaveProgress | null>(null);
   const [duplicateProgress, setDuplicateProgress] = useState<DuplicateProgress | null>(null);
@@ -790,6 +793,8 @@ function Window({ saved }: { saved: Settings }) {
           />
         )}
       </div>
+
+      {toast && <NewPhotoToast toast={toast} onDismiss={dismiss} />}
 
       <footer className="status-bar">
         <span>

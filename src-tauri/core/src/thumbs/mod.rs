@@ -396,6 +396,9 @@ type FilmJob = (PathBuf, mpsc::Sender<Option<Film>>);
 struct Queue {
     /// Tiles on screen, then tiles just off screen, still to be worked on.
     visible: VecDeque<u32>,
+    /// The new-photo toast. One picture, made after the tiles on screen and
+    /// before the rest, and not cleared when the grid asks again.
+    preview: VecDeque<u32>,
     nearby: VecDeque<u32>,
     /// The rest of the library, a folder at a time, newest folder first.
     background: VecDeque<FolderJobs>,
@@ -403,7 +406,7 @@ struct Queue {
 
 impl Queue {
     fn has_tiles(&self) -> bool {
-        !self.visible.is_empty() || !self.nearby.is_empty()
+        !self.visible.is_empty() || !self.preview.is_empty() || !self.nearby.is_empty()
     }
 }
 
@@ -651,7 +654,23 @@ impl Thumbnailer {
             queue.visible.clear();
             queue.nearby.clear();
         }
+        // The toast's picture is not a tile on screen. Keep telling the
+        // window about it when it finishes, and leave it in the line.
+        let preview_ids: Vec<u32> = state
+            .photos
+            .preview
+            .iter()
+            .chain(state.videos.preview.iter())
+            .copied()
+            .collect();
+        let kept: Vec<ThumbInfo> = preview_ids
+            .iter()
+            .filter_map(|id| state.shown.get(id).copied())
+            .collect();
         state.shown.clear();
+        for info in kept {
+            state.shown.insert(info.id, info);
+        }
         state.outbox.clear();
         if state.current_folder != folder {
             state.current_folder = folder;
@@ -751,6 +770,95 @@ impl Thumbnailer {
         drop(state);
         self.work.notify_all();
         Ok(answer)
+    }
+
+    /// What the new-photo toast should show for one file.
+    ///
+    /// A file that is online only is never opened, and it is not put in the
+    /// line of work: opening it would download it. A thumbnail already in
+    /// the cache is used as it is. A photo that is on this computer and has
+    /// none yet is made after the tiles on screen, without clearing that line.
+    pub fn preview(&self, id: u32) -> Result<ThumbInfo> {
+        let Some(item) = self.item_file(id)? else {
+            return Ok(self.say(id, ThumbState::Failed, 0, false));
+        };
+        let found = self.cache.lookup(&[id])?;
+        let same = found
+            .into_iter()
+            .next()
+            .flatten()
+            .filter(|made| made.size == item.size && made.modified_ns == item.modified_ns);
+        // The file's marks only. If that cannot be told, do not open it.
+        let cloud = self.options.disk.is_cloud_only(&item.path).unwrap_or(true);
+        if cloud {
+            return Ok(match same.filter(|made| made.ok) {
+                Some(made) => self.say(id, ThumbState::ReadyCloud, made.made_at_ms as u64, false),
+                None => self.say(id, ThumbState::Cloud, 0, false),
+            });
+        }
+        if let Some(made) = same {
+            if made.ok {
+                return Ok(self.say(id, ThumbState::Ready, made.made_at_ms as u64, made.animated));
+            }
+            if made.too_large_bytes == 0 {
+                return Ok(self.say(id, ThumbState::Failed, 0, false));
+            }
+            if self.is_still_too_large(&made) {
+                return Ok(self.say(id, ThumbState::TooLarge, 0, false));
+            }
+        }
+        if !self.can_have_thumbnail(&item.name, item.kind) {
+            return Ok(self.say(id, ThumbState::Unsupported, 0, false));
+        }
+        Ok(self.enqueue_preview(id, self.is_for_video_workers(item.kind)))
+    }
+
+    /// Records one answer for the toast and remembers it, so a later finish
+    /// can replace it. Does not open the file.
+    fn say(&self, id: u32, thumb_state: ThumbState, version: u64, animated: bool) -> ThumbInfo {
+        let mut state = self.lock();
+        if matches!(thumb_state, ThumbState::Cloud | ThumbState::ReadyCloud) {
+            state.cloud.insert(id);
+        }
+        state.told += 1;
+        let info = ThumbInfo {
+            id,
+            state: thumb_state,
+            version,
+            animated: animated && thumb_state == ThumbState::Ready,
+            seq: state.told,
+        };
+        state.shown.insert(id, info);
+        info
+    }
+
+    fn enqueue_preview(&self, id: u32, video: bool) -> ThumbInfo {
+        let mut state = self.lock();
+        let queued = |queue: &Queue| {
+            queue.preview.contains(&id) || queue.visible.contains(&id) || queue.nearby.contains(&id)
+        };
+        let already =
+            state.in_progress.contains(&id) || queued(&state.photos) || queued(&state.videos);
+        if !already {
+            let queue = if video {
+                &mut state.videos
+            } else {
+                &mut state.photos
+            };
+            queue.preview.push_back(id);
+        }
+        state.told += 1;
+        let info = ThumbInfo {
+            id,
+            state: ThumbState::Pending,
+            version: 0,
+            animated: false,
+            seq: state.told,
+        };
+        state.shown.insert(id, info);
+        drop(state);
+        self.work.notify_all();
+        info
     }
 
     /// An item's thumbnail as JPEG bytes, if it has one.
@@ -1153,6 +1261,7 @@ impl Thumbnailer {
         while let Some(id) = queue
             .visible
             .pop_front()
+            .or_else(|| queue.preview.pop_front())
             .or_else(|| queue.nearby.pop_front())
         {
             if state.in_progress.insert(id) {
