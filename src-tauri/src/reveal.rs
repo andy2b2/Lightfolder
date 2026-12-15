@@ -27,18 +27,18 @@ pub fn open_with_its_program(path: &Path) -> io::Result<()> {
 /// Opens the system's own Open With dialog, then opens the file in the
 /// program that was picked. `Ok(false)` means the person closed the dialog.
 /// Lightfolder does not list programs itself, and it does not open the file.
-pub fn open_with_a_chosen_program(path: &Path) -> io::Result<bool> {
+///
+/// On Windows, `owner` is the Lightfolder window the dialog belongs to, so
+/// it opens in front of that window. Zero means Windows is given no owner.
+/// A Mac ignores it.
+pub fn open_with_a_chosen_program(path: &Path, owner: isize) -> io::Result<bool> {
     #[cfg(windows)]
     {
-        let plain = plain_windows_path(&path.to_string_lossy());
-        let rundll = std::env::var_os("SystemRoot")
-            .map(|windows| Path::new(&windows).join("System32").join("rundll32.exe"))
-            .filter(|rundll| rundll.is_file())
-            .unwrap_or_else(|| "rundll32.exe".into());
-        std::process::Command::new(rundll)
-            .args(open_as_arguments(&plain))
-            .spawn()
-            .map(|_| true)
+        return ask_the_shell_to_open_with(owner, path);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = owner;
     }
     #[cfg(target_os = "macos")]
     {
@@ -72,13 +72,108 @@ pub fn open_with_a_chosen_program(path: &Path) -> io::Result<bool> {
     }
 }
 
-/// What Windows is told to show its Open With dialog for this path.
+/// The bit the shell requires before it will show Open with.
+/// `SEE_MASK_INVOKEIDLIST`. Without it, asking does nothing.
 #[cfg(any(windows, test))]
-fn open_as_arguments(path: &str) -> [String; 2] {
-    [
-        "shell32.dll,OpenAs_RunDLL".to_owned(),
-        plain_windows_path(path),
-    ]
+const OPEN_WITH_INVOKE: u32 = 12;
+/// The call waits until Windows has taken the path, so the path is not
+/// freed while the shell is still reading it. `SEE_MASK_NOASYNC`.
+#[cfg(any(windows, test))]
+const OPEN_WITH_WAIT: u32 = 256;
+/// A normal window. `SW_SHOWNORMAL`.
+#[cfg(any(windows, test))]
+const OPEN_WITH_SHOW: i32 = 1;
+
+/// What the Windows shell is asked, so a test can see it without Windows.
+/// The verb is the one Explorer uses for Open with. The file is a path,
+/// not a command line, and it is not wrapped in quotation marks.
+#[cfg(any(windows, test))]
+struct OpenWithAsk {
+    verb: &'static str,
+    file: String,
+    mask: u32,
+    show: i32,
+}
+
+#[cfg(any(windows, test))]
+fn open_with_ask(path: &str) -> OpenWithAsk {
+    OpenWithAsk {
+        verb: "openas",
+        file: plain_windows_path(path),
+        mask: OPEN_WITH_INVOKE | OPEN_WITH_WAIT,
+        show: OPEN_WITH_SHOW,
+    }
+}
+
+/// Asks the Windows shell to show its Open with dialog for this file, the
+/// way Explorer does from a file's own menu. Windows opens the file if a
+/// program is picked. Lightfolder does not start a program by name, and it
+/// does not change which program usually opens this kind of file.
+///
+/// Asked on a thread of its own. The shell wants that thread set up in a
+/// particular way, and the window's own thread has to stay free: Windows
+/// talks to the owner window while the dialog is up, and both would wait
+/// forever if the dialog were asked for on that same thread.
+#[cfg(windows)]
+fn ask_the_shell_to_open_with(owner: isize, path: &Path) -> io::Result<bool> {
+    let ask = open_with_ask(&path.to_string_lossy());
+    let (tell, heard) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("open-with".into())
+        .spawn(move || {
+            let _ = tell.send(show_open_with_on_this_thread(owner, &ask));
+        })?;
+    heard
+        .recv()
+        .unwrap_or_else(|_| Err(io::Error::other("Open with did not answer")))
+}
+
+/// Shows the dialog on the calling thread, which has been set up for the shell.
+#[cfg(windows)]
+fn show_open_with_on_this_thread(owner: isize, ask: &OpenWithAsk) -> io::Result<bool> {
+    use std::ptr::null;
+    use windows_sys::Win32::Foundation::{ERROR_CANCELLED, GetLastError, HWND};
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
+
+    let verb: Vec<u16> = ask.verb.encode_utf16().chain(Some(0)).collect();
+    let file: Vec<u16> = ask.file.encode_utf16().chain(Some(0)).collect();
+    // The other fields stay empty. Default leaves them null, which is no
+    // parameters, no starting folder, and no program class.
+    let mut info = SHELLEXECUTEINFOW::default();
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = ask.mask;
+    info.hwnd = owner as HWND;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.nShow = ask.show;
+    // SAFETY: this thread has not been set up for the shell yet, and the
+    // set-up is undone before the thread ends. `verb` and `file` are
+    // zero-terminated and live until the call returns. The mask makes the
+    // call wait until Windows has taken them. `hwnd` is the Lightfolder
+    // window, or null. The call is not a command line: the shell is given
+    // the path as a path.
+    unsafe {
+        let set_up = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        if set_up < 0 {
+            return Err(io::Error::other(format!(
+                "preparing the thread for Open with failed with {:#010x}",
+                set_up as u32
+            )));
+        }
+        let shown = ShellExecuteExW(&mut info);
+        let code = if shown == 0 { GetLastError() } else { 0 };
+        CoUninitialize();
+        if shown != 0 || code == ERROR_CANCELLED {
+            Ok(shown != 0)
+        } else {
+            Err(io::Error::other(format!(
+                "Windows did not show Open with ({code:#010x})"
+            )))
+        }
+    }
 }
 
 /// Shows the file in the file manager: opens the folder it is in, with
@@ -342,13 +437,24 @@ mod tests {
 
     #[test]
     fn windows_is_asked_for_its_own_open_with_dialog() {
-        assert_eq!(
-            open_as_arguments(r"\\?\C:\Photos\IMG 1.jpg"),
-            [
-                "shell32.dll,OpenAs_RunDLL".to_owned(),
-                r"C:\Photos\IMG 1.jpg".to_owned(),
-            ]
-        );
+        let ask = open_with_ask(r"\\?\C:\Photos\IMG 1.jpg");
+        assert_eq!(ask.verb, "openas");
+        assert_eq!(ask.file, r"C:\Photos\IMG 1.jpg");
+        // A space stays a space. Quotation marks would be part of the name.
+        assert!(!ask.file.contains('"'));
+        // Without the first of these the shell shows nothing.
+        assert_eq!(ask.mask & OPEN_WITH_INVOKE, OPEN_WITH_INVOKE);
+        assert_eq!(ask.mask & OPEN_WITH_WAIT, OPEN_WITH_WAIT);
+        assert_eq!(ask.show, 1);
+    }
+
+    /// The numbers above are the ones Windows documents, not lookalikes.
+    #[cfg(windows)]
+    #[test]
+    fn the_open_with_mask_is_the_one_windows_documents() {
+        use windows_sys::Win32::UI::Shell::{SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC};
+        assert_eq!(OPEN_WITH_INVOKE, SEE_MASK_INVOKEIDLIST);
+        assert_eq!(OPEN_WITH_WAIT, SEE_MASK_NOASYNC);
     }
 
     #[test]

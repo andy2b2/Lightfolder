@@ -964,7 +964,7 @@ pub fn open_original(state: State<'_, AppState>, id: u32) -> Result<(), String> 
 /// the one that may fetch an online-only file, because this is the user's
 /// own doing.
 #[tauri::command(async)]
-pub fn open_with(state: State<'_, AppState>, id: u32) -> Result<(), String> {
+pub fn open_with(window: Window, state: State<'_, AppState>, id: u32) -> Result<(), String> {
     let file = library(&state)?
         .item_file(id)
         .map_err(|error| error.to_string())?;
@@ -974,15 +974,42 @@ pub fn open_with(state: State<'_, AppState>, id: u32) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("{} is no longer there.", path.display()));
     }
-    reveal::open_with_a_chosen_program(&path)
+    open_with_dialog(&window, &path).map_err(|error| {
+        eprintln!(
+            "could not open {} with a chosen program: {error}",
+            path.display()
+        );
+        could_not_open(kind)
+    })
+}
+
+/// Shows the system's Open with dialog. On Windows the Lightfolder window
+/// is named as the owner, so the dialog opens in front of it. Closing the
+/// dialog is not an error.
+fn open_with_dialog(window: &Window, path: &Path) -> Result<(), String> {
+    reveal::open_with_a_chosen_program(path, open_with_owner(window))
         .map(|_| ())
-        .map_err(|error| {
-            eprintln!(
-                "could not open {} with a chosen program: {error}",
-                path.display()
-            );
-            could_not_open(kind)
-        })
+        .map_err(|error| error.to_string())
+}
+
+/// The window the Windows dialog belongs to, or zero when there is none.
+/// Other systems have no such handle.
+fn open_with_owner(window: &Window) -> isize {
+    #[cfg(windows)]
+    {
+        window
+            .hwnd()
+            .map(|hwnd| hwnd.0 as isize)
+            .unwrap_or_else(|error| {
+                eprintln!("Open with will have no owner window ({error}).");
+                0
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        0
+    }
 }
 
 /// The file's path, as the file manager would show it, so it can be copied.

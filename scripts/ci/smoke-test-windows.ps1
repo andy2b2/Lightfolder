@@ -493,6 +493,87 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         foreach ($one in $programs) { Stop-Process -Id $one.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Seconds 2
       }
+      # Windows's own Open with window: the classic title, the question
+      # Windows 11 asks, or the OpenWith program that hosts that window.
+      function Find-OpenWith($runningBefore) {
+        $dialog = [Lightfolder.Desktop]::FindWindow([NullString]::Value, 'Open with')
+        if ($dialog -eq [IntPtr]::Zero) {
+          $dialog = [Lightfolder.Desktop]::FindWindow([NullString]::Value, 'How do you want to open this file?')
+        }
+        $program = @(Get-CimInstance Win32_Process | Where-Object {
+          $runningBefore -notcontains $_.ProcessId -and $_.Name -eq 'OpenWith.exe'
+        })
+        $titled = @(Get-Process | Where-Object { $_.MainWindowTitle -match 'Open with|How do you want to open|Select an app' })
+        $seen = ($dialog -ne [IntPtr]::Zero) -or ($program.Count -gt 0) -or ($titled.Count -gt 0)
+        return [pscustomobject]@{ Dialog = $dialog; Program = $program; Titled = $titled; Seen = $seen }
+      }
+      # Right-click at a point, choose Open with (the second row), and fail
+      # unless Windows's own dialog appears. Escape closes it, so no program
+      # is picked and the file is not opened. The file on disk must be unchanged.
+      function Show-OpenWith($clickX, $clickY, $pictureName) {
+        $beforeHash = (Get-FileHash -LiteralPath $original.FullName).Hash
+        $beforeWrite = $original.LastWriteTimeUtc
+        $beforeLength = $original.Length
+        $runningBefore = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
+        [void][Lightfolder.Desktop]::SetForegroundWindow($window)
+        Click-At $clickX $clickY -Right
+        [void][Lightfolder.Desktop]::SetCursorPos([int]($area.Left + 8), [int]($area.Top + 40))
+        Start-Sleep -Milliseconds 200
+        Press '{HOME}' 150
+        Press '{DOWN}' 80
+        Press '{ENTER}'
+        $found = $null
+        foreach ($wait in 1..30) {
+          $found = Find-OpenWith $runningBefore
+          if ($found.Seen) { break }
+          Start-Sleep -Milliseconds 500
+        }
+        if ($found.Dialog -eq [IntPtr]::Zero) {
+          foreach ($one in @($found.Program)) {
+            $proc = Get-Process -Id $one.ProcessId -ErrorAction SilentlyContinue
+            if ($proc -and $proc.MainWindowHandle -ne [IntPtr]::Zero) {
+              $found.Dialog = $proc.MainWindowHandle
+              break
+            }
+          }
+        }
+        if ($found.Dialog -eq [IntPtr]::Zero) {
+          foreach ($one in @($found.Titled)) {
+            if ($one.MainWindowHandle -ne [IntPtr]::Zero) {
+              $found.Dialog = $one.MainWindowHandle
+              break
+            }
+          }
+        }
+        if ($found.Dialog -ne [IntPtr]::Zero) {
+          [void][Lightfolder.Desktop]::SetForegroundWindow($found.Dialog)
+        }
+        Start-Sleep -Milliseconds 500
+        Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS $pictureName)
+        if (-not $found.Seen) {
+          $titles = @(Get-Process | Where-Object MainWindowTitle | ForEach-Object { "$($_.ProcessName): $($_.MainWindowTitle)" }) -join ' | '
+          $saidSoFar = if (Test-Path $said) { (Get-Content $said -Raw) } else { '' }
+          throw "Open with on $($original.FullName) showed no Windows Open with dialog. Windows that have titles: $titles. Lightfolder said: [$saidSoFar]"
+        }
+        Press '{ESC}' 800
+        Get-Process -Name OpenWith -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+        $still = Find-OpenWith $runningBefore
+        if ($still.Seen) {
+          if ($still.Dialog -ne [IntPtr]::Zero) { [void][Lightfolder.Desktop]::SetForegroundWindow($still.Dialog) }
+          Press '{ESC}' 400
+          Press '%{F4}' 800
+          Get-Process -Name OpenWith -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 1
+        }
+        $original.Refresh()
+        if ((Get-FileHash -LiteralPath $original.FullName).Hash -ne $beforeHash -or
+            $original.Length -ne $beforeLength -or
+            $original.LastWriteTimeUtc -ne $beforeWrite) {
+          throw "Open with changed $($original.FullName) on disk."
+        }
+        if ($app.HasExited) { throw 'Lightfolder closed by itself when Open with was chosen.' }
+      }
       $runningBefore = @(Get-CimInstance Win32_Process | ForEach-Object { $_.ProcessId })
       [void][Lightfolder.Desktop]::SetCursorPos($px, $py)
       Start-Sleep -Milliseconds 150
@@ -541,6 +622,25 @@ public struct RECT { public int Left, Top, Right, Bottom; }
         throw "Open on $($original.Name) in Lightfolder started $($ours -join ', '), but Explorer's way of opening it starts $($theirs -join ', ')."
       }
       Write-Note "Open on the tile of $($original.Name) started $($ours -join ', ') with the original file ($($original.FullName)), the same program that opening the file from Explorer starts"
+
+      # Open with, from the grid and from the full-window view. The second
+      # row of the same menu. Windows's own dialog must appear, and closing
+      # it must leave the file as it was. Home, then one down, lands on it.
+      Show-OpenWith $px $py 'open-with-from-the-grid.png'
+      Write-Note "Open with on the tile of $($original.Name) opened Windows's own Open with dialog, and closing it left the file unchanged"
+      [void][Lightfolder.Desktop]::SetForegroundWindow($window)
+      [void][Lightfolder.Desktop]::SetCursorPos($px, $py)
+      Start-Sleep -Milliseconds 150
+      foreach ($press in 1..2) {
+        [Lightfolder.Desktop]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        [Lightfolder.Desktop]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+      }
+      Start-Sleep -Seconds 1
+      Save-Screenshot (Join-Path $env:MENU_SCREENSHOTS 'open-with-full-view-before.png')
+      Show-OpenWith ([int]($area.Left + $width * 0.5)) ([int]($area.Top + $height * 0.42)) 'open-with-from-the-full-view.png'
+      Press '{ESC}' 500
+      Write-Note "Open with on the full-window view of $($original.Name) opened Windows's own Open with dialog, and closing it left the file unchanged"
 
       # What a web browser would do with these: reload, print, find, view
       # source, zoom, and a menu on a right-click away from the tiles. The
