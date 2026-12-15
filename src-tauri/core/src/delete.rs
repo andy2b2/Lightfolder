@@ -163,10 +163,11 @@ fn sentence_for(rows: &[Row], keeps_a_bin: &dyn Fn(&Path) -> bool) -> DeletePrev
     }
     let count = rows.len() as u32;
     let sentence = if count == 1 {
-        "Delete 1 file? It will go to the Recycle Bin or Trash. To get it back, restore it from there. Undo will not bring it back.".to_owned()
+        "1 file goes to the Recycle Bin or Trash when you confirm. Undo will not bring it back."
+            .to_owned()
     } else {
         format!(
-            "Delete {count} files? They will go to the Recycle Bin or Trash. To get one back, restore it from there. Undo will not bring it back."
+            "{count} files go to the Recycle Bin or Trash when you confirm. Undo will not bring it back."
         )
     };
     DeletePreview {
@@ -494,13 +495,8 @@ fn prepare(
     };
 
     let count = listed_count(&rows, &located.rel_path);
-    let listed = if count == 1 {
-        "1 photo or video".to_owned()
-    } else {
-        format!("{count} photos and videos")
-    };
     let sentence = format!(
-        "Delete the folder \"{name}\" from disk? The folder and everything inside it will go to the Recycle Bin or Trash, including files Lightfolder does not show. The library lists {listed} there. This is not Hide, and it is not Remove from library: those leave the folder on disk. To get it back, restore it from the Recycle Bin or Trash. Undo will not bring it back."
+        "\"{name}\" goes to the Recycle Bin or Trash when you confirm. This is not Hide, and it is not Remove from library. Undo will not bring it back."
     );
     Ok(Prepared {
         preview: FolderDeletePreview {
@@ -976,6 +972,7 @@ mod tests {
         assert!(shown.blocked.is_none(), "{}", shown.sentence);
         assert!(shown.sentence.contains("Recycle Bin or Trash"));
         assert!(shown.sentence.contains("Undo will not"));
+        assert!(!shown.sentence.contains("restore it"), "{}", shown.sentence);
         assert!(sample.photo.exists());
 
         let done = with_a_private_bin(&sample, || commit(&sample.index, &[sample.id]).unwrap());
@@ -1188,6 +1185,12 @@ mod tests {
         );
         assert!(
             shown.sentence.contains("Undo will not"),
+            "{}",
+            shown.sentence
+        );
+        assert!(!shown.sentence.contains("restore it"), "{}", shown.sentence);
+        assert!(
+            !shown.sentence.contains("library lists"),
             "{}",
             shown.sentence
         );

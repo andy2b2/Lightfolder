@@ -8,8 +8,8 @@ interface DeleteDialogProps {
 }
 
 /**
- * Shows exactly what a delete will do, and waits for a yes. Nothing is
- * deleted until Delete is pressed. Undo does not bring the files back.
+ * Asks before files go to the Recycle Bin or Trash. Nothing is deleted
+ * until Delete is pressed. Undo does not bring the files back.
  */
 export default function DeleteDialog({ ids, onCancel, onDone }: DeleteDialogProps) {
   const [preview, setPreview] = useState<DeletePreview | null>(null);
@@ -65,7 +65,6 @@ export default function DeleteDialog({ ids, onCancel, onDone }: DeleteDialogProp
       >
         <h2 id="delete-title">Delete?</h2>
         <p>{preview === null ? "Checking what would change…" : preview.sentence}</p>
-        <p>Nothing is deleted until you choose Delete.</p>
         <div className="dialog-buttons">
           <button type="button" onClick={onCancel}>
             Cancel
