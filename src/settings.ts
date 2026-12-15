@@ -31,6 +31,10 @@ export interface Settings {
    * accepted. `null` until the library has been noted once.
    */
   seenFolders: SeenFolders | null;
+  /** How many background jobs may run at once. `null` until chosen. */
+  workProcessors: number | null;
+  /** How much memory one picture may use, in megabytes. `null` until chosen. */
+  workMemoryMb: number | null;
 }
 
 export const NOTHING_REMEMBERED: Settings = {
@@ -44,6 +48,8 @@ export const NOTHING_REMEMBERED: Settings = {
   starredOnly: false,
   geotaggedOnly: false,
   seenFolders: null,
+  workProcessors: null,
+  workMemoryMb: null,
 };
 
 /** A change is written this long after the last one, not on every step. */
@@ -70,6 +76,8 @@ export function readSettings(saved: Record<string, string>): Settings {
   const starredOnly = read("starredOnly");
   const geotaggedOnly = read("geotaggedOnly");
   const seenFolders = read("seenFolders");
+  const workProcessors = read("workProcessors");
+  const workMemoryMb = read("workMemoryMb");
   return {
     tileSize:
       typeof tileSize === "number" && Number.isFinite(tileSize)
@@ -88,7 +96,16 @@ export function readSettings(saved: Record<string, string>): Settings {
     starredOnly: starredOnly === true,
     geotaggedOnly: geotaggedOnly === true,
     seenFolders: readSeenFolders(seenFolders),
+    workProcessors: readCount(workProcessors),
+    workMemoryMb: readCount(workMemoryMb),
   };
+}
+
+/** A whole number the sliders can be set to, or nothing if it is not one. */
+function readCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+    ? value
+    : null;
 }
 
 const waiting = new Map<keyof Settings, ReturnType<typeof setTimeout>>();

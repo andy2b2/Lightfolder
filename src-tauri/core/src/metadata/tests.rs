@@ -339,6 +339,7 @@ impl Fixture {
                 zone: zone(),
                 batch: 1,
                 replan_after: Duration::ZERO,
+                pace: None,
             },
         )
         .unwrap()

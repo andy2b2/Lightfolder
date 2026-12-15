@@ -36,6 +36,7 @@ use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
 use crate::media::{MediaKind, needs_helper};
 use crate::metadata::{Reader, Zone};
+use crate::pace::Pace;
 use cache::{CacheLag, Made, ThumbCache};
 use picture::{LargePictures, MakeError, make_thumbnail_shown};
 use video::{VideoError, VideoHelper};
@@ -145,6 +146,10 @@ pub struct ThumbnailerOptions {
     /// most memory one picture may take, both in bytes. Otherwise decided
     /// from this computer's memory.
     pub(crate) picture_limits: Option<(u64, u64)>,
+    /// The allowance shared with scans and reading details. Without it,
+    /// this pool runs as many workers as `workers` says, which is what the
+    /// speed checks measure.
+    pub(crate) pace: Option<Arc<Pace>>,
 }
 
 impl ThumbnailerOptions {
@@ -164,6 +169,14 @@ impl ThumbnailerOptions {
         self.video = Some(Arc::new(VideoHelper::new(program)));
         self
     }
+
+    /// Shares the window's allowance. Background thumbnails then stay
+    /// within it, and a picture takes no more memory than it allows.
+    /// Tiles on screen keep the one thread they already had.
+    pub fn with_pace(mut self, pace: Arc<Pace>) -> Self {
+        self.pace = Some(pace);
+        self
+    }
 }
 
 impl Default for ThumbnailerOptions {
@@ -181,6 +194,7 @@ impl Default for ThumbnailerOptions {
             replan_after: Duration::from_secs(1),
             recheck_after: Duration::from_secs(3),
             picture_limits: None,
+            pace: None,
         }
     }
 }
@@ -462,7 +476,7 @@ struct FolderJobs {
 }
 
 enum Next {
-    Item(u32),
+    Item { id: u32, background: bool },
     Plan(u64),
     Wait(Option<Duration>),
 }
@@ -528,6 +542,24 @@ fn remake_possible_animations_once(library: &Library, cache: &ThumbCache) -> Res
     cache.note(NOTE)
 }
 
+fn spawn_thumb_worker(
+    thumbnailer: &Arc<Thumbnailer>,
+    workers: &mut Vec<JoinHandle<()>>,
+    number: &mut usize,
+    index: usize,
+    role: Role,
+) -> Result<()> {
+    let thumbnailer = Arc::clone(thumbnailer);
+    let name = *number;
+    *number += 1;
+    workers.push(
+        thread::Builder::new()
+            .name(format!("thumbnails-{name}"))
+            .spawn(move || thumbnailer.run_worker(index, role))?,
+    );
+    Ok(())
+}
+
 impl Thumbnailer {
     /// Opens the thumbnail cache at `cache_path` and starts the worker
     /// threads.
@@ -544,9 +576,15 @@ impl Thumbnailer {
             library,
             cache,
             listener,
-            large: match options.picture_limits {
-                Some((giant, most_memory)) => LargePictures::with_limits(giant, most_memory),
-                None => LargePictures::default(),
+            large: {
+                let large = match options.picture_limits {
+                    Some((giant, most_memory)) => LargePictures::with_limits(giant, most_memory),
+                    None => LargePictures::default(),
+                };
+                match &options.pace {
+                    Some(pace) => large.limited_by(Arc::clone(pace)),
+                    None => large,
+                }
             },
             films: Films::default(),
             windows: Mutex::new(VecDeque::new()),
@@ -580,27 +618,33 @@ impl Thumbnailer {
         });
 
         let mut workers = thumbnailer.workers.lock().unwrap();
-        let general = thumbnailer.options.workers.max(1);
+        // With an allowance, start enough threads that raising it can use
+        // them. Without one, start exactly the number asked for.
+        let general = match &thumbnailer.options.pace {
+            Some(pace) => pace.max_processors(),
+            None => thumbnailer.options.workers.max(1),
+        };
         let tiles = thumbnailer.options.tile_workers;
         let videos = if thumbnailer.options.video.is_some() {
             VIDEOS_AT_ONCE
         } else {
             0
         };
-        for number in 0..general + tiles + videos {
-            let thumbnailer = thumbnailer.clone();
-            let role = if number < general {
-                Role::Photos
-            } else if number < general + tiles {
-                Role::PhotoTiles
-            } else {
-                Role::Videos
-            };
-            workers.push(
-                thread::Builder::new()
-                    .name(format!("thumbnails-{number}"))
-                    .spawn(move || thumbnailer.run_worker(role))?,
-            );
+        let mut number = 0;
+        for index in 0..general {
+            spawn_thumb_worker(&thumbnailer, &mut workers, &mut number, index, Role::Photos)?;
+        }
+        for index in 0..tiles {
+            spawn_thumb_worker(
+                &thumbnailer,
+                &mut workers,
+                &mut number,
+                index,
+                Role::PhotoTiles,
+            )?;
+        }
+        for index in 0..videos {
+            spawn_thumb_worker(&thumbnailer, &mut workers, &mut number, index, Role::Videos)?;
         }
         drop(workers);
         Ok(thumbnailer)
@@ -1187,17 +1231,45 @@ impl Thumbnailer {
         kind == MediaKind::Video && self.options.video.is_some()
     }
 
-    fn run_worker(&self, role: Role) {
+    /// A worker numbered at or past the allowance does no background work.
+    /// The thread kept for tiles on screen is never parked.
+    fn parked(&self, index: usize, role: Role) -> bool {
+        role != Role::PhotoTiles
+            && self
+                .options
+                .pace
+                .as_ref()
+                .is_some_and(|pace| index >= pace.processors())
+    }
+
+    fn run_worker(&self, index: usize, role: Role) {
         disk::forbid_downloads_on_this_thread();
         let mut state = self.lock();
         loop {
             if state.stop {
                 return;
             }
+            if self.parked(index, role) {
+                drop(state);
+                if let Some(pace) = &self.options.pace {
+                    pace.wait_until_allowed(index);
+                }
+                state = self.lock();
+                continue;
+            }
             match self.next_job(&mut state, role) {
-                Next::Item(id) => {
+                Next::Item { id, background } => {
                     drop(state);
+                    // Tiles on screen do not take a place: the one thread
+                    // kept for them is how the grid stays quick. Background
+                    // thumbnails share the allowance with scans and details.
+                    let _permit = if background {
+                        self.options.pace.as_deref().map(Pace::enter)
+                    } else {
+                        None
+                    };
                     let outcome = self.make(id);
+                    drop(_permit);
                     state = self.lock();
                     let events = self.finished(&mut state, id, outcome);
                     if !events.is_empty() {
@@ -1266,7 +1338,10 @@ impl Thumbnailer {
         {
             if state.in_progress.insert(id) {
                 state.busy += 1;
-                return Next::Item(id);
+                return Next::Item {
+                    id,
+                    background: false,
+                };
             }
         }
         if role == Role::PhotoTiles || !self.options.background {
@@ -1308,7 +1383,10 @@ impl Thumbnailer {
                 Some(id) => {
                     if state.waiting.contains(&id) && state.in_progress.insert(id) {
                         state.busy += 1;
-                        return Next::Item(id);
+                        return Next::Item {
+                            id,
+                            background: true,
+                        };
                     }
                 }
             }

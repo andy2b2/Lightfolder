@@ -92,6 +92,7 @@ impl Fixture {
                 replan_after: Duration::ZERO,
                 recheck_after: Duration::ZERO,
                 picture_limits: self.picture_limits,
+                pace: None,
             },
         )
         .unwrap()

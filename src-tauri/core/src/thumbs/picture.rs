@@ -21,7 +21,7 @@
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
@@ -35,6 +35,7 @@ use super::video::{Still, VideoError, VideoHelper};
 use super::{giant, quick_jpeg};
 
 mod drawings;
+use crate::pace::Pace;
 use crate::stills::{self, Kind, heif, psd, raw};
 use crate::{media, memory};
 
@@ -53,13 +54,10 @@ pub const MOST_WINDOW_SIDE: u32 = 3840;
 /// opened at reduced size and never come near it. A giant PNG or TIFF is
 /// read a little at a time where the file allows (see `giant`); any other
 /// giant is opened whole if this computer has the memory for it.
-const GIANT: u64 = 320 * 1024 * 1024;
+const GIANT: u64 = memory::PICTURE_GIANT;
 /// Pictures needing more than this are opened one at a time, so that
 /// several large ones cannot add up.
 const LARGE: u64 = 48 * 1024 * 1024;
-/// The most memory one picture may take, as a share of the memory
-/// installed in this computer: a quarter.
-const SHARE_OF_MEMORY: u64 = 4;
 /// What is taken for the installed memory when the system will not say.
 const MEMORY_IF_UNKNOWN: u64 = 4 * 1024 * 1024 * 1024;
 /// JPEG files up to this size are read into memory in one go, which is the
@@ -134,12 +132,17 @@ impl MakeError {
 pub struct LargePictures {
     turn: Mutex<()>,
     giant: u64,
+    /// The most this computer can spare for one picture. A background
+    /// limit, when there is one, can only make this smaller.
     most_memory: u64,
     /// The memory the helper's runs may take together, and how much of
     /// it is spoken for.
     helper_room: u64,
     helper_in_use: Mutex<u64>,
     helper_freed: Condvar,
+    /// The window's memory limit, read each time a picture is opened so a
+    /// change applies to the next picture.
+    pace: Option<Arc<Pace>>,
 }
 
 impl Default for LargePictures {
@@ -151,8 +154,7 @@ impl Default for LargePictures {
 /// The most memory one picture may take on this computer: a quarter of
 /// what is installed, and never less than was always allowed.
 pub fn most_memory_for_one_picture() -> u64 {
-    let installed = memory::installed_bytes().unwrap_or(MEMORY_IF_UNKNOWN);
-    (installed / SHARE_OF_MEMORY).max(GIANT)
+    memory::most_for_one_picture()
 }
 
 impl LargePictures {
@@ -171,12 +173,29 @@ impl LargePictures {
                 .min(most_memory),
             helper_in_use: Mutex::new(0),
             helper_freed: Condvar::new(),
+            pace: None,
         }
     }
 
-    /// The most memory one picture may take.
+    /// Follows the window's memory limit, which is never above the ceiling
+    /// this computer already had.
+    pub fn limited_by(mut self, pace: Arc<Pace>) -> Self {
+        self.pace = Some(pace);
+        self
+    }
+
+    /// The most memory one picture may take right now.
     pub fn most_memory(&self) -> u64 {
-        self.most_memory
+        match &self.pace {
+            Some(pace) => pace.memory_bytes().min(self.most_memory),
+            None => self.most_memory,
+        }
+    }
+
+    /// What the helper's runs may take together: the room they were given,
+    /// and never more than one picture may take right now.
+    fn helper_budget(&self) -> u64 {
+        self.helper_room.min(self.most_memory()).max(1)
     }
 
     /// Runs `work`, which starts the helper on a picture reckoned to need
@@ -184,10 +203,11 @@ impl LargePictures {
     /// other runs. `None` is for a picture of unknown size, which runs
     /// alone. So does one that needs more than the room there is.
     fn with_helper_room<T>(&self, needed: Option<u64>, work: impl FnOnce() -> T) -> T {
-        let needed = needed.unwrap_or(self.helper_room).max(1);
+        let budget = self.helper_budget();
+        let needed = needed.unwrap_or(budget).max(1);
         let relock = |poisoned: std::sync::PoisonError<_>| poisoned.into_inner();
         let mut in_use = self.helper_in_use.lock().unwrap_or_else(relock);
-        while *in_use > 0 && in_use.saturating_add(needed) > self.helper_room {
+        while *in_use > 0 && in_use.saturating_add(needed) > budget {
             in_use = self.helper_freed.wait(in_use).unwrap_or_else(relock);
         }
         *in_use = in_use.saturating_add(needed);
@@ -1540,6 +1560,14 @@ mod tests {
         assert_eq!(
             LargePictures::default().most_memory(),
             most_memory_for_one_picture()
+        );
+        let pace = crate::pace::Pace::gentle();
+        pace.set_memory_mb(pace.min_memory_mb());
+        assert_eq!(
+            LargePictures::default()
+                .limited_by(pace.clone())
+                .most_memory(),
+            pace.memory_bytes().min(most_memory_for_one_picture())
         );
     }
 }

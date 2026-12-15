@@ -43,14 +43,20 @@ impl Library {
             return Ok(false);
         }
         let (name, value) = (name.to_owned(), value.to_owned());
-        self.index.write(move |transaction| {
+        let stored_name = name.clone();
+        let stored_value = value.clone();
+        let kept = self.index.write(move |transaction| {
             transaction.execute(
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)
                  ON CONFLICT (name) DO UPDATE SET value = excluded.value",
-                [&name, &value],
+                [&stored_name, &stored_value],
             )?;
             Ok(true)
-        })
+        })?;
+        if kept {
+            self.pace().apply_one(&name, &value);
+        }
+        Ok(kept)
     }
 }
 
@@ -110,5 +116,47 @@ mod tests {
                 .unwrap()
         );
         assert!(library.settings().unwrap().is_empty());
+    }
+
+    #[test]
+    fn background_limits_start_gentle_and_are_still_there_next_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.db");
+        let raised;
+        let memory;
+        {
+            let library = library_at(&path);
+            let pace = library.pace();
+            assert_eq!(
+                pace.processors(),
+                crate::pace::gentle_processors(pace.max_processors())
+            );
+            assert!(pace.processors() <= 2);
+            raised = pace.max_processors();
+            assert!(
+                library
+                    .remember_setting("workProcessors", &raised.to_string())
+                    .unwrap()
+            );
+            assert_eq!(pace.processors(), raised);
+            memory = pace.max_memory_mb().to_string();
+            assert!(library.remember_setting("workMemoryMb", &memory).unwrap());
+            assert_eq!(pace.memory_mb(), pace.max_memory_mb());
+            // A muddled value is kept as text but does not change the allowance.
+            assert!(
+                library
+                    .remember_setting("workProcessors", "\"no\"")
+                    .unwrap()
+            );
+            assert_eq!(pace.processors(), raised);
+            assert!(
+                library
+                    .remember_setting("workProcessors", &raised.to_string())
+                    .unwrap()
+            );
+        }
+        let library = library_at(&path);
+        assert_eq!(library.pace().processors(), raised);
+        assert_eq!(library.pace().memory_mb().to_string(), memory);
     }
 }

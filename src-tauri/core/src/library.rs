@@ -16,6 +16,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::index::Index;
+use crate::pace::Pace;
 use crate::scanner::{self, ListedFolder, ScannedFolder};
 use crate::{Error, Result};
 
@@ -78,6 +79,8 @@ pub struct Library {
     partial_checks: AtomicU64,
     /// New photos for the toast at the bottom of the window.
     arrivals: Mutex<ArrivalSink>,
+    /// How hard scans, thumbnails, and reading details may work.
+    pace: Arc<Pace>,
 }
 
 /// What a live check found.
@@ -228,7 +231,14 @@ impl Library {
                 listener: None,
                 queued: Vec::new(),
             }),
+            pace: Pace::gentle(),
         });
+
+        // Before any scan starts, so a folder continued from last time
+        // already uses the allowance the window left.
+        if let Ok(saved) = library.settings() {
+            library.pace.apply_saved(&saved);
+        }
 
         // A folder that never finished its first scan is always continued.
         // A watched folder is checked again at every start. Scan once is left
@@ -263,6 +273,11 @@ impl Library {
         }
 
         Ok(library)
+    }
+
+    /// The allowance scans, thumbnails, and reading details share.
+    pub fn pace(&self) -> Arc<Pace> {
+        Arc::clone(&self.pace)
     }
 
     /// The random name the index was given when it was created.
@@ -1611,6 +1626,7 @@ impl Library {
             root,
             &scan.cancel,
             &|rel| exclusion_covers(rel, &self.exclusions_for(library_folder_id)),
+            Some(self.pace.as_ref()),
             |folder| {
                 if failure.is_some()
                     || exclusion_covers(&folder.rel_path, &self.exclusions_for(library_folder_id))

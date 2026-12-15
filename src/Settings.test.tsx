@@ -216,6 +216,42 @@ test("if what was remembered cannot be fetched, the window opens the usual way",
   expect(sizeSlider()).toHaveValue("160");
 });
 
+test("background work starts gentle and the choice is remembered", async () => {
+  const { core } = await openApp();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const dialog = await screen.findByRole("dialog", { name: "Settings" });
+  const processors = within(dialog).getByRole("slider", { name: "Processors" });
+  const memory = within(dialog).getByRole("slider", { name: "Memory" });
+  expect(processors).toHaveValue("2");
+  expect(memory).toHaveValue("512");
+  expect(dialog).toHaveTextContent("Thumbnails, scans, and details use these.");
+  expect(dialog).toHaveTextContent("Photos and videos are not changed.");
+
+  fireEvent.change(processors, { target: { value: "4" } });
+  fireEvent.change(memory, { target: { value: "1024" } });
+  expect(processors).toHaveValue("4");
+  expect(memory).toHaveValue("1024");
+  await waitFor(() => {
+    expect(remembered(core, "workProcessors")).toBe(4);
+    expect(remembered(core, "workMemoryMb")).toBe(1024);
+  });
+
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+});
+
+test("a remembered background allowance is what Settings opens on", async () => {
+  await openApp({ workProcessors: 6, workMemoryMb: 768 });
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const dialog = await screen.findByRole("dialog", { name: "Settings" });
+  expect(within(dialog).getByRole("slider", { name: "Processors" })).toHaveValue(
+    "6",
+  );
+  expect(within(dialog).getByRole("slider", { name: "Memory" })).toHaveValue(
+    "768",
+  );
+});
+
 test("what the core kept is read leniently", () => {
   expect(readSettings({})).toEqual(NOTHING_REMEMBERED);
   expect(
@@ -238,6 +274,8 @@ test("what the core kept is read leniently", () => {
     starredOnly: false,
     geotaggedOnly: false,
     seenFolders: null,
+    workProcessors: null,
+    workMemoryMb: null,
   });
   // Text that is not what it should be.
   expect(

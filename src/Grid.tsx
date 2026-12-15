@@ -773,7 +773,7 @@ const WENT_ONLINE_NOTE =
 const UNREADABLE_NOTE =
   "Lightfolder could not read this file as a picture. Another program may: choose Open to open it in the one your computer uses for this kind of file.";
 const TOO_LARGE_NOTE =
-  "This picture is too large to open with the memory this computer has, so it has no thumbnail. The file itself is fine.";
+  "This picture is too large for the memory limit, so it has no thumbnail. The file itself is fine.";
 const UNREADABLE_VIDEO_NOTE =
   "Lightfolder could not get a picture from this video. It may still play: double-click it to open it in your video player.";
 
@@ -907,7 +907,7 @@ const Tile = memo(function Tile({
   let label = name ?? "Loading";
   if (video) label += length === null ? ", video" : `, video, ${length}`;
   if (cloud || wentOnline) label += ", online only";
-  if (tooLarge) label += ", too large to open on this computer";
+  if (tooLarge) label += ", too large for the memory limit";
   else if (unreadable) label += ", could not be read";
   if (starred) label += ", starred";
   const unreadableNote = tooLarge

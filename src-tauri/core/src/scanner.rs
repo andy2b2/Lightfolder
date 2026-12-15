@@ -10,6 +10,7 @@ use std::sync::{Condvar, Mutex};
 use std::thread;
 
 use crate::listing::{FileEntry, list_folder};
+use crate::pace::Pace;
 
 /// The photos and videos found directly inside one folder.
 #[derive(Debug)]
@@ -61,10 +62,15 @@ struct Queue {
 /// only look this walk takes, and a skipped folder is not even listed.
 /// Fails only when `root` itself cannot be listed. Setting `cancel` stops
 /// the walk early.
+///
+/// `pace`, when there is one, is the allowance this walk shares with
+/// thumbnail making and reading details. Without one, the walk uses as
+/// many threads as it always has, which is what the speed check measures.
 pub fn scan(
     root: &Path,
     cancel: &AtomicBool,
     skip: &(dyn Fn(&str) -> bool + Sync),
+    pace: Option<&Pace>,
     mut on_folder: impl FnMut(ScannedFolder),
 ) -> io::Result<ScanSummary> {
     let root_listing = list_folder(root)?;
@@ -100,9 +106,7 @@ pub fn scan(
         });
     }
 
-    let workers = thread::available_parallelism()
-        .map_or(4, |count| count.get())
-        .clamp(2, 8);
+    let workers = listing_threads(pace);
     // A small buffer, so listing waits when the index cannot keep up.
     let (found, results) = mpsc::sync_channel::<ScannedFolder>(64);
 
@@ -110,7 +114,7 @@ pub fn scan(
         let walk = &walk;
         for _ in 0..workers {
             let found = found.clone();
-            scope.spawn(move || worker(root, cancel, skip, walk, found));
+            scope.spawn(move || worker(root, cancel, skip, pace, walk, found));
         }
         drop(found);
         for folder in results {
@@ -134,10 +138,23 @@ struct Walk {
     failed: Mutex<Vec<String>>,
 }
 
+/// Threads that list folders. With a pace, enough that raising the allowance
+/// during a long scan can use them, and never more than the walk has ever used.
+fn listing_threads(pace: Option<&Pace>) -> usize {
+    let usual = thread::available_parallelism()
+        .map_or(4, |count| count.get())
+        .clamp(2, 8);
+    match pace {
+        Some(pace) => pace.max_processors().clamp(1, usual),
+        None => usual,
+    }
+}
+
 fn worker(
     root: &Path,
     cancel: &AtomicBool,
     skip: &(dyn Fn(&str) -> bool + Sync),
+    pace: Option<&Pace>,
     walk: &Walk,
     found: SyncSender<ScannedFolder>,
 ) {
@@ -165,6 +182,9 @@ fn worker(
         // unlisted, so nothing inside it is opened or even named.
         let mut subfolders = Vec::new();
         if !skip(&rel_path) {
+            // Held only while this folder is listed, then given back so a
+            // thumbnail or a details read can use the same allowance.
+            let _permit = pace.map(Pace::enter);
             match list_folder(&absolute(root, &rel_path)) {
                 Ok(listing) => {
                     subfolders = listing.subfolders;
@@ -226,7 +246,7 @@ mod tests {
 
     fn scan_all(root: &Path) -> (BTreeMap<String, Vec<String>>, ScanSummary) {
         let mut folders = BTreeMap::new();
-        let summary = scan(root, &AtomicBool::new(false), &|_| false, |folder| {
+        let summary = scan(root, &AtomicBool::new(false), &|_| false, None, |folder| {
             let mut names: Vec<_> = folder.files.into_iter().map(|file| file.name).collect();
             names.sort();
             assert!(folders.insert(folder.rel_path, names).is_none());
@@ -319,6 +339,7 @@ mod tests {
             &root.path().join("not there"),
             &AtomicBool::new(false),
             &|_| false,
+            None,
             |_| {},
         );
         assert!(outcome.is_err());
@@ -333,7 +354,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut seen = 0;
 
-        let summary = scan(root.path(), &cancel, &|_| false, |_| {
+        let summary = scan(root.path(), &cancel, &|_| false, None, |_| {
             seen += 1;
             cancel.store(true, Ordering::Relaxed);
         })
@@ -355,6 +376,7 @@ mod tests {
             root.path(),
             &AtomicBool::new(false),
             &|rel| rel == "drop" || rel.starts_with("drop/"),
+            None,
             |folder| {
                 let mut names: Vec<_> = folder.files.into_iter().map(|file| file.name).collect();
                 names.sort();

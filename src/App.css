@@ -1214,6 +1214,24 @@ button.link:active:not(:disabled) {
   margin: 0 0 8px;
 }
 
+.limit-row {
+  display: grid;
+  grid-template-columns: 7.5rem 1fr 5.5rem;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.limit-row input[type="range"] {
+  width: 100%;
+  margin: 0;
+}
+
+.limit-value {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .dialog-path {
   overflow-wrap: anywhere;
   color: var(--text-muted);
