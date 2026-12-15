@@ -34,7 +34,7 @@ import {
   type RowRange,
   type TreeRow,
 } from "./folderViews";
-import { droppedFolder, droppedIds, FOLDER_DRAG, isOurDrag } from "./dragging";
+import { beginFolderDrag, dragMayDropOn, droppedFolder, droppedIds, endDrag, FOLDER_DRAG } from "./dragging";
 import { fileManagerName, formatCount } from "./format";
 import { remember } from "./settings";
 
@@ -744,26 +744,48 @@ function FolderButton({
 }: FolderButtonProps) {
   const hidden = listed.folder.hidden === true;
   const [over, setOver] = useState(false);
+  // A drag that ends without a drop, including Escape, never leaves the
+  // highlight on.
+  useEffect(() => {
+    if (!over) return;
+    const clear = () => setOver(false);
+    window.addEventListener("dragend", clear);
+    return () => window.removeEventListener("dragend", clear);
+  }, [over]);
   function onDragStart(event: DragEvent<HTMLButtonElement>) {
     event.dataTransfer.setData(FOLDER_DRAG, String(listed.folder.id));
     event.dataTransfer.setData("text/plain", `folder:${listed.folder.id}`);
     event.dataTransfer.effectAllowed = "move";
+    beginFolderDrag(listed.folder.id);
+    // The installed app cancels every other drag. This one is ours.
+    event.stopPropagation();
   }
   function onDragOver(event: DragEvent<HTMLDivElement>) {
-    if (!isOurDrag(event.dataTransfer)) return;
+    if (!dragMayDropOn(listed.folder.id, event.dataTransfer)) {
+      if (over) setOver(false);
+      return;
+    }
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    setOver(true);
+    if (!over) setOver(true);
+  }
+  function onDragLeave(event: DragEvent<HTMLDivElement>) {
+    const next = event.relatedTarget;
+    if (next instanceof Node && event.currentTarget.contains(next)) return;
+    setOver(false);
   }
   function onDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setOver(false);
+    const allowed = dragMayDropOn(listed.folder.id, event.dataTransfer);
     const ids = droppedIds(event.dataTransfer);
+    const source = droppedFolder(event.dataTransfer);
+    endDrag();
+    if (!allowed) return;
     if (ids) {
       onDropItems?.(listed.folder.id, ids);
       return;
     }
-    const source = droppedFolder(event.dataTransfer);
     if (source !== null && source !== listed.folder.id) {
       onMergeFolder?.(source, listed.folder.id);
     }
@@ -775,13 +797,15 @@ function FolderButton({
     <div
       className={className}
       onDragOver={onDragOver}
-      onDragLeave={() => setOver(false)}
+      onDragEnter={onDragOver}
+      onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
       <button
         type="button"
         className="folder"
         draggable
+        data-drag="folder"
         aria-current={open ? "true" : undefined}
         data-changed={changed ? "true" : undefined}
         aria-description={
@@ -791,6 +815,7 @@ function FolderButton({
         }
         onClick={() => onOpen(listed.folder)}
         onDragStart={onDragStart}
+        onDragEnd={endDrag}
         onContextMenu={(event: MouseEvent<HTMLButtonElement>) => {
           event.preventDefault();
           event.stopPropagation();

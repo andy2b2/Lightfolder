@@ -13,7 +13,9 @@ import {
 import { expect, test, vi } from "vitest";
 import { MOST_PLAYING, WAIT_BEFORE_PLAYING_MS } from "./animations";
 import App from "./App";
+import { turnOffBrowserLeftovers } from "./browserLeftovers";
 import { OPEN_FILTER, type Library } from "./core";
+import { endDrag } from "./dragging";
 import { callsTo, fakeCore, type FakeCore } from "./testing/fakeCore";
 
 /** A date in the given year, for the folder list to group by. */
@@ -2345,3 +2347,140 @@ test("a message can be closed", async () => {
 
   expect(screen.queryByText(/^Saved a copy/)).toBeNull();
 });
+
+/** Two folders, Lisbon newer than Skiing, two photos in each. */
+const twoFolders: Library = {
+  totalItems: 4,
+  libraryFolders: [
+    {
+      id: 1,
+      path: "/Users/me/Pictures",
+      name: "Pictures",
+      itemCount: 4,
+      scan: { state: "done" },
+      folders: [
+        { id: 11, relPath: "Skiing", itemCount: 2, dateMs: during(2018) },
+        { id: 12, relPath: "Lisbon", itemCount: 2, dateMs: during(2019) },
+      ],
+    },
+  ],
+};
+
+function dragTransfer(): DataTransfer {
+  const stored = new Map<string, string>();
+  return {
+    setData(type: string, value: string) {
+      stored.set(type, value);
+    },
+    getData(type: string) {
+      return stored.get(type) ?? "";
+    },
+    get types() {
+      return [...stored.keys()];
+    },
+    effectAllowed: "uninitialized",
+    dropEffect: "none",
+    setDragImage() {},
+    clearData() {
+      stored.clear();
+    },
+    files: [] as unknown as FileList,
+    items: [] as unknown as DataTransferItemList,
+  } as DataTransfer;
+}
+
+function dragEvent(type: string, data: DataTransfer) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: data });
+  return event;
+}
+
+const folderButton = (name: RegExp) =>
+  within(screen.getByRole("navigation", { name: "Folders" })).getByRole("button", { name });
+
+test("a click on one of a group selects just that photo", async () => {
+  await openApp(twoFolders);
+
+  fireEvent.mouseDown(tile(1));
+  fireEvent.mouseDown(tile(2), { ctrlKey: true });
+  expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+  // The press keeps the group, so a drag can still take both.
+  fireEvent.mouseDown(tile(1));
+  expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+  act(() => {
+    window.dispatchEvent(new MouseEvent("mouseup"));
+  });
+  expect(selectedNames()).toEqual(["IMG_0001.jpg"]);
+});
+
+test("dragging one photo onto another folder asks before it moves", async () => {
+  const restore = turnOffBrowserLeftovers();
+  try {
+    const { core } = await openApp(twoFolders);
+    const data = dragTransfer();
+    const start = dragEvent("dragstart", data);
+    fireEvent(tile(1), start);
+
+    // The installed app turns browser drags off. This one is the move.
+    expect(start.defaultPrevented).toBe(false);
+    expect(data.getData("application/x-lightfolder-items")).toBe("3");
+
+    const home = folderButton(/^Lisbon/);
+    fireEvent(home.parentElement!, dragEvent("dragover", data));
+    expect(home.parentElement).not.toHaveClass("drop-target");
+    fireEvent(home.parentElement!, dragEvent("drop", data));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    endDrag();
+
+    const again = dragTransfer();
+    fireEvent(tile(1), dragEvent("dragstart", again));
+    const skiing = folderButton(/^Skiing/);
+    fireEvent(skiing.parentElement!, dragEvent("dragover", again));
+    expect(skiing.parentElement).toHaveClass("drop-target");
+    fireEvent(skiing.parentElement!, dragEvent("drop", again));
+
+    expect(await screen.findByRole("dialog", { name: "Move files?" })).toBeInTheDocument();
+    expect(callsTo(core, "preview_move").at(-1)).toEqual([
+      "preview_move",
+      { ask: { kind: "intoFolder", ids: [3], folderId: 11 } },
+    ]);
+    expect(callsTo(core, "commit_move")).toEqual([]);
+  } finally {
+    endDrag();
+    restore();
+  }
+});
+
+test("dragging a group moves every selected photo, and nothing moves until Move", async () => {
+  const restore = turnOffBrowserLeftovers();
+  try {
+    const { core } = await openApp(twoFolders);
+    fireEvent.mouseDown(tile(1));
+    fireEvent.mouseDown(tile(2), { ctrlKey: true });
+
+    const data = dragTransfer();
+    fireEvent(tile(1), dragEvent("dragstart", data));
+    expect(data.getData("text/plain")).toBe("items:3,4");
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+
+    const skiing = folderButton(/^Skiing/);
+    fireEvent(skiing.parentElement!, dragEvent("dragover", data));
+    fireEvent(skiing.parentElement!, dragEvent("drop", data));
+
+    const dialog = await screen.findByRole("dialog", { name: "Move files?" });
+    expect(callsTo(core, "preview_move").at(-1)).toEqual([
+      "preview_move",
+      { ask: { kind: "intoFolder", ids: [3, 4], folderId: 11 } },
+    ]);
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Move" })).toBeEnabled(),
+    );
+    expect(callsTo(core, "commit_move")).toEqual([]);
+  } finally {
+    endDrag();
+    restore();
+  }
+});
+

@@ -785,6 +785,9 @@ button.notice-close:hover:not(:disabled) {
   border-radius: 2px;
   object-fit: contain;
   opacity: 0;
+  /* The tile is what is dragged onto a folder. The picture is not a file
+     to pull out of the window. */
+  -webkit-user-drag: none;
 }
 
 .tile-image.fitted {
@@ -823,6 +826,7 @@ button.notice-close:hover:not(:disabled) {
 .tile-film {
   position: absolute;
   max-width: none;
+  -webkit-user-drag: none;
 }
 
 .tile-animation.playing {
@@ -1636,9 +1640,18 @@ button.link:active:not(:disabled) {
   height: 12px;
 }
 
-.folder-row.drop-target {
-  outline: 2px solid var(--accent, #3b6ea5);
-  outline-offset: -2px;
+/* A folder that can take the photos being dragged. Darker than the pale
+   blue that marks the folder already open, so the two cannot be confused. */
+.folder-row.drop-target button.folder,
+.folder-row.drop-target button.folder:hover:not(:disabled),
+.folder-row.drop-target button.folder:active:not(:disabled) {
+  background: #7eafdf;
+  color: #0b2a4a;
+  box-shadow: inset 0 0 0 2px #1d4e89;
+}
+
+.folder-row.drop-target .folder-name {
+  font-weight: 700;
 }
 
 .folder-row {  display: flex;
