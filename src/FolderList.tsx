@@ -34,6 +34,7 @@ import {
   type RowRange,
   type TreeRow,
 } from "./folderViews";
+import { CalendarGlyph, FolderMark, TreeGlyph } from "./ChromeIcons";
 import { beginFolderDrag, dragMayDropOn, droppedFolder, droppedIds, endDrag, FOLDER_DRAG } from "./dragging";
 import { fileManagerName, formatCount } from "./format";
 import { remember } from "./settings";
@@ -228,6 +229,7 @@ export default memo(function FolderList({
         aria-current={view.kind === "all" ? "true" : undefined}
         onClick={() => onOpen({ kind: "all" })}
       >
+        <FolderMark album />
         <span className="folder-name">All photos</span>
         <span className="folder-count">{formatCount(totalItems)}</span>
       </button>
@@ -244,6 +246,7 @@ export default memo(function FolderList({
             aria-pressed={listing === option.listing}
             onClick={() => choose(option.listing)}
           >
+            {option.listing === "date" ? <CalendarGlyph /> : <TreeGlyph />}
             {option.label}
           </button>
         ))}
@@ -557,6 +560,7 @@ function TreeRowContent({
         <span className="tree-arrow" aria-hidden="true">
           {arrow}
         </span>
+        <FolderMark />
         <span className="folder-name">{node.name}</span>
       </button>
     );
@@ -822,6 +826,7 @@ function FolderButton({
           onMenu(listed.folder, listed.name, event.clientX, event.clientY);
         }}
       >
+        <FolderMark changed={changed} />
         <span className="folder-name" title={listed.path}>
           {listed.name}
         </span>

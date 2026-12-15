@@ -93,6 +93,12 @@ test("to begin with, folders are listed by date: grouped by year, newest first",
   expect(
     within(list).getByRole("button", { name: /^All photos/ }),
   ).toHaveTextContent("All photos1,370");
+  expect(
+    within(list).getByRole("button", { name: /^All photos/ }).querySelector(".album-glyph"),
+  ).not.toBeNull();
+  expect(
+    within(list).getByRole("button", { name: /^Family/ }).querySelector(".folder-glyph"),
+  ).not.toBeNull();
 });
 
 test("the list is folders only: no watch, rescan, remove, or scan status", async () => {
@@ -455,6 +461,7 @@ test("a folder with a new or changed photo is bold until it is opened", async ()
   const skiing = () =>
     within(list).getByRole("button", { name: /^2018 Skiing/ });
   expect(skiing()).not.toHaveAttribute("data-changed");
+  expect(skiing().querySelector(".folder-status")).toBeNull();
 
   core.library = {
     ...core.library,
@@ -474,12 +481,14 @@ test("a folder with a new or changed photo is bold until it is opened", async ()
   await act(() => emit("library-changed"));
 
   await waitFor(() => expect(skiing()).toHaveAttribute("data-changed", "true"));
+  expect(skiing().querySelector(".folder-status")).not.toBeNull();
   expect(
     within(list).getByRole("button", { name: /^2019 Lisbon/ }),
   ).not.toHaveAttribute("data-changed");
 
   fireEvent.click(skiing());
   await waitFor(() => expect(skiing()).not.toHaveAttribute("data-changed"));
+  expect(skiing().querySelector(".folder-status")).toBeNull();
 });
 
 test("a watched folder says whether it is live or checked on a timer, in Folder manager", async () => {

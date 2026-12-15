@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AboutDialog from "./AboutDialog";
 import {
+  AddFolderGlyph,
+  AllGlyph,
+  DuplicatesGlyph,
+  GeotagGlyph,
+  ManagerGlyph,
+  PhotoGlyph,
+  PropertiesGlyph,
+  SortGlyph,
+  StarGlyph,
+  VideoGlyph,
+} from "./ChromeIcons";
+import {
   addFolder,
   getAppInfo,
   cancelSave,
@@ -495,6 +507,7 @@ function Window({ saved }: { saved: Settings }) {
           disabled={library === null}
           title="See every folder you added, and whether it is watched or was added once."
         >
+          <ManagerGlyph />
           Folder manager
         </button>
         <button
@@ -503,9 +516,11 @@ function Window({ saved }: { saved: Settings }) {
           onClick={onAddFolder}
           disabled={adding || library === null}
         >
+          <AddFolderGlyph />
           Add folder
         </button>
         <label className="toolbar-control">
+          <SortGlyph />
           Sort
           <select
             value={sortKey}
@@ -521,11 +536,11 @@ function Window({ saved }: { saved: Settings }) {
         <div className="filter-group" role="group" aria-label="What to show">
           {(
             [
-              ["photos", "Photos"],
-              ["videos", "Videos"],
-              ["all", "All"],
+              ["photos", "Photos", PhotoGlyph],
+              ["videos", "Videos", VideoGlyph],
+              ["all", "All", AllGlyph],
             ] as const
-          ).map(([choice, label]) => (
+          ).map(([choice, label, Icon]) => (
             <button
               key={choice}
               type="button"
@@ -536,6 +551,7 @@ function Window({ saved }: { saved: Settings }) {
                 remember("media", choice);
               }}
             >
+              <Icon />
               {label}
             </button>
           ))}
@@ -549,6 +565,7 @@ function Window({ saved }: { saved: Settings }) {
             remember("starredOnly", !starredOnly);
           }}
         >
+          <StarGlyph filled={starredOnly} />
           Starred
         </button>
         <button
@@ -570,6 +587,7 @@ function Window({ saved }: { saved: Settings }) {
               });
           }}
         >
+          <DuplicatesGlyph />
           Find duplicates
         </button>
         <button
@@ -581,6 +599,7 @@ function Window({ saved }: { saved: Settings }) {
             remember("geotaggedOnly", !geotaggedOnly);
           }}
         >
+          <GeotagGlyph />
           Geotagged
         </button>
         <TopFilters
@@ -610,6 +629,7 @@ function Window({ saved }: { saved: Settings }) {
             remember("propertiesShown", !propertiesShown);
           }}
         >
+          <PropertiesGlyph />
           Properties
         </button>
       </header>
@@ -769,6 +789,7 @@ function Window({ saved }: { saved: Settings }) {
               onBatchRename={(ids) => setPendingBatch(ids)}
               onRotate={(ids, turn) => setPendingRotate({ ids, turn })}
               onExport={(ids) => setPendingExport(ids)}
+              changedFolders={changedFolders}
             />
           )}
         </main>

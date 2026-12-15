@@ -12,6 +12,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { usePlaying } from "./animations";
+import { FolderMark } from "./ChromeIcons";
 import Film from "./Film";
 import {
   openOriginal,
@@ -57,6 +58,9 @@ const TILE_BORDER = 3;
 
 /** Rows built above and below the window, ready before they scroll in. */
 const EXTRA_ROWS = 3;
+
+/** No folder is marked as changed until the window says otherwise. */
+const NO_CHANGED_FOLDERS = new Set<number>();
 
 /**
  * Tiles are placed relative to a row that only changes every this many
@@ -141,6 +145,8 @@ interface GridProps {
   onRotate: (ids: number[], turn: "right" | "left") => void;
   /** Ask before writing smaller JPEG copies. */
   onExport: (ids: number[]) => void;
+  /** Folders with photos added or changed since they were last opened. */
+  changedFolders?: ReadonlySet<number>;
 }
 
 /** The right-click menu that is open. */
@@ -216,6 +222,7 @@ export default function Grid({
   onBatchRename,
   onRotate,
   onExport,
+  changedFolders = NO_CHANGED_FOLDERS,
 }: GridProps) {
   const scroller = useRef<HTMLDivElement>(null);
   // A press on a photo that is already one of several selected. The group
@@ -601,6 +608,7 @@ export default function Grid({
           transform: `translateY(${section.top - blockOrigin}px)`,
         }}
       >
+        <FolderMark changed={changedFolders.has(section.folderId)} />
         <span className="section-name">{names[index] ?? "Folder"}</span>
         <span className="section-count">{formatCount(section.count)}</span>
       </h2>,

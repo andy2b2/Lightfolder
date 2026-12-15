@@ -108,6 +108,9 @@ test("each folder stays together, newest folder first", async () => {
 
   // Lisbon (2019) is before Skiing (2018). Its own photos are in name order.
   expect(screen.getByRole("heading", { name: "Lisbon" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "Lisbon" }).querySelector(".folder-glyph"),
+  ).not.toBeNull();
   expect(tileNames().slice(0, 4)).toEqual([
     "IMG_0001.jpg",
     "IMG_0002.jpg",
