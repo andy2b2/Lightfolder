@@ -104,6 +104,16 @@ export interface FakeCore {
   childFolders: Record<string, { name: string; relPath: string }[]>;
   /** Folders left out, keyed by the added folder's id. */
   excluded: Record<number, string[]>;
+  /**
+   * What undo reports. `null` means there is nothing to undo, which is
+   * how it starts.
+   */
+  undoMoveResult: { moved: number; skipped: number; sentence: string } | null;
+  /**
+   * What a confirmed move reports. Unset, a move of one file into
+   * "Skiing 2" is reported, and nothing is skipped.
+   */
+  moveResult: { moved: number; skipped: number; sentence: string } | null;
   /** Every call the UI made, as [command, arguments]. */
   calls: [string, unknown][];
   /** The invented items, for tests that change one. */
@@ -301,6 +311,8 @@ export function fakeCore(library: Library): FakeCore {
       durationMs: 3_000,
       jpeg: "ok",
     },
+    undoMoveResult: null,
+    moveResult: null,
     calls: [],
     childFolders: {},
     excluded: {},
@@ -590,9 +602,15 @@ export function fakeCore(library: Library): FakeCore {
             blocked: null,
           };
         case "commit_move":
-          return { moved: 1, skipped: 0, sentence: "Moved 1 file to Skiing 2." };
+          return (
+            core.moveResult ?? {
+              moved: 1,
+              skipped: 0,
+              sentence: "Moved 1 file to Skiing 2.",
+            }
+          );
         case "undo_move":
-          return null;
+          return core.undoMoveResult;
         case "preview_rename":
           return {
             sentence: "Rename IMG_0009.jpg to trip.jpg.",

@@ -1179,6 +1179,27 @@ mod tests {
             fs::read(library.root.join("Trip").join("b.jpg")).unwrap(),
             b"photo-b"
         );
+        // The index follows the file at once, so the grid can drop it from
+        // Lisbon without waiting for a later folder check.
+        let places: Vec<(String, String)> = library
+            .index
+            .read(|connection| {
+                let mut query = connection.prepare(
+                    "SELECT items.name, folders.rel_path FROM items
+                     JOIN folders ON folders.id = items.folder_id",
+                )?;
+                let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect()
+            })
+            .unwrap();
+        assert!(places.contains(&("a.jpg".into(), "Trip".into())));
+        assert!(places.contains(&("b.jpg".into(), "Trip".into())));
+        assert!(places.contains(&("c.jpg".into(), "Lisbon/inside".into())));
+        assert!(
+            !places
+                .iter()
+                .any(|(name, folder)| folder == "Lisbon" && (name == "a.jpg" || name == "b.jpg"))
+        );
         assert!(
             library
                 .root

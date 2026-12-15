@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { NewPhotos } from "./core";
-import { foldToast } from "./newPhotoToast";
+import { foldToast } from "./photoToast";
 
 function arrival(over: Partial<NewPhotos> & Pick<NewPhotos, "id" | "name">): NewPhotos {
   return {

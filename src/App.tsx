@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AboutDialog from "./AboutDialog";
 import {
   addFolder,
@@ -32,14 +32,14 @@ import {
 import DuplicatesView from "./DuplicatesView";
 import FolderList from "./FolderList";
 import FolderManager from "./FolderManager";
-import MoveDialog, { type PendingMove } from "./MoveDialog";
+import MoveDialog, { type MoveFinished, type PendingMove } from "./MoveDialog";
 import BatchDialog from "./BatchDialog";
 import ExportDialog from "./ExportDialog";
 import RotateDialog from "./RotateDialog";
 import DeleteDialog from "./DeleteDialog";
 import RenameDialog from "./RenameDialog";
 import { arrangeFolders, runAt } from "./continuous";
-import { leaveOut, withoutItems, type LeftOut } from "./gridNow";
+import { leaveOut, putBack, withoutItems, type LeftOut } from "./gridNow";
 import { OPEN_TOP_FILTER, type TopFilterValue } from "./filters";
 import TopFilters from "./TopFilters";
 import { countOf } from "./format";
@@ -52,7 +52,7 @@ import {
   type SeenFolders,
 } from "./folderSeen";
 import Grid, { type GridJump } from "./Grid";
-import NewPhotoToast from "./NewPhotoToast";
+import PhotoToastCard from "./PhotoToastCard";
 import { useNewPhotoToast } from "./useNewPhotoToast";
 import Viewer from "./Viewer";
 import PropertiesPanel from "./PropertiesPanel";
@@ -250,9 +250,11 @@ function Window({ saved }: { saved: Settings }) {
     showHidden,
     filter,
   );
-  // Files the bin has taken, hidden until a list asked for after the
-  // deletion arrives. The full list is what is slow; this is not.
+  // Files hidden until a list asked for after the leave-out arrives.
+  // Delete uses this when the bin has taken a file. A move that skipped
+  // nothing uses the same leave-out. The full list is what is slow; this is not.
   const [leftOut, setLeftOut] = useState<LeftOut | null>(null);
+  const lastMoved = useRef<number[]>([]);
   useEffect(
     () =>
       onViewSettled((askedAt) => {
@@ -425,6 +427,42 @@ function Window({ saved }: { saved: Settings }) {
       current !== null && removed.includes(current) ? null : current,
     );
   }, []);
+
+  function onMoveDone(result: MoveFinished) {
+    // A skipped file stayed put. Hiding every requested id would hide that
+    // one until a later list arrived, and the window is not told which
+    // file stayed, so a partial move waits for the core's list.
+    if (result.moved > 0 && result.skipped === 0 && pendingMove) {
+      const moved =
+        pendingMove.kind === "merge"
+          ? idsInFolder(ordered, pendingMove.sourceFolderId)
+          : pendingMove.ids;
+      if (moved.length > 0) {
+        lastMoved.current = [...moved];
+        setLeftOut((current) => leaveOut(current, moved, viewRequestsSoFar()));
+        setViewId((current) =>
+          current !== null && moved.includes(current) ? null : current,
+        );
+      }
+    }
+    setPendingMove(null);
+    tell(result.sentence);
+  }
+
+  function onUndoMove() {
+    const hidden = lastMoved.current;
+    undoMove()
+      .then((done) => {
+        // The files are back in the folder this leave-out was hiding them
+        // from. Put those ids back, and leave a file the bin took hidden.
+        if (done) {
+          lastMoved.current = [];
+          setLeftOut((current) => putBack(current, hidden));
+        }
+        tell(done?.sentence ?? "There is nothing to undo.");
+      })
+      .catch((error: unknown) => tell(String(error)));
+  }
 
   const onCancelRemove = useCallback(() => setRemoving(null), []);
   const onCloseAbout = useCallback(() => setAboutShown(false), []);
@@ -725,11 +763,7 @@ function Window({ saved }: { saved: Settings }) {
                   suggested: `${folderLabel(libraryFolders, folderId)} 2`,
                 })
               }
-              onUndo={() => {
-                undoMove()
-                  .then((done) => tell(done?.sentence ?? "There is nothing to undo."))
-                  .catch((error: unknown) => tell(String(error)));
-              }}
+              onUndo={onUndoMove}
               onRename={(id, name) => setPendingRename({ id, name })}
               onDelete={(ids) => setPendingDelete(ids)}
               onBatchRename={(ids) => setPendingBatch(ids)}
@@ -774,11 +808,7 @@ function Window({ saved }: { saved: Settings }) {
                   ids: itemIds,
                   suggested: `${folderLabel(libraryFolders, folderId)} 2`,
                 }),
-              onUndo: () => {
-                undoMove()
-                  .then((done) => tell(done?.sentence ?? "There is nothing to undo."))
-                  .catch((error: unknown) => tell(String(error)));
-              },
+              onUndo: onUndoMove,
               onDelete: (itemIds) => setPendingDelete(itemIds),
               onRotate: (itemIds, turn) => setPendingRotate({ ids: itemIds, turn }),
               onExport: (itemIds) => setPendingExport(itemIds),
@@ -794,7 +824,7 @@ function Window({ saved }: { saved: Settings }) {
         )}
       </div>
 
-      {toast && <NewPhotoToast toast={toast} onDismiss={dismiss} />}
+      {toast && <PhotoToastCard toast={toast} onDismiss={dismiss} />}
 
       <footer className="status-bar">
         <span>
@@ -893,10 +923,7 @@ function Window({ saved }: { saved: Settings }) {
         <MoveDialog
           pending={pendingMove}
           onCancel={() => setPendingMove(null)}
-          onDone={(sentence) => {
-            setPendingMove(null);
-            tell(sentence);
-          }}
+          onDone={onMoveDone}
         />
       )}
       {pendingDelete && (
@@ -978,6 +1005,23 @@ function Window({ saved }: { saved: Settings }) {
       {aboutShown && <AboutDialog appInfo={appInfo} onClose={onCloseAbout} />}
     </div>
   );
+}
+
+/** The items the grid is showing directly inside one folder. */
+function idsInFolder(
+  arranged: {
+    ids: ArrayLike<number>;
+    runs: readonly { folderId: number; start: number; count: number }[];
+  } | null,
+  folderId: number,
+): number[] {
+  if (!arranged) return [];
+  const ids: number[] = [];
+  for (const run of arranged.runs) {
+    if (run.folderId !== folderId) continue;
+    for (let index = 0; index < run.count; index++) ids.push(arranged.ids[run.start + index]);
+  }
+  return ids;
 }
 
 function folderLabel(libraryFolders: LibraryFolder[], folderId: number | null): string {
