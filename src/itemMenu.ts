@@ -143,11 +143,11 @@ export function itemMenuItems(input: {
     {
       // After Copy full path, and before Delete. The installer counts downs
       // from the top to reach Save and Show in Explorer or Finder, and End
-      // is Undo. Copy sits where neither of those moves.
+      // is Undo. Copy sits where neither of those moves. It stays available
+      // when several items are selected: it copies each of those files.
       label: "Copy",
-      disabled: several,
       onChoose: () => {
-        copyItem(id)
+        copyItem(chosen)
           .then((message) => onNotice(message))
           .catch((error) => onNotice(String(error)));
       },

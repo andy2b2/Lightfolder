@@ -656,9 +656,11 @@ export function fakeCore(library: Library): FakeCore {
           return null;
         case "item_path":
           return "C:\\Pictures\\Skiing\\IMG_0009.jpg";
-        case "copy_item":
+        case "copy_item": {
           if (core.copyProblem !== null) throw core.copyProblem;
-          return "Copied.";
+          const ids = (args as { ids?: number[] }).ids ?? [];
+          return ids.length > 1 ? `Copied ${ids.length} files.` : "Copied the file.";
+        }
         case "preview_delete":
           return {
             sentence:

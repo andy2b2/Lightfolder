@@ -1,100 +1,53 @@
-//! Puts a photo or video on the clipboard.
+//! Puts the original files on the clipboard, so a paste into Explorer or
+//! Finder gets those files.
 //!
-//! A photo is offered as a picture and as the file itself. A video is
-//! offered as the file. Each system gets what it can hold: Windows and a
-//! Mac can take both at once, and Linux can take one. Nothing here reads
-//! the file. The caller has already decided it is on this computer.
+//! One path or several. Nothing here reads a file: the caller has already
+//! left out anything whose contents are online only. A picture is not put
+//! on the clipboard. On Linux the clipboard holds one thing, and a picture
+//! would take the place of the files. On Windows and a Mac, a picture next
+//! to the files can be what another program pastes instead of the originals.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// Why a photo has no picture to offer. A video is not a picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PictureGap {
-    /// A picture was made.
-    None,
-    /// Opening it would take more memory than is safe.
-    TooLarge,
-    /// It could not be read as a picture.
-    Unreadable,
-    /// It is a video.
-    NotAPicture,
-}
-
-/// What landed on the clipboard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Placed {
-    pub image: bool,
-    pub file: bool,
-}
-
-/// What to put on the clipboard. `png` and `dib` are the same picture.
-pub struct Offer<'a> {
-    pub png: Option<&'a [u8]>,
-    /// The same picture as a Windows bitmap. Other systems use `png`.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub dib: Option<&'a [u8]>,
-    pub file: &'a Path,
-}
-
-/// The sentence to show after a copy. An error is a sentence too.
-pub fn words(gap: PictureGap, placed: Placed) -> Result<String, String> {
-    if !placed.image && !placed.file {
-        return Err(match gap {
-            PictureGap::NotAPicture => {
-                "This computer can copy a picture to the clipboard, and this is a video.".to_owned()
-            }
-            PictureGap::TooLarge => "This picture is too large to put on the clipboard.".to_owned(),
-            PictureGap::Unreadable | PictureGap::None => {
-                "The picture could not be copied.".to_owned()
-            }
-        });
+/// Puts `paths` on the clipboard. Fails, with a sentence, when the
+/// clipboard cannot be opened or will not take the files. An empty list is
+/// refused: there is nothing to paste.
+pub fn place<P: AsRef<Path>>(paths: &[P]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("The files could not be copied.".to_owned());
     }
-    if placed.image && placed.file {
-        return Ok("Copied.".to_owned());
-    }
-    if placed.image {
-        return Ok("Copied the picture.".to_owned());
-    }
-    Ok(match gap {
-        PictureGap::TooLarge => {
-            "Copied the file. The picture is too large to put on the clipboard.".to_owned()
-        }
-        PictureGap::Unreadable => "Copied the file. The picture could not be read.".to_owned(),
-        PictureGap::NotAPicture | PictureGap::None => "Copied the file.".to_owned(),
-    })
-}
-
-/// Puts `offer` on the clipboard. Fails, with a sentence, when the
-/// clipboard cannot be opened at all. A clipboard that took nothing still
-/// returns, so the caller can say why.
-pub fn place(offer: &Offer<'_>) -> Result<Placed, String> {
     #[cfg(windows)]
     {
-        place_windows(offer)
+        place_windows(paths)
     }
     #[cfg(target_os = "macos")]
     {
-        place_mac(offer)
+        place_mac(paths)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        place_linux(offer)
+        place_linux(paths)
     }
 }
 
 /// The file list Windows puts on the clipboard: a 20-byte header, then
-/// the path in its wide characters, then two zero characters.
+/// each path in its wide characters, each ended by a zero, then one more
+/// zero after the last path.
 #[cfg(any(windows, test))]
-fn hdrop_bytes(path: &str) -> Vec<u8> {
-    let mut wide: Vec<u16> = path.encode_utf16().collect();
-    wide.push(0);
+fn hdrop_bytes(paths: &[&str]) -> Vec<u8> {
+    let mut wide: Vec<u16> = Vec::new();
+    for path in paths {
+        wide.extend(path.encode_utf16());
+        wide.push(0);
+    }
     wide.push(0);
     let mut bytes = Vec::with_capacity(20 + wide.len() * 2);
     bytes.extend_from_slice(&20u32.to_le_bytes());
     bytes.extend_from_slice(&0i32.to_le_bytes());
     bytes.extend_from_slice(&0i32.to_le_bytes());
     bytes.extend_from_slice(&0i32.to_le_bytes());
+    // The paths are wide characters, not bytes.
     bytes.extend_from_slice(&1i32.to_le_bytes());
     for unit in wide {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -102,8 +55,29 @@ fn hdrop_bytes(path: &str) -> Vec<u8> {
     bytes
 }
 
+/// Explorer reads this to tell a copy from a cut. Copy, so a paste does
+/// not move the originals.
+#[cfg(any(windows, test))]
+const DROPEFFECT_COPY: u32 = 1;
+
+#[cfg(any(windows, test))]
+fn copy_effect_bytes() -> [u8; 4] {
+    DROPEFFECT_COPY.to_le_bytes()
+}
+
+/// `file:///…` for each path, separated the way a file list asks. Linux
+/// pastes this.
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
+fn uri_list<P: AsRef<Path>>(paths: &[P]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for path in paths {
+        bytes.extend_from_slice(file_uri(path.as_ref()).as_bytes());
+        bytes.extend_from_slice(b"\r\n");
+    }
+    bytes
+}
+
 /// `file:///…`, with anything that is not a plain part of a path encoded.
-/// Linux asks for a file this way.
 #[cfg(any(not(any(windows, target_os = "macos")), test))]
 fn file_uri(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
@@ -123,7 +97,7 @@ fn file_uri(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn place_windows(offer: &Offer<'_>) -> Result<Placed, String> {
+fn place_windows<P: AsRef<Path>>(paths: &[P]) -> Result<(), String> {
     use std::sync::OnceLock;
 
     use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
@@ -134,8 +108,6 @@ fn place_windows(offer: &Offer<'_>) -> Result<Placed, String> {
         GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
     };
 
-    /// A bitmap. Paint pastes this.
-    const CF_DIB: u32 = 8;
     /// A list of files. Explorer pastes this.
     const CF_HDROP: u32 = 15;
 
@@ -185,156 +157,114 @@ fn place_windows(offer: &Offer<'_>) -> Result<Placed, String> {
     }
     if !opened {
         return Err(
-            "The picture could not be copied. Another program is using the clipboard.".to_owned(),
+            "The files could not be copied. Another program is using the clipboard.".to_owned(),
         );
     }
     let _close = Close;
     if unsafe { EmptyClipboard() } == 0 {
-        return Err("The picture could not be copied.".to_owned());
+        return Err("The files could not be copied.".to_owned());
     }
 
-    let mut placed = Placed {
-        image: false,
-        file: false,
+    let effect = {
+        static FORMAT: OnceLock<u32> = OnceLock::new();
+        *FORMAT.get_or_init(|| {
+            let name: Vec<u16> = "Preferred DropEffect"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe { RegisterClipboardFormatW(name.as_ptr()) }
+        })
     };
-    if let Some(dib) = offer.dib {
-        placed.image = give(CF_DIB, dib) || placed.image;
+    let shown: Vec<String> = paths
+        .iter()
+        .map(|path| crate::reveal::path_to_show(path.as_ref()))
+        .collect();
+    let listed: Vec<&str> = shown.iter().map(String::as_str).collect();
+    // The mark is set whenever the files are. Without it, Explorer can
+    // treat the paste as a cut and move the originals.
+    let files_ok = give(CF_HDROP, &hdrop_bytes(&listed));
+    let effect_ok = effect != 0 && give(effect, &copy_effect_bytes());
+    if files_ok && effect_ok {
+        return Ok(());
     }
-    if let Some(png) = offer.png {
-        let format = {
-            static FORMAT: OnceLock<u32> = OnceLock::new();
-            *FORMAT.get_or_init(|| {
-                let name: Vec<u16> = "PNG".encode_utf16().chain(std::iter::once(0)).collect();
-                unsafe { RegisterClipboardFormatW(name.as_ptr()) }
-            })
-        };
-        if format != 0 {
-            placed.image = give(format, png) || placed.image;
-        }
-    }
-    let path = crate::reveal::path_to_show(offer.file);
-    placed.file = give(CF_HDROP, &hdrop_bytes(&path));
-    Ok(placed)
+    unsafe { EmptyClipboard() };
+    Err("The files could not be copied.".to_owned())
 }
 
 #[cfg(target_os = "macos")]
-fn place_mac(offer: &Offer<'_>) -> Result<Placed, String> {
-    let png_file = match offer.png {
-        Some(png) => Some(write_temp_png(png)?),
-        None => None,
-    };
-    let png_path = png_file
-        .as_ref()
-        .map(|file| file.0.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let file_path = offer.file.to_string_lossy().into_owned();
-    let output = Command::new("/usr/bin/osascript")
+fn place_mac<P: AsRef<Path>>(paths: &[P]) -> Result<(), String> {
+    let mut command = Command::new("/usr/bin/osascript");
+    command
         .arg("-l")
         .arg("JavaScript")
         .arg("-")
-        .arg(&png_path)
-        .arg(&file_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write;
-            if let Some(stdin) = child.stdin.as_mut() {
-                stdin.write_all(MAC_SCRIPT.as_bytes())?;
-            }
-            child.wait_with_output()
-        });
-    drop(png_file);
-    let output = output.map_err(|_| "The picture could not be copied.".to_owned())?;
+        .stderr(Stdio::piped());
+    for path in paths {
+        command.arg(crate::reveal::path_to_show(path.as_ref()));
+    }
+    let output = command.spawn().and_then(|mut child| {
+        use std::io::Write;
+        if let Some(stdin) = child.stdin.as_mut() {
+            stdin.write_all(MAC_SCRIPT.as_bytes())?;
+        }
+        child.wait_with_output()
+    });
+    let output = output.map_err(|_| "The files could not be copied.".to_owned())?;
     if !output.status.success() {
-        return Err("The picture could not be copied.".to_owned());
+        return Err("The files could not be copied.".to_owned());
     }
     let said = String::from_utf8_lossy(&output.stdout);
-    Ok(Placed {
-        image: said.contains("image"),
-        file: said.contains("file"),
-    })
-}
-
-/// Removed when dropped, so a picture written for the pasteboard does not
-/// stay in the temporary folder.
-#[cfg(target_os = "macos")]
-struct TempPng(std::path::PathBuf);
-
-#[cfg(target_os = "macos")]
-impl Drop for TempPng {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+    if said.contains("file") {
+        Ok(())
+    } else {
+        Err("The files could not be copied.".to_owned())
     }
 }
 
-#[cfg(target_os = "macos")]
-fn write_temp_png(png: &[u8]) -> Result<TempPng, String> {
-    let name = format!(
-        "lightfolder-copy-{}-{}.png",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0)
-    );
-    let path = std::env::temp_dir().join(name);
-    std::fs::write(&path, png).map_err(|_| "The picture could not be copied.".to_owned())?;
-    Ok(TempPng(path))
-}
-
-/// Paths arrive as arguments, never written into the script.
+/// Paths arrive as arguments, never written into the script. One file is
+/// also offered as a single file address. Several are offered only as the
+/// list, so that one address cannot be read as the only file.
 #[cfg(any(target_os = "macos", test))]
 const MAC_SCRIPT: &str = r#"function run(argv) {
   ObjC.import("AppKit");
-  var pngPath = argv[0] || "";
-  var filePath = argv[1] || "";
   var pasteboard = $.NSPasteboard.generalPasteboard;
   var types = $.NSMutableArray.array;
-  if (pngPath.length > 0) types.addObject("public.png");
-  if (filePath.length > 0) {
-    types.addObject("public.file-url");
-    types.addObject("NSFilenamesPboardType");
+  var names = $.NSMutableArray.array;
+  var count = 0;
+  var only = "";
+  for (var i = 0; i < argv.length; i++) {
+    if (argv[i].length === 0) continue;
+    if (count === 0) only = argv[i];
+    names.addObject($(argv[i]));
+    count++;
   }
-  if (types.count === 0) return "no";
+  if (count === 0) return "no";
+  types.addObject("NSFilenamesPboardType");
+  if (count === 1) types.addObject("public.file-url");
   pasteboard.clearContents;
   pasteboard.declareTypesOwner(types, null);
-  var image = false;
-  var file = false;
-  if (pngPath.length > 0) {
-    var data = $.NSData.dataWithContentsOfFile($(pngPath));
-    if (data && pasteboard.setDataForType(data, $("public.png"))) image = true;
+  var listed = false;
+  if (pasteboard.setPropertyListForType(names, $("NSFilenamesPboardType"))) listed = true;
+  if (!listed) return "no";
+  if (count === 1) {
+    var url = $.NSURL.fileURLWithPath($(only));
+    pasteboard.setStringForType(url.absoluteString, $("public.file-url"));
   }
-  if (filePath.length > 0) {
-    var url = $.NSURL.fileURLWithPath($(filePath));
-    if (pasteboard.setStringForType(url.absoluteString, $("public.file-url"))) file = true;
-    pasteboard.setPropertyListForType($.NSArray.arrayWithObject($(filePath)), $("NSFilenamesPboardType"));
-  }
-  if (image && file) return "image file";
-  if (image) return "image";
-  if (file) return "file";
-  return "no";
+  return "file";
 }
 "#;
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn place_linux(offer: &Offer<'_>) -> Result<Placed, String> {
-    let mut placed = Placed {
-        image: false,
-        file: false,
-    };
-    // One write replaces whatever was there, so a picture is put when we
-    // have one, and the file is put only when there is no picture.
-    if let Some(png) = offer.png {
-        placed.image = write_one("image/png", png);
+fn place_linux<P: AsRef<Path>>(paths: &[P]) -> Result<(), String> {
+    // One write replaces whatever was there. The list of files is that
+    // one thing, so a paste can get every file.
+    if write_one("text/uri-list", &uri_list(paths)) {
+        Ok(())
+    } else {
+        Err("The files could not be copied.".to_owned())
     }
-    if !placed.image {
-        let mut list = file_uri(offer.file).into_bytes();
-        list.extend_from_slice(b"\r\n");
-        placed.file = write_one("text/uri-list", &list);
-    }
-    Ok(placed)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -380,102 +310,42 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn the_sentence_names_what_landed() {
-        assert_eq!(
-            words(
-                PictureGap::None,
-                Placed {
-                    image: true,
-                    file: true
-                }
-            )
-            .unwrap(),
-            "Copied."
-        );
-        assert_eq!(
-            words(
-                PictureGap::None,
-                Placed {
-                    image: true,
-                    file: false
-                }
-            )
-            .unwrap(),
-            "Copied the picture."
-        );
-        assert_eq!(
-            words(
-                PictureGap::NotAPicture,
-                Placed {
-                    image: false,
-                    file: true
-                }
-            )
-            .unwrap(),
-            "Copied the file."
-        );
-        assert_eq!(
-            words(
-                PictureGap::TooLarge,
-                Placed {
-                    image: false,
-                    file: true
-                }
-            )
-            .unwrap(),
-            "Copied the file. The picture is too large to put on the clipboard."
-        );
-        assert!(
-            words(
-                PictureGap::NotAPicture,
-                Placed {
-                    image: false,
-                    file: false
-                }
-            )
-            .is_err()
-        );
-        assert!(
-            words(
-                PictureGap::TooLarge,
-                Placed {
-                    image: false,
-                    file: false
-                }
-            )
-            .is_err()
-        );
-        assert!(
-            words(
-                PictureGap::Unreadable,
-                Placed {
-                    image: false,
-                    file: false
-                }
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn a_file_list_carries_the_path_and_ends_with_two_zeros() {
-        let bytes = hdrop_bytes(r"C:\Pictures\A.jpg");
+    fn a_file_list_carries_each_path_and_ends_with_an_extra_zero() {
+        let bytes = hdrop_bytes(&[r"C:\Pictures\A.jpg", r"C:\Pictures\B.jpg"]);
         assert_eq!(&bytes[0..4], &20u32.to_le_bytes());
         assert_eq!(&bytes[16..20], &1i32.to_le_bytes());
-        let (pairs, _) = bytes[20..].as_chunks::<2>();
+        let (pairs, rest) = bytes[20..].as_chunks::<2>();
+        assert!(rest.is_empty());
         let wide: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
-        assert_eq!(wide[wide.len() - 2], 0);
-        assert_eq!(wide[wide.len() - 1], 0);
-        let path: String = wide[..wide.len() - 2]
-            .iter()
-            .copied()
-            .map(|unit| char::from_u32(u32::from(unit)).unwrap())
-            .collect();
-        assert_eq!(path, r"C:\Pictures\A.jpg");
+        assert_eq!(*wide.last().unwrap(), 0);
+        let mut paths = Vec::new();
+        let mut start = 0;
+        for (index, unit) in wide.iter().enumerate() {
+            if *unit != 0 {
+                continue;
+            }
+            if index == start {
+                assert_eq!(index, wide.len() - 1, "the extra zero ends the list");
+                break;
+            }
+            let path: String = wide[start..index]
+                .iter()
+                .copied()
+                .map(|unit| char::from_u32(u32::from(unit)).unwrap())
+                .collect();
+            paths.push(path);
+            start = index + 1;
+        }
+        assert_eq!(paths, [r"C:\Pictures\A.jpg", r"C:\Pictures\B.jpg"]);
     }
 
     #[test]
-    fn a_file_address_encodes_a_space() {
+    fn the_drop_effect_is_a_copy_so_a_paste_does_not_move_the_originals() {
+        assert_eq!(copy_effect_bytes(), 1u32.to_le_bytes());
+    }
+
+    #[test]
+    fn a_file_address_encodes_a_space_and_a_list_holds_every_file() {
         assert_eq!(
             file_uri(Path::new("/home/me/My Photos/a.jpg")),
             "file:///home/me/My%20Photos/a.jpg"
@@ -484,53 +354,36 @@ mod tests {
             file_uri(Path::new(r"C:\Pictures\a.jpg")),
             "file:///C:/Pictures/a.jpg"
         );
+        let list = uri_list(&[Path::new("/home/me/a.jpg"), Path::new("/home/me/b.jpg")]);
+        assert_eq!(
+            String::from_utf8(list).unwrap(),
+            "file:///home/me/a.jpg\r\nfile:///home/me/b.jpg\r\n"
+        );
     }
 
     #[test]
-    fn the_mac_script_takes_its_paths_as_arguments() {
-        assert!(MAC_SCRIPT.contains("public.png"));
+    fn the_mac_script_takes_its_paths_as_arguments_and_offers_no_picture() {
+        assert!(MAC_SCRIPT.contains("NSFilenamesPboardType"));
         assert!(MAC_SCRIPT.contains("public.file-url"));
+        assert!(MAC_SCRIPT.contains("count === 1"));
         assert!(MAC_SCRIPT.contains("argv"));
+        assert!(!MAC_SCRIPT.contains("public.png"));
         assert!(!MAC_SCRIPT.contains("osascript"));
     }
 
-    /// One red pixel. Enough to prove a picture reached the clipboard.
-    #[cfg(any(windows, target_os = "macos"))]
-    const ONE_PIXEL_PNG: &[u8] = &[
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
-        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240,
-        31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
-    ];
-
-    /// The clipboard on this computer accepts a picture and a file together.
+    /// The clipboard on this computer accepts the files.
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn this_computer_takes_a_picture_and_a_file() {
-        let file =
+    fn this_computer_takes_the_files() {
+        let directory =
             std::env::temp_dir().join(format!("lightfolder-clipboard-test-{}", std::process::id()));
-        std::fs::write(&file, b"lightfolder").unwrap();
-        #[cfg(windows)]
-        let dib = {
-            let mut dib = vec![0u8; 44];
-            dib[0..4].copy_from_slice(&40u32.to_le_bytes());
-            dib[4..8].copy_from_slice(&1i32.to_le_bytes());
-            dib[8..12].copy_from_slice(&1i32.to_le_bytes());
-            dib[12..14].copy_from_slice(&1u16.to_le_bytes());
-            dib[14..16].copy_from_slice(&32u16.to_le_bytes());
-            dib[40..44].copy_from_slice(&[0, 0, 255, 255]);
-            dib
-        };
-        let placed = place(&Offer {
-            png: Some(ONE_PIXEL_PNG),
-            #[cfg(windows)]
-            dib: Some(&dib),
-            #[cfg(not(windows))]
-            dib: None,
-            file: &file,
-        });
-        let _ = std::fs::remove_file(&file);
-        let placed = placed.unwrap();
-        assert!(placed.image, "the picture was not copied");
-        assert!(placed.file, "the file was not copied");
+        std::fs::create_dir_all(&directory).unwrap();
+        let first = directory.join("a.jpg");
+        let second = directory.join("b.jpg");
+        std::fs::write(&first, b"lightfolder").unwrap();
+        std::fs::write(&second, b"lightfolder").unwrap();
+        let placed = place(&[first.as_path(), second.as_path()]);
+        let _ = std::fs::remove_dir_all(&directory);
+        placed.expect("the files were not copied");
     }
 }

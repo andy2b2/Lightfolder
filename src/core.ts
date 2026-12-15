@@ -724,13 +724,13 @@ export function itemPath(id: number): Promise<string> {
 }
 
 /**
- * Copies the photo onto the clipboard: the picture, and the file, as far
- * as this computer's clipboard can hold both. A video is copied as the
- * file. Resolves with a sentence to show. Fails with a sentence when it
- * cannot, including when the file is online only.
+ * Copies the original files onto the clipboard, so a paste into Explorer
+ * or Finder gets those files. One file or several. Resolves with a sentence
+ * to show. Fails with a sentence when it cannot, including when every file
+ * is online only. An online-only file is not downloaded.
  */
-export function copyItem(id: number): Promise<string> {
-  return invoke<string>("copy_item", { id });
+export function copyItem(ids: number[]): Promise<string> {
+  return invoke<string>("copy_item", { ids });
 }
 
 /** Copies that path. Fails with a sentence when it cannot. */
