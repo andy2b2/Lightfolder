@@ -66,6 +66,10 @@ pub struct DeleteDone {
     pub deleted: u32,
     pub skipped: u32,
     pub sentence: String,
+    /// The items that went to the bin, so the grid can drop them at once.
+    /// Empty when nothing was deleted. A folder delete does not list them:
+    /// the folder leaving the library is what updates that grid.
+    pub removed: Vec<u32>,
 }
 
 /// The sentence for the dialog. No file is changed.
@@ -99,6 +103,7 @@ pub(crate) fn commit_with(
             deleted: 0,
             skipped: 0,
             sentence: shown.sentence,
+            removed: Vec::new(),
         });
     }
 
@@ -131,10 +136,15 @@ pub(crate) fn commit_with(
         })?;
     }
     let deleted = trashed.len() as u32;
+    let removed = trashed
+        .iter()
+        .filter_map(|id| u32::try_from(*id).ok())
+        .collect();
     Ok(DeleteDone {
         deleted,
         skipped,
         sentence: done_sentence(deleted, skipped),
+        removed,
     })
 }
 
@@ -345,6 +355,7 @@ pub(crate) fn commit_folder(
                 deleted: 0,
                 skipped: 0,
                 sentence: prepared.preview.sentence,
+                removed: Vec::new(),
             },
             take_library: None,
             changed: false,
@@ -379,6 +390,7 @@ pub(crate) fn commit_folder(
                 deleted: 1,
                 skipped: 0,
                 sentence: deleted_sentence(&name),
+                removed: Vec::new(),
             },
             take_library: Some(ready.located.library_folder_id),
             changed: false,
@@ -397,6 +409,7 @@ pub(crate) fn commit_folder(
                 sentence: format!(
                     "\"{name}\" is in the Recycle Bin or Trash, but it is still listed. {error}"
                 ),
+                removed: Vec::new(),
             },
             take_library: None,
             changed: false,
@@ -407,6 +420,7 @@ pub(crate) fn commit_folder(
             deleted: 1,
             skipped: 0,
             sentence: deleted_sentence(&name),
+            removed: Vec::new(),
         },
         take_library: None,
         changed: true,
@@ -430,6 +444,7 @@ fn refused_commit(sentence: &str) -> FolderCommit {
             deleted: 0,
             skipped: 1,
             sentence: sentence.to_owned(),
+            removed: Vec::new(),
         },
         take_library: None,
         changed: false,
@@ -977,6 +992,7 @@ mod tests {
 
         let done = with_a_private_bin(&sample, || commit(&sample.index, &[sample.id]).unwrap());
         assert_eq!(done.deleted, 1, "{}", done.sentence);
+        assert_eq!(done.removed, vec![u32::try_from(sample.id).unwrap()]);
         assert!(!sample.photo.exists());
         assert_eq!(
             fs::read(sample.photo.with_file_name("a.jpg.xmp")).unwrap(),
@@ -1000,6 +1016,7 @@ mod tests {
         fs::write(&sample.photo, b"photo-a-edited").unwrap();
         let done = commit(&sample.index, &[sample.id]).unwrap();
         assert_eq!(done.deleted, 0, "{}", done.sentence);
+        assert!(done.removed.is_empty());
         assert!(sample.photo.exists());
         assert!(done.sentence.contains("left as they were"));
 

@@ -57,6 +57,11 @@ export interface FakeCore {
   /** Set so deleting a folder from disk is refused, with a sentence. */
   folderDeleteBlocked: string | null;
   /**
+   * The items `commit_delete` says it removed. Null means every item that
+   * was asked for. A shorter list is a delete that left some as they were.
+   */
+  deleteRemoved: number[] | null;
+  /**
    * What is remembered about how the window was left, by name. Empty to
    * begin with, as on the first run. What the window asks to be
    * remembered lands here too.
@@ -251,6 +256,7 @@ export function fakeCore(library: Library): FakeCore {
     showInFolderProblem: null,
     copyProblem: null,
     folderDeleteBlocked: null,
+    deleteRemoved: null,
     settings: {},
     settingsProblem: null,
     propertiesOf: (item) => ({
@@ -498,8 +504,18 @@ export function fakeCore(library: Library): FakeCore {
           };
         case "cancel_find_duplicates":
           return null;
-        case "remove_duplicate_copies":
-          return { deleted: 1, skipped: 0, sentence: "Moved 1 file to the Recycle Bin or Trash." };
+        case "remove_duplicate_copies": {
+          const { ticked } = args as { ticked: number[] };
+          return {
+            deleted: ticked.length,
+            skipped: 0,
+            sentence:
+              ticked.length === 1
+                ? "Moved 1 file to the Recycle Bin or Trash."
+                : `Moved ${ticked.length} files to the Recycle Bin or Trash.`,
+            removed: ticked,
+          };
+        }
         case "get_settings":
           if (core.settingsProblem !== null) throw core.settingsProblem;
           return { ...core.settings };
@@ -619,12 +635,20 @@ export function fakeCore(library: Library): FakeCore {
             count: 1,
             blocked: null,
           };
-        case "commit_delete":
-          return {
-            deleted: 1,
-            skipped: 0,
-            sentence: "Deleted 1 file. It is in the Recycle Bin or Trash.",
-          };
+        case "commit_delete": {
+          const { ids } = args as { ids: number[] };
+          const removed = core.deleteRemoved ?? ids;
+          const deleted = removed.length;
+          const skipped = Math.max(0, ids.length - deleted);
+          let sentence =
+            deleted === 0
+              ? "Nothing was deleted."
+              : deleted === 1
+                ? "Deleted 1 file. It is in the Recycle Bin or Trash."
+                : `Deleted ${deleted} files. They are in the Recycle Bin or Trash.`;
+          if (skipped > 0) sentence += ` ${skipped} left as they were.`;
+          return { deleted, skipped, sentence, removed };
+        }
         case "preview_delete_folder":
           if (core.folderDeleteBlocked !== null) {
             return {
@@ -649,6 +673,7 @@ export function fakeCore(library: Library): FakeCore {
             skipped: 0,
             sentence:
               'Deleted the folder "Family". It is in the Recycle Bin or Trash. Restore it from there to get it back. Undo will not bring it back.',
+            removed: [],
           };
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;

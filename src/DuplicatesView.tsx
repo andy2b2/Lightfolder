@@ -8,7 +8,7 @@ import {
 interface DuplicatesViewProps {
   report: DuplicateReport;
   onClose: () => void;
-  onRemoved: (sentence: string) => void;
+  onRemoved: (sentence: string, removed?: number[]) => void;
 }
 
 /**
@@ -36,7 +36,7 @@ export default function DuplicatesView({ report, onClose, onRemoved }: Duplicate
         report.sets.map((set) => set.files.map((file) => file.id)),
         ticked,
       );
-      onRemoved(done.sentence);
+      onRemoved(done.sentence, done.removed);
     } catch (error) {
       setProblem(String(error));
       setBusy(false);

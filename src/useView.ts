@@ -50,6 +50,34 @@ function sameRuns(a: readonly FolderRun[], b: readonly FolderRun[]): boolean {
   return true;
 }
 
+/** How many continuous lists have been asked for. A later ask has a higher number. */
+let viewRequests = 0;
+
+/** The count of continuous lists asked for so far. */
+export function viewRequestsSoFar(): number {
+  return viewRequests;
+}
+
+type Settled = (askedAt: number) => void;
+const settledListeners = new Set<Settled>();
+
+/**
+ * Calls `listener` when a continuous list that was asked for has arrived,
+ * including one that changed nothing. `askedAt` is the value
+ * `viewRequestsSoFar` had while that list was being asked for.
+ * Returns how to stop listening.
+ */
+export function onViewSettled(listener: Settled): () => void {
+  settledListeners.add(listener);
+  return () => {
+    settledListeners.delete(listener);
+  };
+}
+
+function noteSettled(askedAt: number) {
+  for (const listener of settledListeners) listener(askedAt);
+}
+
 /**
  * Keeps the continuous list up to date: every folder's items, each folder
  * sorted on its own. Asks again when the sort or the filter changes, and
@@ -58,8 +86,10 @@ function sameRuns(a: readonly FolderRun[], b: readonly FolderRun[]): boolean {
  *
  * The previous list stays in place until the new one arrives, and is kept
  * as the very same object when nothing in it changed, so the grid does not
- * redo work during a scan of some other folder. The window, not this list,
- * decides which folder comes first.
+ * redo work during a scan of some other folder. A list that changed nothing
+ * is still reported through `onViewSettled`, so a deletion can stop hiding
+ * items once a list asked for after it has arrived. The window, not this
+ * list, decides which folder comes first.
  */
 export function useView(
   sort: Sort,
@@ -74,6 +104,7 @@ export function useView(
   useEffect(() => {
     if (libraryChanges === null) return;
     let stale = false;
+    const askedAt = ++viewRequests;
     getContinuousItems(sort, showHidden, filter)
       .then(({ ids, runs }) => {
         if (stale) return;
@@ -84,6 +115,7 @@ export function useView(
             ? previous
             : { loaded: { key, ids, runs }, error: null },
         );
+        noteSettled(askedAt);
       })
       .catch((error: unknown) => {
         if (!stale) setState({ loaded: null, error: String(error) });

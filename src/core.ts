@@ -353,6 +353,8 @@ export interface DeleteDone {
   deleted: number;
   skipped: number;
   sentence: string;
+  /** The items that went to the bin, so the grid can drop them at once. */
+  removed: number[];
 }
 
 /** One piece of a batch name, in the order the person arranged them. */
