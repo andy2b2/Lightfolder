@@ -216,6 +216,7 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
             .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
 
         let app = app.clone();
+        let pace = library.pace();
         Thumbnailer::open(
             library,
             &folder.join("thumbs.db"),
@@ -225,7 +226,7 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
                     ThumbEvent::Progress(progress) => app.emit(THUMBNAIL_PROGRESS, progress),
                 };
             }),
-            thumbnailer_options(library.pace()),
+            thumbnailer_options(pace),
         )
         .map_err(|error| error.to_string())
     });
@@ -238,12 +239,13 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
 
     let metadata = library.clone().and_then(|library| {
         let app = app.clone();
+        let pace = library.pace();
         MetadataReader::start(
             library,
             Arc::new(move |progress| {
                 let _ = app.emit(DETAILS_PROGRESS, progress);
             }),
-            MetadataOptions::default().with_pace(library.pace()),
+            MetadataOptions::default().with_pace(pace),
         )
         .map_err(|error| error.to_string())
     });
