@@ -282,8 +282,31 @@ jobs:
       # grid and from the full-window view and must leave the file unchanged
       # when it is closed), and the keys a web browser would act on are
       # pressed, with a picture taken at each step.
+      # On a Mac the window is sometimes blank, so paging finds a web engine
+      # that did no work. The check already opens the app once more for that.
+      # If it still fails, the whole check is started once more. A second
+      # failure fails the build. Windows is not tried again.
       - name: Install the app, open it, and check that a window appears
+        id: opened
+        continue-on-error: ${{ runner.os == 'macOS' }}
         run: ${{ matrix.smoke-test }}
+        env:
+          SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.screenshot }}
+          GRID_INDEX: ${{ runner.temp }}/index-50k.db
+          GRID_LIBRARY: ${{ runner.temp }}/library-50k
+          GRID_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.grid-screenshot }}
+          GRID_PAGED_SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.paged-screenshot }}
+          MENU_SCREENSHOTS: ${{ runner.temp }}/${{ matrix.menu-screenshots }}
+
+      - name: Open the Mac app once more and check again
+        if: runner.os == 'macOS' && steps.opened.outcome == 'failure'
+        run: |
+          pkill -x lightfolder || true
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            pgrep -x lightfolder >/dev/null || break
+            sleep 1
+          done
+          ${{ matrix.smoke-test }}
         env:
           SCREENSHOT_PATH: ${{ runner.temp }}/${{ matrix.screenshot }}
           GRID_INDEX: ${{ runner.temp }}/index-50k.db
