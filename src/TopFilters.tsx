@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { FilterFacts, ShapeChoice } from "./core";
+import type { FilterFacts, NameHit, ShapeChoice } from "./core";
+import NameSearch from "./NameSearch";
 import {
   DATE_PRESETS,
   dateButtonLabel,
@@ -18,14 +19,18 @@ interface Props {
   value: TopFilterValue;
   onChange: (next: TopFilterValue) => void;
   facts: FilterFacts | null;
+  showHidden: boolean;
+  /** Goes up when the library changes, so an open search is asked again. */
+  revision: number;
+  onPick: (hit: NameHit) => void;
 }
 
 /**
- * Date, type, size, orientation, and filename. Photos / Videos / All and
- * Starred stay where they are. Nothing here is remembered: the next time
- * the app opens, the grid is the whole library again.
+ * Date, type, size, orientation, and the name search. Photos / Videos / All
+ * and Starred stay where they are. Nothing here is remembered: the next
+ * time the app opens, the grid is the whole library again.
  */
-export default function TopFilters({ value, onChange, facts }: Props) {
+export default function TopFilters({ value, onChange, facts, showHidden, revision, onPick }: Props) {
   const [open, setOpen] = useState<"date" | "type" | null>(null);
   const root = useRef<HTMLDivElement>(null);
 
@@ -47,15 +52,6 @@ export default function TopFilters({ value, onChange, facts }: Props) {
       document.removeEventListener("keydown", onKey, true);
     };
   }, [open]);
-
-  const [draft, setDraft] = useState(value.filename);
-  useEffect(() => {
-    if (draft === value.filename) return;
-    const handle = window.setTimeout(() => {
-      onChange({ ...value, filename: draft });
-    }, 250);
-    return () => window.clearTimeout(handle);
-  }, [draft, value, onChange]);
 
   function applyDates(fromMs: number | null, toMs: number | null) {
     if (fromMs !== null && toMs !== null && fromMs > toMs) {
@@ -254,16 +250,7 @@ export default function TopFilters({ value, onChange, facts }: Props) {
         </select>
       </label>
 
-      <label className="toolbar-control">
-        Filename
-        <input
-          type="search"
-          value={draft}
-          spellCheck={false}
-          placeholder="Any name"
-          onChange={(event) => setDraft(event.target.value)}
-        />
-      </label>
+      <NameSearch showHidden={showHidden} revision={revision} onPick={onPick} />
     </div>
   );
 }

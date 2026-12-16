@@ -11,6 +11,10 @@ export interface TopFilterValue {
   sizeFrom: number | null;
   sizeTo: number | null;
   orientation: ShapeChoice;
+  /**
+   * A piece of a file name. The search box does not set this: it finds
+   * folders and files and jumps to them. Empty means every name.
+   */
   filename: string;
 }
 

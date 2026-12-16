@@ -22,6 +22,7 @@ pub mod moves;
 pub mod pace;
 pub mod rotate;
 pub mod scanner;
+pub mod search;
 pub mod settings;
 mod stills;
 pub mod thumbs;

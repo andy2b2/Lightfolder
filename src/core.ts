@@ -650,6 +650,34 @@ export async function getContinuousItems(
   return decodeContinuous(bytes);
 }
 
+/** One folder or file found by name. */
+export interface NameHit {
+  kind: "folder" | "file";
+  /** The folder's number, or the file's. */
+  id: number;
+  name: string;
+  /** Where it sits, for the line under the name. */
+  place: string;
+  /** The folder a file is in, or the folder the grid opens. */
+  folderId: number;
+  libraryFolderId: number;
+  /** Path below the added folder. For a file, its folder's path. */
+  relPath: string;
+  /**
+   * The folder the grid scrolls to. For a folder that only holds other
+   * folders, the first folder inside it that has photos.
+   */
+  jumpFolderId: number | null;
+}
+
+/**
+ * Folders and files whose names match `query`, best first, folders first.
+ * Reads the index only. Nothing on disk is opened.
+ */
+export function searchNames(query: string, showHidden: boolean): Promise<NameHit[]> {
+  return invoke<NameHit[]>("search_names", { query, showHidden });
+}
+
 /** The kinds present, and the smallest and largest file. The index only. */
 export function getFilterFacts(
   showHidden: boolean,

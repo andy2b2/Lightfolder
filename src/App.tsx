@@ -39,11 +39,12 @@ import {
   type ViewFilter,
   type Turn,
   type FilterFacts,
+  type NameHit,
   getFilterFacts,
   OPEN_FILTER,
 } from "./core";
 import DuplicatesView from "./DuplicatesView";
-import FolderList from "./FolderList";
+import FolderList, { type FolderFocus } from "./FolderList";
 import FolderManager from "./FolderManager";
 import MoveDialog, { type MoveFinished, type PendingMove } from "./MoveDialog";
 import BatchDialog from "./BatchDialog";
@@ -169,6 +170,11 @@ function Window({ saved }: { saved: Settings }) {
   const [pinnedAll, setPinnedAll] = useState(true);
   const [activeFolderId, setActiveFolderId] = useState<number | null>(null);
   const [jump, setJump] = useState<GridJump>({ token: 0, folderId: null });
+  /** The folder a search asked the list to show. */
+  const [folderFocus, setFolderFocus] = useState<FolderFocus | null>(null);
+  const focusToken = useRef(0);
+  /** A search pick that is waiting for the grid's list to include it. */
+  const pendingNav = useRef<NameHit | null>(null);
   const [sortKey, setSortKey] = useState(() =>
     SORTS.some(({ key }) => key === saved.sort)
       ? (saved.sort as string)
@@ -327,6 +333,72 @@ function Window({ saved }: { saved: Settings }) {
       return noted;
     });
   }, [library]);
+
+  // Choosing a search result scrolls the grid there. A file also opens in
+  // the window. The system player is not asked, so an online-only file is
+  // not downloaded. Filters that would hide the result are cleared for
+  // this session only, and that choice is not remembered.
+  const land = useCallback((hit: NameHit, arranged: NonNullable<typeof ordered>): boolean => {
+    if (hit.kind === "folder") {
+      const folderId = hit.jumpFolderId;
+      if (folderId === null) return true;
+      if (!arranged.runs.some((run) => run.folderId === folderId)) return false;
+      setPinnedAll(false);
+      setActiveFolderId(folderId);
+      setSelection(NO_SELECTION);
+      setViewId(null);
+      setJump((current) => ({ token: current.token + 1, folderId, itemId: null }));
+      return true;
+    }
+    const index = arranged.ids.indexOf(hit.id);
+    if (index < 0) return false;
+    setPinnedAll(false);
+    setActiveFolderId(hit.folderId);
+    setSelection(selectOnly(arranged.ids, index));
+    setViewId(hit.id);
+    setJump((current) => ({
+      token: current.token + 1,
+      folderId: hit.folderId,
+      itemId: hit.id,
+    }));
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const hit = pendingNav.current;
+    if (!hit || !ordered) return;
+    if (land(hit, ordered)) pendingNav.current = null;
+  }, [ordered, land]);
+
+  const onPickHit = useCallback(
+    (hit: NameHit) => {
+      pendingNav.current = hit;
+      setMedia("all");
+      setStarredOnly(false);
+      setGeotaggedOnly(false);
+      setTop(OPEN_TOP_FILTER);
+      setDuplicates(null);
+      focusToken.current += 1;
+      setFolderFocus({
+        token: focusToken.current,
+        libraryFolderId: hit.libraryFolderId,
+        relPath: hit.relPath,
+        folderId: hit.jumpFolderId,
+      });
+      if (hit.kind === "folder" && library !== null) {
+        const listed = library.libraryFolders.some(
+          (entry) =>
+            entry.id === hit.libraryFolderId &&
+            entry.folders.some((folder) => folder.relPath === hit.relPath),
+        );
+        // By date does not list a folder that only holds other folders.
+        // Tree does. The saved choice is left as it was.
+        if (!listed) setListing("tree");
+      }
+      if (ordered && land(hit, ordered)) pendingNav.current = null;
+    },
+    [land, library, ordered],
+  );
 
   const onFolderAtTop = useCallback((folderId: number | null) => {
     setPinnedAll(false);
@@ -611,6 +683,9 @@ function Window({ saved }: { saved: Settings }) {
           facts={
             library === null ? { kinds: [], smallest: 0, largest: 0 } : facts
           }
+          showHidden={showHidden}
+          revision={changes}
+          onPick={onPickHit}
         />
         <label className="toolbar-control">
           <input
@@ -650,6 +725,7 @@ function Window({ saved }: { saved: Settings }) {
             startClosed={saved.closedFolders}
             onListing={onListing}
             onOpen={onOpenView}
+            focus={folderFocus}
             showHidden={showHidden}
             onNotice={tell}
             onHideFolder={(folderId, hidden) => {

@@ -26,6 +26,9 @@ sha2 = "0.10.9"
 serde = { version = "1", features = ["derive"] }
 tiff = "0.11.3"
 trash = "5.4.0"
+# Accents are folded when a name is searched. The index keeps the name as
+# it was written; the folded copy is not stored.
+unicode-normalization = "0.1.24"
 # SVG drawings. The thumbnail maker tells it not to open any other file.
 resvg = "0.50.0"
 # PDF pages. The first page only, and a stream that names another file

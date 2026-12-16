@@ -83,6 +83,16 @@ function relFromKey(libraryFolderId: number, key: string): string {
   return key.startsWith(prefix) ? key.slice(prefix.length) : "";
 }
 
+/** A folder a search asked the list to bring into view. */
+export interface FolderFocus {
+  token: number;
+  libraryFolderId: number;
+  /** The folder's path below the added folder, empty for the added folder. */
+  relPath: string;
+  /** A folder the date list can scroll to, when that list has a row for it. */
+  folderId: number | null;
+}
+
 interface FolderListProps {
   libraryFolders: LibraryFolder[];
   totalItems: number;
@@ -106,6 +116,8 @@ interface FolderListProps {
   startClosed: string[];
   onListing: (listing: FolderListing) => void;
   onOpen: (view: View) => void;
+  /** Scroll this folder into view, and open the branches that hide it. */
+  focus?: FolderFocus | null;
   /** Hidden folders stay in the list, dimmed, when this is on. */
   showHidden: boolean;
   onHideFolder: (folderId: number, hidden: boolean) => void;
@@ -141,6 +153,7 @@ export default memo(function FolderList({
   startClosed,
   onListing,
   onOpen,
+  focus = null,
   showHidden,
   onHideFolder,
   onNotice,
@@ -159,6 +172,8 @@ export default memo(function FolderList({
   // Opening runs when the chosen photo changes, not when a branch is closed.
   // Closing the branch of the photo you are on has to stay closed.
   const openedFor = useRef<number | null>(null);
+  // The search whose branch was last opened. A later close stays closed.
+  const openedFocus = useRef(0);
   useEffect(() => {
     if (selectedId === null || selectedFolderId === null) {
       openedFor.current = selectedId;
@@ -181,6 +196,23 @@ export default memo(function FolderList({
     setClosed(next);
     storeClosed(next, libraryFolders);
   }, [selectedId, selectedFolderId, libraryFolders, closed]);
+
+  // A search names a folder that may sit inside a closed branch. Open those
+  // branches so the row can be scrolled into view. Closing is unchanged.
+  // The write is deferred so it is not a setState in the effect itself.
+  useEffect(() => {
+    if (!focus || openedFocus.current === focus.token) return;
+    openedFocus.current = focus.token;
+    const ancestors = treeAncestorKeys(focus.libraryFolderId, focus.relPath);
+    if (ancestors.length === 0 || ancestors.every((key) => !closed.has(key))) return;
+    const next = new Set(closed);
+    for (const key of ancestors) next.delete(key);
+    const handle = window.setTimeout(() => {
+      setClosed(next);
+      storeClosed(next, libraryFolders);
+    }, 0);
+    return () => window.clearTimeout(handle);
+  }, [focus, libraryFolders, closed]);
 
   const listed = showHidden ? libraryFolders : withoutHiddenFolders(libraryFolders);
   if (listed.length === 0) return null;
@@ -258,6 +290,7 @@ export default memo(function FolderList({
           selectedFolderId={selectedFolderId}
           selectedId={selectedId}
           changedFolders={changedFolders}
+          focus={focus}
           onOpen={openFolder}
           onMenu={openMenu}
           onDropItems={onDropItems}
@@ -273,6 +306,7 @@ export default memo(function FolderList({
             selectedId={selectedId}
             changedFolders={changedFolders}
             closed={closed}
+            focus={focus}
             onOpen={openFolder}
             onToggle={toggle}
             onMenu={openMenu}
@@ -376,6 +410,7 @@ interface FoldersByDateProps {
   selectedFolderId: number | null;
   selectedId: number | null;
   changedFolders: ReadonlySet<number>;
+  focus: FolderFocus | null;
   onOpen: (folder: Folder) => void;
   onMenu: (folder: Folder, name: string, x: number, y: number) => void;
   onDropItems?: (folderId: number, ids: number[]) => void;
@@ -388,6 +423,7 @@ function FoldersByDate({
   selectedFolderId,
   selectedId,
   changedFolders,
+  focus,
   onOpen,
   onMenu,
   onDropItems,
@@ -406,6 +442,12 @@ function FoldersByDate({
               keyOf={(listed) => listed.folder.id}
               revealIndex={indexOfId(folders, selectedFolderId, (listed) => listed.folder.id)}
               revealKey={selectedId}
+              spotlightIndex={
+                focus?.folderId == null
+                  ? null
+                  : indexOfId(folders, focus.folderId, (listed) => listed.folder.id)
+              }
+              spotlightToken={focus?.token ?? 0}
             >
               {(listed) => (
                 <FolderButton
@@ -436,6 +478,7 @@ interface FolderTreeProps {
   selectedId: number | null;
   changedFolders: ReadonlySet<number>;
   closed: ReadonlySet<string>;
+  focus: FolderFocus | null;
   onOpen: (folder: Folder) => void;
   onToggle: (key: string) => void;
   onMenu: (folder: Folder, name: string, x: number, y: number) => void;
@@ -457,6 +500,7 @@ function FolderTree({
   selectedId,
   changedFolders,
   closed,
+  focus,
   onOpen,
   onToggle,
   onMenu,
@@ -467,6 +511,10 @@ function FolderTree({
   const nodes = useMemo(() => folderTree(libraryFolder), [libraryFolder]);
   const rows = useMemo(() => treeRows(nodes, closed), [nodes, closed]);
   if (rows.length === 0) return null;
+  const spotlight =
+    focus?.libraryFolderId === libraryFolder.id
+      ? rows.findIndex((row) => row.node.key === `${libraryFolder.id}/${focus.relPath}`)
+      : -1;
   return (
     <section aria-label={libraryFolder.name}>
       <Rows
@@ -475,6 +523,8 @@ function FolderTree({
         levelOf={({ depth }) => depth + 1}
         revealIndex={indexOfId(rows, selectedFolderId, (row) => row.node.folder?.id)}
         revealKey={selectedId}
+        spotlightIndex={spotlight < 0 ? null : spotlight}
+        spotlightToken={focus?.token ?? 0}
       >
         {(row) => (
           <TreeRowContent
@@ -605,6 +655,10 @@ interface RowsProps<Row> {
   revealIndex?: number | null;
   /** The chosen photo, so a new choice scrolls even when the row is the same. */
   revealKey?: number | null;
+  /** A search asked for this row. Null when this list does not hold it. */
+  spotlightIndex?: number | null;
+  /** Grows when a new search should scroll, even if the row did not change. */
+  spotlightToken?: number;
   /** Draws one row. */
   children: (row: Row) => ReactNode;
 }
@@ -637,6 +691,8 @@ function Rows<Row>({
   levelOf,
   revealIndex = null,
   revealKey = null,
+  spotlightIndex = null,
+  spotlightToken = 0,
   children,
 }: RowsProps<Row>) {
   const count = rows.length;
@@ -692,6 +748,25 @@ function Rows<Row>({
     scroller.scrollTop = next;
     look();
   }, [revealIndex, revealKey, look]);
+
+  // A search brings its folder into view. This does not follow the photo
+  // the keyboard is on; that scroll is the effect above.
+  useLayoutEffect(() => {
+    if (spotlightIndex == null) return;
+    const element = list.current;
+    if (!element) return;
+    const scroller = scrollerOf(element);
+    if (!scroller) return;
+    const next = scrollTopToReveal(
+      scroller.scrollTop,
+      scroller.getBoundingClientRect().height,
+      rowTopInScroller(element, scroller, spotlightIndex),
+      ROW_HEIGHT,
+    );
+    if (next === scroller.scrollTop) return;
+    scroller.scrollTop = next;
+    look();
+  }, [spotlightToken, spotlightIndex, look]);
 
   const end = Math.min(range.end, count);
   const first = Math.min(range.first, end);
