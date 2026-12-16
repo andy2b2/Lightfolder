@@ -972,13 +972,13 @@ test("a picture too large to open on this computer is marked and says why", asyn
   });
 
   const giant = await screen.findByRole("option", {
-    name: "IMG_0003.jpg, too large to open on this computer",
+    name: "IMG_0003.jpg, too large for the memory limit",
   });
   expect(imageOf(giant)).toBeNull();
   expect(giant.querySelector("svg")).not.toBeNull();
   expect(giant.querySelector(".tile-picture")).toHaveAttribute(
     "title",
-    expect.stringContaining("too large to open with the memory"),
+    expect.stringContaining("too large for the memory limit"),
   );
 });
 

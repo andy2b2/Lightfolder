@@ -445,7 +445,7 @@ function blockedState(state: ThumbState | undefined): boolean {
 
 function noteFor(state: ThumbState | undefined): string {
   if (state === "tooLarge") {
-    return "This picture is too large to open with the memory this computer has. The file itself is fine.";
+    return "This picture is too large for the memory limit. The file itself is fine.";
   }
   return "This file is online only (OneDrive or iCloud). Lightfolder does not download it. Double-click it in the grid to open it, which will have it downloaded.";
 }

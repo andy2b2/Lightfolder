@@ -180,6 +180,12 @@ fn run(folder: &Path, keep_index: Option<&Path>) -> Result<Run, String> {
         let index_path = scratch.join("index.db");
         let library =
             Library::open(&index_path, Arc::new(|| {})).map_err(|error| error.to_string())?;
+        // The app itself starts gentle, so a library does not take the
+        // whole computer. This check measures the scan the plan timed,
+        // which uses every processor the walk is willing to.
+        library
+            .pace()
+            .set_processors(library.pace().max_processors());
         let started = Instant::now();
         match library.add_folder(folder) {
             Ok(AddOutcome::Added { .. }) => {}

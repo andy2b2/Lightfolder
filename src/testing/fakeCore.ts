@@ -544,6 +544,23 @@ export function fakeCore(library: Library): FakeCore {
         case "get_settings":
           if (core.settingsProblem !== null) throw core.settingsProblem;
           return { ...core.settings };
+        case "get_background_limits": {
+          const processors =
+            "workProcessors" in core.settings
+              ? (JSON.parse(core.settings.workProcessors) as number)
+              : 2;
+          const memoryMb =
+            "workMemoryMb" in core.settings
+              ? (JSON.parse(core.settings.workMemoryMb) as number)
+              : 512;
+          return {
+            processors,
+            memoryMb,
+            maxProcessors: 8,
+            minMemoryMb: 256,
+            maxMemoryMb: 2048,
+          };
+        }
         case "remember_setting": {
           const { name, value } = args as { name: string; value: string };
           core.settings[name] = value;

@@ -26,6 +26,7 @@ use crate::Result;
 use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
 use crate::media::MediaKind;
+use crate::pace::Pace;
 pub use read::{DateSource, FileDetails, Reader, Zone};
 
 /// How often the count of files read is passed on.
@@ -117,6 +118,10 @@ pub struct MetadataOptions {
     /// While the library keeps changing (a scan is running), the list of
     /// background work is redrawn this often at most.
     pub(crate) replan_after: Duration,
+    /// The allowance shared with scans and thumbnails. Without it, this
+    /// pool runs as many workers as `workers` says, which is what the
+    /// speed checks measure.
+    pub(crate) pace: Option<Arc<Pace>>,
 }
 
 impl MetadataOptions {
@@ -127,6 +132,13 @@ impl MetadataOptions {
 
     pub fn without_background(mut self) -> Self {
         self.background = false;
+        self
+    }
+
+    /// Shares the window's allowance. Background reads then stay within it.
+    /// Tiles on screen are still read first, and do not take a place.
+    pub fn with_pace(mut self, pace: Arc<Pace>) -> Self {
+        self.pace = Some(pace);
         self
     }
 }
@@ -143,6 +155,7 @@ impl Default for MetadataOptions {
             zone: Zone::Computer,
             batch: BATCH,
             replan_after: Duration::from_secs(1),
+            pace: None,
         }
     }
 }
@@ -289,12 +302,16 @@ impl MetadataReader {
         });
 
         let mut workers = reader.workers.lock().unwrap();
-        for number in 0..reader.options.workers.max(1) {
+        let count = match &reader.options.pace {
+            Some(pace) => pace.max_processors(),
+            None => reader.options.workers.max(1),
+        };
+        for number in 0..count {
             let reader = reader.clone();
             workers.push(
                 thread::Builder::new()
                     .name(format!("details-{number}"))
-                    .spawn(move || reader.run_worker())?,
+                    .spawn(move || reader.run_worker(number))?,
             );
         }
         drop(workers);
@@ -479,7 +496,7 @@ impl MetadataReader {
         state.busy == 0 && state.on_screen.is_empty() && background_done
     }
 
-    fn run_worker(&self) {
+    fn run_worker(&self, index: usize) {
         disk::forbid_downloads_on_this_thread();
         let mut files = Reader::default();
         let mut state = self.lock();
@@ -487,10 +504,32 @@ impl MetadataReader {
             if state.stop {
                 return;
             }
+            if self
+                .options
+                .pace
+                .as_ref()
+                .is_some_and(|pace| index >= pace.processors())
+            {
+                drop(state);
+                if let Some(pace) = &self.options.pace {
+                    pace.wait_until_allowed(index);
+                }
+                state = self.lock();
+                continue;
+            }
             match self.next_job(&mut state) {
                 Next::Items { ids, background } => {
                     drop(state);
+                    // Tiles on screen are a few small reads and do not take
+                    // a place. The rest of the library shares the allowance
+                    // with thumbnails and scans.
+                    let _permit = if background {
+                        self.options.pace.as_deref().map(Pace::enter)
+                    } else {
+                        None
+                    };
                     let outcome = self.read_items(&ids, &mut files);
+                    drop(_permit);
                     state = self.lock();
                     state.busy -= 1;
                     if background {

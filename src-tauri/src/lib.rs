@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use lightfolder_core::library::Library;
 use lightfolder_core::metadata::{MetadataOptions, MetadataReader};
+use lightfolder_core::pace::Pace;
 use lightfolder_core::thumbs::{ThumbEvent, Thumbnailer, ThumbnailerOptions};
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Emitter, Manager, UriSchemeContext, UriSchemeResponder};
@@ -146,6 +147,7 @@ pub fn run() {
             commands::show_folder,
             commands::get_settings,
             commands::remember_setting,
+            commands::get_background_limits,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting Lightfolder");
@@ -214,6 +216,7 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
             .map_err(|error| format!("Could not create {}: {error}", folder.display()))?;
 
         let app = app.clone();
+        let pace = library.pace();
         Thumbnailer::open(
             library,
             &folder.join("thumbs.db"),
@@ -223,7 +226,7 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
                     ThumbEvent::Progress(progress) => app.emit(THUMBNAIL_PROGRESS, progress),
                 };
             }),
-            thumbnailer_options(),
+            thumbnailer_options(pace),
         )
         .map_err(|error| error.to_string())
     });
@@ -236,12 +239,13 @@ fn open_library(app: &AppHandle) -> (Opened<Library>, Opened<Thumbnailer>, Opene
 
     let metadata = library.clone().and_then(|library| {
         let app = app.clone();
+        let pace = library.pace();
         MetadataReader::start(
             library,
             Arc::new(move |progress| {
                 let _ = app.emit(DETAILS_PROGRESS, progress);
             }),
-            MetadataOptions::default(),
+            MetadataOptions::default().with_pace(pace),
         )
         .map_err(|error| error.to_string())
     });
@@ -262,15 +266,16 @@ const VIDEO_HELPER: &str = if cfg!(windows) {
 
 /// Videos get thumbnails if the helper program is where the installer puts
 /// it. Without it the app still works; video tiles stay as placeholders.
-fn thumbnailer_options() -> ThumbnailerOptions {
+fn thumbnailer_options(pace: Arc<Pace>) -> ThumbnailerOptions {
     let helper = std::env::current_exe()
         .ok()
         .and_then(|program| Some(program.parent()?.join(VIDEO_HELPER)))
         .filter(|helper| helper.is_file());
-    match helper {
+    let options = match helper {
         Some(helper) => ThumbnailerOptions::default().with_video_helper(helper),
         None => ThumbnailerOptions::default(),
-    }
+    };
+    options.with_pace(pace)
 }
 
 /// Answers the window's request for one thumbnail. The address ends in the

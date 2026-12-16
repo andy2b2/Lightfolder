@@ -19,6 +19,7 @@ pub mod media;
 pub mod memory;
 pub mod metadata;
 pub mod moves;
+pub mod pace;
 pub mod rotate;
 pub mod scanner;
 pub mod settings;

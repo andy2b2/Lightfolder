@@ -3,6 +3,22 @@
 
 use std::sync::OnceLock;
 
+/// A picture that would need more than this to open whole is a giant:
+/// about 80 megapixels for a PNG or TIFF. The background memory limit and
+/// the picture reader share this floor, so one place decides it.
+pub const PICTURE_GIANT: u64 = 320 * 1024 * 1024;
+/// What is taken for the installed memory when the system will not say.
+const MEMORY_IF_UNKNOWN: u64 = 4 * 1024 * 1024 * 1024;
+/// The most one picture may take, as a share of the memory installed: a quarter.
+const SHARE_OF_MEMORY: u64 = 4;
+
+/// The most memory one picture may take on this computer: a quarter of
+/// what is installed, and never less than [`PICTURE_GIANT`].
+pub fn most_for_one_picture() -> u64 {
+    let installed = installed_bytes().unwrap_or(MEMORY_IF_UNKNOWN);
+    (installed / SHARE_OF_MEMORY).max(PICTURE_GIANT)
+}
+
 /// The memory installed in this computer, in bytes, or `None` if the
 /// system would not say.
 pub fn installed_bytes() -> Option<u64> {

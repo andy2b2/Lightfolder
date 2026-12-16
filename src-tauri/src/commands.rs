@@ -14,6 +14,7 @@ use lightfolder_core::library::{AddOutcome, ChildFolder, Library, LibrarySnapsho
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
+use lightfolder_core::pace::BackgroundLimits;
 use lightfolder_core::rotate::{RotatePreview, Turn};
 use lightfolder_core::thumbs::{Film, ThumbInfo};
 use lightfolder_core::views::{
@@ -111,6 +112,13 @@ pub fn remember_setting(
         Ok(false) => Err(format!("The setting {name:?} could not be remembered.")),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// How hard thumbnail making, scans, and reading details may work, and how
+/// far the window's sliders go on this computer.
+#[tauri::command]
+pub fn get_background_limits(state: State<'_, AppState>) -> Result<BackgroundLimits, String> {
+    Ok(library(&state)?.pace().limits())
 }
 
 /// Shows the system's folder picker, adds the chosen folder to the library,

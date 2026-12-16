@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AboutDialog from "./AboutDialog";
+import SettingsDialog from "./SettingsDialog";
 import {
   AddFolderGlyph,
   AllGlyph,
@@ -161,6 +162,7 @@ function Window({ saved }: { saved: Settings }) {
   const [pendingRotate, setPendingRotate] = useState<{ ids: number[]; turn: Turn } | null>(null);
   const [pendingExport, setPendingExport] = useState<number[] | null>(null);
   const [aboutShown, setAboutShown] = useState(false);
+  const [settingsShown, setSettingsShown] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
   const [listing, setListing] = useState<FolderListing>(saved.folderList ?? "date");
   /** All photos is the place until a folder is clicked or scrolled to. */
@@ -478,6 +480,7 @@ function Window({ saved }: { saved: Settings }) {
 
   const onCancelRemove = useCallback(() => setRemoving(null), []);
   const onCloseAbout = useCallback(() => setAboutShown(false), []);
+  const onCloseSettings = useCallback(() => setSettingsShown(false), []);
   const onCloseManager = useCallback(() => setManagerOpen(false), []);
   const onDismissNotice = useCallback(() => setNotice(null), []);
 
@@ -934,6 +937,13 @@ function Window({ saved }: { saved: Settings }) {
         <button
           type="button"
           className="link"
+          onClick={() => setSettingsShown(true)}
+        >
+          Settings
+        </button>
+        <button
+          type="button"
+          className="link"
           onClick={() => setAboutShown(true)}
         >
           About
@@ -1023,6 +1033,7 @@ function Window({ saved }: { saved: Settings }) {
           onConfirm={onConfirmRemove}
         />
       )}
+      {settingsShown && <SettingsDialog onClose={onCloseSettings} />}
       {aboutShown && <AboutDialog appInfo={appInfo} onClose={onCloseAbout} />}
     </div>
   );

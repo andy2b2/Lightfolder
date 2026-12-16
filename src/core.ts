@@ -103,8 +103,7 @@ export interface ItemDetails {
  * - `pending`: it is being made; "thumbnails-changed" will say when.
  * - `failed`: the file could not be read as a picture, or no frame could
  *   be had from the video.
- * - `tooLarge`: the picture is too large to open with the memory this
- *   computer has.
+ * - `tooLarge`: the picture is too large for the memory limit.
  * - `readyCloud`: as `ready`, and the file's contents have since become
  *   online only. The tile keeps its thumbnail and gains a small cloud.
  * - `cloud`: the file's contents are online only (OneDrive, iCloud).
@@ -224,6 +223,20 @@ export function getSettings(): Promise<Record<string, string>> {
 /** Remembers one thing about how the window was left, for next time. */
 export function rememberSetting(name: string, value: string): Promise<void> {
   return invoke<void>("remember_setting", { name, value });
+}
+
+/** How hard background work may run, and how far those sliders go. */
+export interface BackgroundLimits {
+  processors: number;
+  memoryMb: number;
+  maxProcessors: number;
+  minMemoryMb: number;
+  maxMemoryMb: number;
+}
+
+/** The allowance thumbnail making, scans, and reading details share. */
+export function getBackgroundLimits(): Promise<BackgroundLimits> {
+  return invoke<BackgroundLimits>("get_background_limits");
 }
 
 /** Shows the system's folder picker and adds the chosen folder. */
