@@ -351,7 +351,7 @@ impl Library {
         self.start_scan(&mut scans, id, folder.clone());
         drop(scans);
         for id in forgotten {
-            self.tell_watch(watch::Command::Unwatch { id });
+            self.disarm_watch(id);
         }
         self.arm_watch(id, folder);
         (self.on_change)();
@@ -375,9 +375,7 @@ impl Library {
         })?;
         drop(scans);
         self.scan_finished.notify_all();
-        self.tell_watch(watch::Command::Unwatch {
-            id: library_folder_id,
-        });
+        self.disarm_watch(library_folder_id);
         if removed == 0 {
             return Err(Error::UnknownLibraryFolder(library_folder_id));
         }
@@ -545,17 +543,26 @@ impl Library {
                 self.arm_watch(library_folder_id, PathBuf::from(path));
             }
         } else {
-            self.tell_watch(watch::Command::Unwatch {
-                id: library_folder_id,
-            });
+            self.disarm_watch(library_folder_id);
         }
         (self.on_change)();
         Ok(())
     }
 
-    fn tell_watch(&self, command: watch::Command) {
-        if let Some(sender) = self.watch_tx.lock().unwrap().as_ref() {
-            let _ = sender.send(command);
+    /// Stops watching a folder, and waits until that has happened. A file
+    /// removed afterwards stays in the index until a scan is asked for.
+    /// The wait gives up after a few seconds so a stuck watcher cannot hold
+    /// the caller.
+    fn disarm_watch(&self, id: i64) {
+        let (ack, done) = mpsc::channel();
+        let sent = self
+            .watch_tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sender| sender.send(watch::Command::Unwatch { id, ack }).is_ok());
+        if sent {
+            let _ = done.recv_timeout(Duration::from_secs(5));
         }
     }
 

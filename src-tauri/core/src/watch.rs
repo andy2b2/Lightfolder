@@ -33,8 +33,11 @@ pub(super) enum Command {
         path: PathBuf,
         ack: Sender<()>,
     },
+    /// `ack` is answered once the folder is no longer watched, so a file
+    /// removed after that is not treated as a change to the library.
     Unwatch {
         id: i64,
+        ack: Sender<()>,
     },
     Shutdown,
 }
@@ -198,10 +201,11 @@ fn apply(watcher: &mut RecommendedWatcher, watched: &mut HashMap<i64, Watched>, 
             );
             let _ = ack.send(());
         }
-        Command::Unwatch { id } => {
+        Command::Unwatch { id, ack } => {
             if let Some(folder) = watched.remove(&id) {
                 let _ = watcher.unwatch(&folder.path);
             }
+            let _ = ack.send(());
         }
         Command::Shutdown => {}
     }
