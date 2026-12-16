@@ -230,6 +230,150 @@ function sortItems(items: FakeItem[], sort: Sort) {
   if (sort.descending) items.reverse();
 }
 
+/**
+ * A stand-in for the core's name search. Substring, case, and word order
+ * only: the real ranking, including typos and accents, is tested in Rust.
+ * Folders come first. A folder that only holds other folders is named from
+ * the path of a folder inside it, as the tree shows it.
+ */
+function searchNames(
+  library: Library,
+  items: FakeItem[],
+  query: string,
+  showHidden: boolean,
+) {
+  const text = query.trim().toLowerCase();
+  const words = text.split(/\s+/).filter((word) => word !== "");
+  if (words.length === 0) return [];
+  const score = (name: string) => {
+    const folded = name.toLowerCase();
+    if (folded === text) return 900;
+    if (words.length === 1) {
+      const word = words[0];
+      if (folded.startsWith(word)) return 800;
+      if (folded.split(/[^a-z0-9]+/).includes(word)) return 700;
+      if (folded.includes(word)) return 500;
+      return null;
+    }
+    return words.every((word) => folded.includes(word)) ? 400 : null;
+  };
+  type Hit = {
+    kind: "folder" | "file";
+    id: number;
+    name: string;
+    place: string;
+    folderId: number;
+    libraryFolderId: number;
+    relPath: string;
+    jumpFolderId: number | null;
+    score: number;
+  };
+  const hits: Hit[] = [];
+  for (const libraryFolder of library.libraryFolders) {
+    const visible = libraryFolder.folders.filter((folder) => showHidden || folder.hidden !== true);
+    const covered = (rel: string) =>
+      libraryFolder.folders.some(
+        (folder) =>
+          folder.hidden === true &&
+          !showHidden &&
+          (folder.relPath === "" ||
+            rel === folder.relPath ||
+            rel.startsWith(`${folder.relPath}/`)),
+      );
+    const known = new Set(visible.map((folder) => folder.relPath));
+    const rows: { rel: string; id: number | null }[] = visible
+      .filter((folder) => !covered(folder.relPath))
+      .map((folder) => ({ rel: folder.relPath, id: folder.id }));
+    for (const folder of visible) {
+      const parts = folder.relPath.split("/").filter((part) => part !== "");
+      for (let depth = 1; depth < parts.length; depth++) {
+        const rel = parts.slice(0, depth).join("/");
+        if (!known.has(rel) && !covered(rel)) {
+          known.add(rel);
+          rows.push({ rel, id: null });
+        }
+      }
+    }
+    if (!known.has("") && visible.length > 0 && !covered("")) {
+      rows.push({ rel: "", id: null });
+    }
+    const jumpFor = (rel: string) => {
+      const children = visible
+        .filter(
+          (folder) =>
+            !covered(folder.relPath) &&
+            (rel === "" || folder.relPath === rel || folder.relPath.startsWith(`${rel}/`)),
+        )
+        .sort((a, b) => a.relPath.localeCompare(b.relPath));
+      return children[0]?.id ?? null;
+    };
+    for (const row of rows) {
+      const name =
+        row.rel === "" ? libraryFolder.name : (row.rel.split("/").pop() ?? libraryFolder.name);
+      const ranked = score(name);
+      const jumpFolderId = row.id ?? jumpFor(row.rel);
+      if (ranked === null || jumpFolderId === null) continue;
+      const place =
+        row.rel === ""
+          ? ""
+          : [libraryFolder.name, ...row.rel.split("/").slice(0, -1).filter((part) => part !== "")]
+              .join(" / ");
+      hits.push({
+        kind: "folder",
+        id: row.id ?? jumpFolderId,
+        name,
+        place,
+        folderId: jumpFolderId,
+        libraryFolderId: libraryFolder.id,
+        relPath: row.rel,
+        jumpFolderId,
+        score: ranked,
+      });
+    }
+  }
+  const folders = hits
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name) || a.id - b.id)
+    .slice(0, 12)
+    .map(withoutScore);
+  const files = items
+    .filter((item) => {
+      if (!showHidden && item.hidden === true) return false;
+      const ranked = score(item.name);
+      return ranked !== null;
+    })
+    .map((item) => {
+      const libraryFolder = library.libraryFolders.find((entry) =>
+        entry.folders.some((folder) => folder.id === item.folderId),
+      );
+      const folder = libraryFolder?.folders.find((entry) => entry.id === item.folderId);
+      const rel = folder?.relPath ?? "";
+      const place = libraryFolder
+        ? [libraryFolder.name, ...rel.split("/").filter((part) => part !== "")].join(" / ")
+        : "";
+      return {
+        kind: "file" as const,
+        id: item.id,
+        name: item.name,
+        place,
+        folderId: item.folderId,
+        libraryFolderId: libraryFolder?.id ?? 0,
+        relPath: rel,
+        jumpFolderId: item.folderId,
+        score: score(item.name) ?? 0,
+      };
+    })
+    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name) || a.id - b.id)
+    .slice(0, 12)
+    .map(withoutScore);
+  return [...folders, ...files];
+}
+
+function withoutScore<Hit extends { score: number }>(hit: Hit): Omit<Hit, "score"> {
+  const { score, ...rest } = hit;
+  void score;
+  return rest;
+}
+
 /** The same bytes `decodeContinuous` reads. */
 function encodeContinuous(runs: { folderId: number; ids: number[] }[]): ArrayBuffer {
   const itemCount = runs.reduce((sum, run) => sum + run.ids.length, 0);
@@ -358,6 +502,10 @@ export function fakeCore(library: Library): FakeCore {
           });
           sortItems(inView, sort);
           return new Uint32Array(inView.map((item) => item.id)).buffer;
+        }
+        case "search_names": {
+          const { query, showHidden } = args as { query?: string; showHidden?: boolean };
+          return searchNames(core.library, currentItems(), query ?? "", showHidden === true);
         }
         case "get_filter_facts": {
           const { filter } = args as {

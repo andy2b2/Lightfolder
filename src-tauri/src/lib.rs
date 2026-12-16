@@ -130,6 +130,7 @@ pub fn run() {
             commands::get_view_items,
             commands::get_continuous_items,
             commands::get_filter_facts,
+            commands::search_names,
             commands::get_item_details,
             commands::request_thumbnails,
             commands::toast_thumbnail,

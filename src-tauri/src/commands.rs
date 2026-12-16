@@ -16,6 +16,7 @@ use lightfolder_core::metadata::ItemProperties;
 use lightfolder_core::moves::{self, MoveDone, MovePreview};
 use lightfolder_core::pace::BackgroundLimits;
 use lightfolder_core::rotate::{RotatePreview, Turn};
+use lightfolder_core::search::NameHit;
 use lightfolder_core::thumbs::{Film, ThumbInfo};
 use lightfolder_core::views::{
     Filter, FilterFacts, ItemDetails, Sort, View, continuous_item_bytes,
@@ -787,6 +788,19 @@ pub fn get_continuous_items(
     Ok(Response::new(
         continuous_item_bytes(&sections).map_err(|error| error.to_string())?,
     ))
+}
+
+/// Folders and files whose names match `query`. Reads the index only.
+/// Nothing on disk is opened, so an online-only file is not downloaded.
+#[tauri::command(async)]
+pub fn search_names(
+    state: State<'_, AppState>,
+    query: String,
+    show_hidden: bool,
+) -> Result<Vec<NameHit>, String> {
+    library(&state)?
+        .search_names(&query, show_hidden)
+        .map_err(|error| error.to_string())
 }
 
 /// The kinds present, and the smallest and largest file, for the top bar.

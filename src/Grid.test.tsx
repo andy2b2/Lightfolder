@@ -359,15 +359,15 @@ test("the top bar filters narrow what the grid asks for", async () => {
     expect(last.filter.orientation).toBe("landscape");
   });
 
-  fireEvent.change(screen.getByRole("searchbox", { name: "Filename" }), {
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), {
     target: { value: "IMG_0002" },
   });
-  await waitFor(() => {
-    const last = callsTo(core, "get_continuous_items").at(-1)![1] as {
-      filter: { filename: string };
-    };
-    expect(last.filter.filename).toBe("IMG_0002");
-  });
+  await waitFor(() => expect(callsTo(core, "search_names").length).toBeGreaterThan(0));
+  const asked = callsTo(core, "get_continuous_items").at(-1)![1] as {
+    filter: { filename: string };
+  };
+  // The search finds a file and jumps to it. It does not hide the rest.
+  expect(asked.filter.filename).toBe("");
 
   fireEvent.change(screen.getByRole("slider", { name: "Smallest size" }), {
     target: { value: "400" },

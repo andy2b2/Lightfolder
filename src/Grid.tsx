@@ -91,6 +91,8 @@ export interface GridJump {
   token: number;
   /** The folder to put at the top, or null to go back to the top of the library. */
   folderId: number | null;
+  /** When set, scroll this photo or video into view instead of only its folder. */
+  itemId?: number | null;
 }
 
 interface GridProps {
@@ -289,7 +291,10 @@ export default function Grid({
     laidOut.current = { viewKey, layout, ids };
     if (jump.token !== appliedJump.current) {
       appliedJump.current = jump.token;
-      if (jump.folderId === null) scrollTo(0);
+      const itemIndex = jump.itemId == null ? -1 : ids.indexOf(jump.itemId);
+      if (itemIndex >= 0) {
+        scrollTo(sectionTopToReveal(layout, itemIndex, 0, size.height));
+      } else if (jump.folderId === null) scrollTo(0);
       else {
         const place = folderOffset(layout, jump.folderId);
         if (place !== null) scrollTo(place);
