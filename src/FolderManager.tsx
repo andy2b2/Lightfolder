@@ -180,9 +180,11 @@ function StatusIcon({ glance }: { glance: Glance }) {
 
 /**
  * The list of every folder that was added, and the folders inside each one.
- * The left pane is that tree. The right pane is the selected folder:
- * Scan once, Watch always, Rescan now, and Remove. The list on the left
- * of the main window is navigation.
+ * The left pane is that tree. Clicking a row selects that folder. The
+ * include box is only the box. The right pane is the selected folder:
+ * Scan once, Watch always, Rescan now, and Remove. Those choices belong
+ * to the folder that was added, even when a folder inside it is selected.
+ * The list on the left of the main window is navigation.
  */
 export default function FolderManager({
   folders,
@@ -200,7 +202,8 @@ export default function FolderManager({
 }: FolderManagerProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const focused = useRef(false);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  // `relPath` is empty when the added folder itself is the selected row.
+  const [picked, setPicked] = useState<{ id: number; relPath: string } | null>(null);
 
   useEffect(() => {
     if (!focused.current) {
@@ -217,7 +220,8 @@ export default function FolderManager({
   const watching = folders.filter(watched).length;
   const addedOnce = folders.length - watching;
   const selected =
-    folders.find((folder) => folder.id === selectedId) ?? folders[0] ?? null;
+    folders.find((folder) => folder.id === picked?.id) ?? folders[0] ?? null;
+  const pickedRel = selected && picked?.id === selected.id ? picked.relPath : "";
 
   return (
     <div className="dialog-backdrop">
@@ -261,26 +265,27 @@ export default function FolderManager({
               <ul className="manager-list" aria-label="Folders you added">
                 {folders.map((folder) => {
                   const glance = glanceOf(folder);
-                  const isSelected = selected?.id === folder.id;
+                  const isThis = selected?.id === folder.id;
+                  const rootChosen = isThis && pickedRel === "";
                   return (
                     <li
                       key={folder.id}
                       className="manager-root"
                       aria-label={`${folder.name}, ${GLANCE_LABEL[glance]}`}
-                      aria-current={isSelected ? "true" : undefined}
+                      aria-current={rootChosen ? "true" : undefined}
                       tabIndex={0}
-                      onClick={() => setSelectedId(folder.id)}
+                      onClick={() => setPicked({ id: folder.id, relPath: "" })}
                       onKeyDown={(event) => {
                         if (event.target !== event.currentTarget) return;
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          setSelectedId(folder.id);
+                          setPicked({ id: folder.id, relPath: "" });
                         }
                       }}
                     >
                       <div
                         className={
-                          isSelected ? "manager-root-row is-selected" : "manager-root-row"
+                          rootChosen ? "manager-root-row is-selected" : "manager-root-row"
                         }
                       >
                         <span className="manager-status-icon" title={GLANCE_LABEL[glance]}>
@@ -302,6 +307,8 @@ export default function FolderManager({
                       {!folder.offline && (
                         <InclusionTree
                           folder={folder}
+                          selectedRelPath={isThis ? pickedRel : ""}
+                          onSelect={(relPath) => setPicked({ id: folder.id, relPath })}
                           onListChildren={onListChildren}
                           onSetIncluded={onSetIncluded}
                         />
@@ -314,6 +321,14 @@ export default function FolderManager({
             {selected && (
               <FolderActions
                 folder={selected}
+                inside={
+                  pickedRel === ""
+                    ? null
+                    : {
+                        name: nameFromRel(pickedRel),
+                        path: pathInside(selected, pickedRel),
+                      }
+                }
                 onSetWatch={onSetWatch}
                 onRescan={onRescan}
                 onRemove={onRemove}
@@ -341,11 +356,14 @@ export default function FolderManager({
 
 function FolderActions({
   folder,
+  inside,
   onSetWatch,
   onRescan,
   onRemove,
 }: {
   folder: LibraryFolder;
+  /** A folder inside `folder`. The choices below stay `folder`'s. */
+  inside: { name: string; path: string } | null;
   onSetWatch: (folder: LibraryFolder, watch: boolean) => void;
   onRescan: (folder: LibraryFolder) => void;
   onRemove: (folder: LibraryFolder) => void;
@@ -354,10 +372,15 @@ function FolderActions({
   const isWatched = watched(folder);
   return (
     <aside className="manager-side" role="region" aria-label="For the current folder">
-      <p className="manager-current-name">{folder.name}</p>
-      <p className="manager-path">{folder.path}</p>
+      <p className="manager-current-name">{inside ? inside.name : folder.name}</p>
+      <p className="manager-path">{inside ? inside.path : folder.path}</p>
+      {inside && (
+        <p className="manager-detail">
+          Scan once, Watch always, and Remove are for {folder.name}.
+        </p>
+      )}
       <fieldset className="manager-modes">
-        <legend>For the current folder</legend>
+        <legend>{inside ? `For ${folder.name}` : "For the current folder"}</legend>
         <div role="group" aria-label={`Setting for ${folder.name}`}>
           <label className="mode" title="Checked when you added it, and again only when you ask.">
             <input
@@ -403,7 +426,9 @@ function FolderActions({
         Rescan now
       </button>
       <div className="manager-status">
-        <p className="manager-glance">{GLANCE_LABEL[glance]}</p>
+        <p className="manager-glance">
+          {inside ? `${folder.name}: ${GLANCE_LABEL[glance]}` : GLANCE_LABEL[glance]}
+        </p>
         {detailsOf(folder).map((line) => (
           <p
             key={line.text}
@@ -423,6 +448,18 @@ function parentRel(relPath: string): string {
   return slash === -1 ? "" : relPath.slice(0, slash);
 }
 
+function nameFromRel(relPath: string): string {
+  const slash = relPath.lastIndexOf("/");
+  return slash === -1 ? relPath : relPath.slice(slash + 1);
+}
+
+/** The path on disk of a folder inside an added one. Names in `relPath` use "/". */
+function pathInside(folder: LibraryFolder, relPath: string): string {
+  const separator = folder.path.includes("\\") && !folder.path.includes("/") ? "\\" : "/";
+  const start = folder.path.endsWith(separator) ? folder.path : folder.path + separator;
+  return start + relPath.replaceAll("/", separator);
+}
+
 function IncludeBox({
   name,
   included,
@@ -440,15 +477,14 @@ function IncludeBox({
     if (box.current) box.current.indeterminate = partial;
   }, [partial]);
   return (
-    <label className={included ? "include-box" : "include-box left-out"}>
+    <label className="include-box" onClick={(event) => event.stopPropagation()}>
       <input
         ref={box}
         type="checkbox"
+        aria-label={name}
         checked={included && !partial}
         onChange={() => onChange(!included)}
       />
-      <FolderGlyph />
-      <span>{name}</span>
     </label>
   );
 }
@@ -459,10 +495,15 @@ function IncludeBox({
  */
 function InclusionTree({
   folder,
+  selectedRelPath,
+  onSelect,
   onListChildren,
   onSetIncluded,
 }: {
   folder: LibraryFolder;
+  /** Which folder inside this one is selected. Empty when none is. */
+  selectedRelPath: string;
+  onSelect: (relPath: string) => void;
   onListChildren: (folder: LibraryFolder, relPath: string) => Promise<ChildFolder[]>;
   onSetIncluded: (
     folder: LibraryFolder,
@@ -540,8 +581,10 @@ function InclusionTree({
         level={1}
         nodes={nodes}
         open={open}
+        selectedRelPath={selectedRelPath}
         onExpand={(relPath) => void onExpand(relPath)}
         onToggle={(relPath, included) => void onToggle(relPath, included)}
+        onSelect={onSelect}
       />
     </div>
   );
@@ -552,15 +595,19 @@ function InclusionLevel({
   level,
   nodes,
   open,
+  selectedRelPath,
   onExpand,
   onToggle,
+  onSelect,
 }: {
   relPath: string;
   level: number;
   nodes: Record<string, ChildFolder[] | "error">;
   open: Record<string, boolean>;
+  selectedRelPath: string;
   onExpand: (relPath: string) => void;
   onToggle: (relPath: string, included: boolean) => void;
+  onSelect: (relPath: string) => void;
 }) {
   const children = nodes[relPath];
   if (!children || children === "error") return null;
@@ -570,11 +617,32 @@ function InclusionLevel({
         const loaded = nodes[child.relPath];
         const leaf = Array.isArray(loaded) && loaded.length === 0;
         const expanded = open[child.relPath] === true;
+        const chosen = selectedRelPath === child.relPath;
         return (
-          <div key={child.relPath} role="treeitem" aria-level={level}>
+          <div
+            key={child.relPath}
+            role="treeitem"
+            aria-level={level}
+            aria-current={chosen ? "true" : undefined}
+          >
             <div
-              className="manager-tree-row"
+              className={chosen ? "manager-tree-row is-selected" : "manager-tree-row"}
               style={{ paddingLeft: (level - 1) * 16 }}
+              tabIndex={0}
+              onClick={(event) => {
+                event.stopPropagation();
+                const target = event.target as HTMLElement;
+                if (target.closest(".include-box")) return;
+                onSelect(child.relPath);
+              }}
+              onKeyDown={(event) => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onSelect(child.relPath);
+                }
+              }}
             >
               {leaf ? (
                 <span className="twist-spacer" />
@@ -595,6 +663,10 @@ function InclusionLevel({
                 partial={child.partial}
                 onChange={(included) => onToggle(child.relPath, included)}
               />
+              <span className={child.included ? "include-name" : "include-name left-out"}>
+                <FolderGlyph />
+                <span>{child.name}</span>
+              </span>
             </div>
             {expanded && loaded === "error" && (
               <p className="manager-detail warning" role="alert">
@@ -607,8 +679,10 @@ function InclusionLevel({
                 level={level + 1}
                 nodes={nodes}
                 open={open}
+                selectedRelPath={selectedRelPath}
                 onExpand={onExpand}
                 onToggle={onToggle}
+                onSelect={onSelect}
               />
             )}
           </div>
