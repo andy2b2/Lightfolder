@@ -925,6 +925,13 @@ fn a_file_that_cannot_be_read_is_tried_again_after_the_library_changes() {
         .unwrap()
         .modified()
         .unwrap();
+    // Adding the folder also watches it. About a second after a file is
+    // deleted, that watch takes the file out of the index, and a thumbnail
+    // is not reported for an item that has gone. This test wants the row
+    // kept and the file missing, so watching is stopped first, and that is
+    // waited for.
+    let library_folder = fixture.library.snapshot().unwrap().library_folders[0].id;
+    fixture.library.set_watch(library_folder, false).unwrap();
     fs::remove_file(fixture.path("a.jpg")).unwrap();
     let thumbnailer = fixture.thumbnailer(1, false);
 
