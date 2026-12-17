@@ -158,6 +158,9 @@ fn worker(
     walk: &Walk,
     found: SyncSender<ScannedFolder>,
 ) {
+    if pace.is_some() {
+        crate::pace::prefer_background();
+    }
     loop {
         let Pending { rel_path, file_id } = {
             let mut queue = walk.queue.lock().unwrap();

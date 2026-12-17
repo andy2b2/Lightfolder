@@ -143,12 +143,51 @@ function nearestTileSize(size: number): number {
   return Math.min(largest, Math.max(smallest, stepped));
 }
 
+/**
+ * The count of files read, kept out of the window's own state. The window
+ * only hears when that count means the date order may have changed, which
+ * is every couple of seconds, not on every progress report.
+ */
+function DetailsClock({ onVersion }: { onVersion: (version: number) => void }) {
+  const { version } = useDetailsProgress();
+  useEffect(() => {
+    onVersion(version);
+  }, [version, onVersion]);
+  return null;
+}
+
+/** The status lines. They redraw on their own, so the grid does not. */
+function WorkStatus() {
+  const details = useDetailsProgress();
+  const thumbnailProgress = useThumbnailProgress();
+  return (
+    <>
+      {details.progress && (
+        <span>
+          Reading details {details.progress.done.toLocaleString("en-US")} of{" "}
+          {details.progress.total.toLocaleString("en-US")}
+          {details.progress.left && `, ${details.progress.left}`}
+        </span>
+      )}
+      {thumbnailProgress && (
+        <span>
+          Making thumbnails {thumbnailProgress.done.toLocaleString("en-US")} of{" "}
+          {thumbnailProgress.total.toLocaleString("en-US")}
+          {thumbnailProgress.left && `, ${thumbnailProgress.left}`}
+        </span>
+      )}
+    </>
+  );
+}
+
 function Window({ saved }: { saved: Settings }) {
   const appInfo = useAppInfo();
-  const details = useDetailsProgress();
+  const [detailsVersion, setDetailsVersion] = useState(0);
+  const onDetailsVersion = useCallback((version: number) => {
+    setDetailsVersion((current) => (current === version ? current : version));
+  }, []);
   // Folders are listed by date, and dates change as files are read.
-  const { library, error, changes } = useLibrary(details.version);
-  const thumbnailProgress = useThumbnailProgress();
+  const { library, error, changes } = useLibrary(detailsVersion);
   const { toast, dismiss } = useNewPhotoToast();
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState<SaveProgress | null>(null);
@@ -266,7 +305,7 @@ function Window({ saved }: { saved: Settings }) {
     sort,
     library === null ? null : changes,
     // Dates change as files are read, and with them the order by date.
-    sort.by === "date" ? details.version : 0,
+    sort.by === "date" ? detailsVersion : 0,
     showHidden,
     filter,
   );
@@ -574,7 +613,9 @@ function Window({ saved }: { saved: Settings }) {
     viewId !== null && ordered !== null ? ordered.ids.indexOf(viewId) : -1;
 
   return (
-    <div className="app">
+    <>
+      <DetailsClock onVersion={onDetailsVersion} />
+      <div className="app">
       <header className="toolbar">
         <button
           type="button"
@@ -919,7 +960,7 @@ function Window({ saved }: { saved: Settings }) {
         {propertiesShown && (
           <PropertiesPanel
             selection={selection}
-            detailsVersion={details.version}
+            detailsVersion={detailsVersion}
           />
         )}
       </div>
@@ -942,20 +983,7 @@ function Window({ saved }: { saved: Settings }) {
             ? `Scanning… ${countOf(filesFoundSoFar, "file", "files")} found`
             : ""}
         </span>
-        {details.progress && (
-          <span>
-            Reading details {details.progress.done.toLocaleString("en-US")} of{" "}
-            {details.progress.total.toLocaleString("en-US")}
-            {details.progress.left && `, ${details.progress.left}`}
-          </span>
-        )}
-        {thumbnailProgress && (
-          <span>
-            Making thumbnails {thumbnailProgress.done.toLocaleString("en-US")}{" "}
-            of {thumbnailProgress.total.toLocaleString("en-US")}
-            {thumbnailProgress.left && `, ${thumbnailProgress.left}`}
-          </span>
-        )}
+        <WorkStatus />
         <div className="size-control">
           <svg
             className="size-icon"
@@ -1112,6 +1140,7 @@ function Window({ saved }: { saved: Settings }) {
       {settingsShown && <SettingsDialog onClose={onCloseSettings} />}
       {aboutShown && <AboutDialog appInfo={appInfo} onClose={onCloseAbout} />}
     </div>
+    </>
   );
 }
 

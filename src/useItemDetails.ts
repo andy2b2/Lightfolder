@@ -150,6 +150,7 @@ class DetailsFetcher {
   private wanted: { view: Uint32Array; range: ItemRange } | null = null;
   /** Whether videos on screen with no length should be asked about again. */
   private lengthsMayHaveArrived = false;
+  private againTimer: ReturnType<typeof setTimeout> | null = null;
   private asking = false;
   private arrived = 0;
   private listeners = new Set<() => void>();
@@ -178,13 +179,21 @@ class DetailsFetcher {
   listen(): () => void {
     const again = () => {
       this.lengthsMayHaveArrived = true;
-      this.ask();
+      // Progress arrives several times a second while the backlog runs.
+      // Asking again on each one would keep a request in flight during a scroll.
+      if (this.againTimer !== null) return;
+      this.againTimer = setTimeout(() => {
+        this.againTimer = null;
+        this.ask();
+      }, 400);
     };
     const stopDetails = onDetailsProgress(again);
     const stopThumbnails = onThumbnailsChanged(again);
     return () => {
       stopDetails();
       stopThumbnails();
+      if (this.againTimer !== null) clearTimeout(this.againTimer);
+      this.againTimer = null;
     };
   }
 

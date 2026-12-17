@@ -232,6 +232,8 @@ export interface BackgroundLimits {
   maxProcessors: number;
   minMemoryMb: number;
   maxMemoryMb: number;
+  /** The processor and memory caps are off. The sliders stay as they were. */
+  unlimited: boolean;
 }
 
 /** The allowance thumbnail making, scans, and reading details share. */

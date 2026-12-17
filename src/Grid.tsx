@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -49,7 +50,9 @@ import {
 import StarBadge from "./StarBadge";
 import { useElementSize } from "./useElementSize";
 import { starItems, useItemDetails } from "./useItemDetails";
+import { noteGridRender } from "./gridRenders";
 import { useThumbnails } from "./useThumbnails";
+import { noteGridScroll } from "./useView";
 import { itemMenuItems } from "./itemMenu";
 import TileMenu from "./TileMenu";
 
@@ -226,6 +229,9 @@ export default function Grid({
   onExport,
   changedFolders = NO_CHANGED_FOLDERS,
 }: GridProps) {
+  useEffect(() => {
+    noteGridRender();
+  });
   const scroller = useRef<HTMLDivElement>(null);
   // A press on a photo that is already one of several selected. The group
   // stays until the press ends, so a drag can move all of them. A click
@@ -676,6 +682,7 @@ export default function Grid({
         tabIndex={0}
         inert={hold}
         onScroll={(event) => {
+          noteGridScroll();
           // Straight away, not when React next gets round to it: the new
           // tiles must be in place before this frame is drawn.
           const next = event.currentTarget.scrollTop;

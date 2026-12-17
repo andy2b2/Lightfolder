@@ -1704,3 +1704,205 @@ fn a_chosen_frame_of_a_local_video_is_that_moment() {
     );
     thumbnailer.shutdown();
 }
+
+fn wait_until_opened(disk: &TestDisk) -> Vec<String> {
+    let start = std::time::Instant::now();
+    loop {
+        let opened = disk.opened();
+        if !opened.is_empty() {
+            return opened;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "a file was not opened"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_scroll_drops_a_tile_that_has_not_been_started() {
+    let fixture = Fixture::new(&[
+        ("a.jpg", picture(8, 8, [1, 2, 3])),
+        ("b.jpg", picture(8, 8, [4, 5, 6])),
+        ("c.jpg", picture(8, 8, [7, 8, 9])),
+    ]);
+    let a = fixture.id("a.jpg");
+    let b = fixture.id("b.jpg");
+    let c = fixture.id("c.jpg");
+    fixture.disk.hold();
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer.request(&[a, b], &[], None).unwrap();
+    assert_eq!(wait_until_opened(&fixture.disk), ["a.jpg"]);
+    thumbnailer.request(&[c], &[], None).unwrap();
+    fixture.disk.release();
+    thumbnailer.wait_until_idle();
+    assert_eq!(fixture.disk.opened(), ["a.jpg", "c.jpg"]);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn a_tile_on_screen_is_opened_before_the_next_backlog_file() {
+    let files: Vec<(&str, Vec<u8>)> = ["a", "b", "c", "d", "e", "f"]
+        .into_iter()
+        .map(|name| {
+            (
+                match name {
+                    "a" => "a.jpg",
+                    "b" => "b.jpg",
+                    "c" => "c.jpg",
+                    "d" => "d.jpg",
+                    "e" => "e.jpg",
+                    _ => "f.jpg",
+                },
+                picture(8, 8, [1, 2, 3]),
+            )
+        })
+        .collect();
+    let fixture = Fixture::new(&files);
+    fixture.disk.hold();
+    let thumbnailer = fixture.thumbnailer(1, true);
+    let opened = wait_until_opened(&fixture.disk);
+    assert_eq!(opened.len(), 1);
+    let wanted = ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg"]
+        .into_iter()
+        .find(|name| *name != opened[0])
+        .unwrap();
+    thumbnailer
+        .request(&[fixture.id(wanted)], &[], None)
+        .unwrap();
+    fixture.disk.release();
+    let start = std::time::Instant::now();
+    let next = loop {
+        let opened = fixture.disk.opened();
+        if opened.len() >= 2 {
+            break opened;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(next[1], wanted);
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn asking_for_the_screen_stays_quick_in_a_huge_library() {
+    let fixture = Fixture::new(&[("held.jpg", picture(8, 8, [1, 2, 3]))]);
+    let folder_id: i64 = fixture
+        .library
+        .index
+        .read(|connection| {
+            connection.query_row(
+                "SELECT folder_id FROM items WHERE name = 'held.jpg'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    fixture
+        .library
+        .index
+        .write(move |connection| {
+            let mut insert = connection.prepare(
+                "INSERT INTO items (folder_id, name, kind, size, modified_ns)
+                 VALUES (?1, ?2, 0, 100, 1)",
+            )?;
+            for number in 0..120_000 {
+                insert.execute(rusqlite::params![folder_id, format!("extra-{number}.jpg")])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let ids: Vec<u32> = fixture
+        .library
+        .index
+        .read(|connection| {
+            let mut statement = connection
+                .prepare("SELECT id FROM items WHERE name != 'held.jpg' ORDER BY id LIMIT 40")?;
+            let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(u32::try_from(row?).unwrap());
+            }
+            Ok(ids)
+        })
+        .unwrap();
+    assert_eq!(ids.len(), 40);
+
+    fixture.disk.hold();
+    let thumbnailer = fixture.thumbnailer(1, false);
+    thumbnailer
+        .request(&[fixture.id("held.jpg")], &[], None)
+        .unwrap();
+    wait_until_opened(&fixture.disk);
+
+    let start = std::time::Instant::now();
+    let answer = thumbnailer.request(&ids, &[], None).unwrap();
+    let took = start.elapsed();
+    assert_eq!(answer.len(), 40);
+    assert!(
+        took < Duration::from_millis(750),
+        "a screenful took {took:?}"
+    );
+    fixture.disk.release();
+    thumbnailer.shutdown();
+}
+
+#[test]
+fn no_limits_lets_background_thumbnails_run_together() {
+    let pace = crate::pace::Pace::gentle();
+    if pace.max_processors() < 2 {
+        return;
+    }
+    pace.set_processors(1);
+    pace.set_unlimited(true);
+    let files: Vec<(&str, Vec<u8>)> = ["a", "b", "c", "d"]
+        .into_iter()
+        .map(|name| {
+            (
+                match name {
+                    "a" => "a.jpg",
+                    "b" => "b.jpg",
+                    "c" => "c.jpg",
+                    _ => "d.jpg",
+                },
+                picture(8, 8, [9, 8, 7]),
+            )
+        })
+        .collect();
+    let fixture = Fixture::new(&files);
+    fixture.disk.hold();
+    let events = fixture.events.clone();
+    let thumbnailer = Thumbnailer::open(
+        fixture.library.clone(),
+        &fixture.folder.path().join("thumbs.db"),
+        std::sync::Arc::new(move |event| events.lock().unwrap().push(event)),
+        ThumbnailerOptions {
+            workers: 1,
+            tile_workers: 0,
+            background: true,
+            video: None,
+            disk: fixture.disk.clone(),
+            replan_after: Duration::ZERO,
+            recheck_after: Duration::ZERO,
+            picture_limits: None,
+            pace: Some(pace),
+        },
+    )
+    .unwrap();
+    let start = std::time::Instant::now();
+    let opened = loop {
+        let opened = fixture.disk.opened();
+        if opened.len() >= 2 {
+            break opened;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "only opened {opened:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(opened.len() >= 2, "{opened:?}");
+    fixture.disk.release();
+    thumbnailer.shutdown();
+}

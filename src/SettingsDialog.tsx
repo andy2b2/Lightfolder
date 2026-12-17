@@ -13,6 +13,7 @@ const USUAL: BackgroundLimits = {
   maxProcessors: 8,
   minMemoryMb: 256,
   maxMemoryMb: 2048,
+  unlimited: false,
 };
 
 function memoryLabel(mb: number): string {
@@ -69,6 +70,7 @@ export default function SettingsDialog({ onClose }: SettingsDialogProps) {
                 max={Math.max(1, limits.maxProcessors)}
                 step={1}
                 value={limits.processors}
+                disabled={limits.unlimited}
                 onChange={(event) => {
                   const processors = Number(event.target.value);
                   setLimits({ ...limits, processors });
@@ -86,6 +88,7 @@ export default function SettingsDialog({ onClose }: SettingsDialogProps) {
                 max={Math.max(limits.minMemoryMb, limits.maxMemoryMb)}
                 step={64}
                 value={limits.memoryMb}
+                disabled={limits.unlimited}
                 onChange={(event) => {
                   const memoryMb = Number(event.target.value);
                   setLimits({ ...limits, memoryMb });
@@ -94,9 +97,26 @@ export default function SettingsDialog({ onClose }: SettingsDialogProps) {
               />
               <span className="limit-value">{memoryLabel(limits.memoryMb)}</span>
             </div>
+            <label className="limit-check">
+              <input
+                type="checkbox"
+                checked={limits.unlimited}
+                onChange={(event) => {
+                  const unlimited = event.target.checked;
+                  setLimits({ ...limits, unlimited });
+                  remember("workUnlimited", unlimited);
+                }}
+              />
+              No limits
+            </label>
           </>
         )}
-        <p>Thumbnails, scans, and details use these.</p>
+        <p>
+          {limits?.unlimited
+            ? "Indexing and thumbnails use the whole computer."
+            : "Thumbnails, scans, and details use these."}
+        </p>
+        <p>Photos on screen still go first.</p>
         <p>Photos and videos are not changed.</p>
         <div className="dialog-buttons">
           <button type="button" ref={closeButton} onClick={onClose}>

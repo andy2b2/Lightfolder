@@ -16,6 +16,7 @@ import App from "./App";
 import { turnOffBrowserLeftovers } from "./browserLeftovers";
 import { OPEN_FILTER, type Library } from "./core";
 import { endDrag } from "./dragging";
+import { gridRenderCount } from "./gridRenders";
 import { callsTo, fakeCore, type FakeCore } from "./testing/fakeCore";
 
 /** A date in the given year, for the folder list to group by. */
@@ -1223,6 +1224,37 @@ test("a moving picture that goes online only stops playing and keeps its still t
     expect(imageOf(online)).toHaveAttribute("src", "thumb://localhost/4?v=1");
   } finally {
     vi.useRealTimers();
+  }
+});
+
+test("progress while the backlog runs does not redraw the grid", async () => {
+  await openSkiing();
+  const frozen = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(frozen);
+  try {
+    await emit("details-progress", { done: 100, total: 50_000 });
+    expect(
+      await screen.findByText("Reading details 100 of 50,000"),
+    ).toBeInTheDocument();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    const drawn = gridRenderCount();
+
+    for (let step = 1; step <= 20; step += 1) {
+      await emit("thumbnail-progress", { done: step * 100, total: 50_000 });
+      await emit("details-progress", { done: 100 + step, total: 50_000 });
+    }
+
+    expect(
+      await screen.findByText("Making thumbnails 2,000 of 50,000"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Reading details 120 of 50,000")).toBeInTheDocument();
+    // Twenty reports must not redraw the grid once each. A few extra draws
+    // can be the date-order refresh from the first report landing late.
+    expect(gridRenderCount() - drawn).toBeLessThan(5);
+  } finally {
+    now.mockRestore();
   }
 });
 

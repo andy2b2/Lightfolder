@@ -35,6 +35,8 @@ export interface Settings {
   workProcessors: number | null;
   /** How much memory one picture may use, in megabytes. `null` until chosen. */
   workMemoryMb: number | null;
+  /** Background work ignores the processor and memory caps. */
+  workUnlimited: boolean;
 }
 
 export const NOTHING_REMEMBERED: Settings = {
@@ -50,6 +52,7 @@ export const NOTHING_REMEMBERED: Settings = {
   seenFolders: null,
   workProcessors: null,
   workMemoryMb: null,
+  workUnlimited: false,
 };
 
 /** A change is written this long after the last one, not on every step. */
@@ -78,6 +81,7 @@ export function readSettings(saved: Record<string, string>): Settings {
   const seenFolders = read("seenFolders");
   const workProcessors = read("workProcessors");
   const workMemoryMb = read("workMemoryMb");
+  const workUnlimited = read("workUnlimited");
   return {
     tileSize:
       typeof tileSize === "number" && Number.isFinite(tileSize)
@@ -98,6 +102,7 @@ export function readSettings(saved: Record<string, string>): Settings {
     seenFolders: readSeenFolders(seenFolders),
     workProcessors: readCount(workProcessors),
     workMemoryMb: readCount(workMemoryMb),
+    workUnlimited: workUnlimited === true,
   };
 }
 
