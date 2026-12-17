@@ -1407,6 +1407,5 @@ mod tests {
             done.sentence
         );
         assert!(sample.family.join("a.jpg").is_file());
-        let _ = mode;
     }
 }
