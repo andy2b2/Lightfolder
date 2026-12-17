@@ -99,7 +99,10 @@ function noteSettled(askedAt: number) {
  *
  * The previous list stays in place until the new one arrives, and is kept
  * as the very same object when nothing in it changed, so the grid does not
- * redo work during a scan of some other folder. A list that changed nothing
+ * redo work during a scan of some other folder. A new sort or filter is
+ * shown as soon as it arrives. A refresh of the same list waits until a
+ * scroll has settled, so dates read in the background do not jump the
+ * window. A list that changed nothing
  * is still reported through `onViewSettled`, so a deletion can stop hiding
  * items once a list asked for after it has arrived. The window, not this
  * list, decides which folder comes first.
@@ -114,6 +117,7 @@ export function useView(
   const [state, setState] = useState<ViewState>({ loaded: null, error: null });
   const key = continuousKey(sort, showHidden, filter);
   const shown = useRef(false);
+  const shownKey = useRef<string | null>(null);
 
   useEffect(() => {
     if (libraryChanges === null) return;
@@ -122,15 +126,18 @@ export function useView(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deliver = (ids: Uint32Array, runs: FolderRun[]) => {
       if (stale) return;
-      // The first list has to appear at once. A later one, arriving while
-      // the grid is still moving, waits so the scroll does not jump.
-      const wait = shown.current ? SCROLL_SETTLE_MS - (Date.now() - lastScrollAt) : 0;
+      // A sort or a filter is what was just asked for, so it is shown at
+      // once. A refresh of the same list, arriving while the grid is still
+      // moving, waits so newly read dates do not jump the scroll.
+      const sameList = shown.current && shownKey.current === key;
+      const wait = sameList ? SCROLL_SETTLE_MS - (Date.now() - lastScrollAt) : 0;
       if (wait > 0) {
         if (timer !== undefined) clearTimeout(timer);
         timer = setTimeout(() => deliver(ids, runs), wait);
         return;
       }
       shown.current = true;
+      shownKey.current = key;
       setState((previous) =>
         previous.loaded?.key === key &&
         sameItems(previous.loaded.ids, ids) &&
