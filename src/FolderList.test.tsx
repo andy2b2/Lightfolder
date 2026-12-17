@@ -815,3 +815,103 @@ test("a folder that only holds other folders can be deleted from disk", async ()
     relPath: "Trips",
   });
 });
+
+test("renaming a folder asks first, refuses an empty name, and keeps the folder's marks", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  const family = within(list).getByRole("button", { name: /^Family/ });
+
+  fireEvent.contextMenu(family, { button: 2, clientX: 40, clientY: 80 });
+  const menu = screen.getByRole("menu", { name: "For this folder" });
+  expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+    expect.stringMatching(/^Show in /),
+    "Rename",
+    "Hide",
+    "Delete folder from disk",
+  ]);
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename" }));
+
+  const dialog = await screen.findByRole("dialog", { name: "Rename folder?" });
+  const field = within(dialog).getByRole("textbox", { name: "New folder name" });
+  expect(field).toHaveValue("Family");
+  fireEvent.change(field, { target: { value: "  " } });
+  await waitFor(() => expect(dialog).toHaveTextContent("The name is empty."));
+  expect(within(dialog).getByRole("button", { name: "Rename" })).toBeDisabled();
+  expect(callsTo(core, "commit_rename_folder")).toHaveLength(0);
+
+  fireEvent.change(field, { target: { value: "Kin" } });
+  await waitFor(() => expect(dialog).toHaveTextContent('Rename "Family" to "Kin".'));
+  expect(within(dialog).getByRole("button", { name: "Rename" })).toBeEnabled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+  await waitFor(() => expect(callsTo(core, "commit_rename_folder")).toHaveLength(1));
+  expect(callsTo(core, "commit_rename_folder")[0][1]).toEqual({ folderId: 14, name: "Kin" });
+  expect(callsTo(core, "rescan_library_folder")).toHaveLength(0);
+  expect(await screen.findByText('Renamed "Family" to "Kin".')).toBeInTheDocument();
+});
+
+test("F2 on a folder row opens rename, and Escape closes it without renaming", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  fireEvent.keyDown(within(list).getByRole("button", { name: /^Family/ }), { key: "F2" });
+  const dialog = await screen.findByRole("dialog", { name: "Rename folder?" });
+  fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(callsTo(core, "commit_rename_folder")).toHaveLength(0);
+  expect(dialog).not.toBeInTheDocument();
+});
+
+test("a folder that only holds other folders can be renamed, and a closed row follows it", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  fireEvent.click(listing(list, "Tree"));
+  const trips = within(list).getByRole("button", { name: /Trips$/ });
+  fireEvent.click(trips);
+  fireEvent.contextMenu(trips, { button: 2, clientX: 30, clientY: 90 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+  const dialog = await screen.findByRole("dialog", { name: "Rename folder?" });
+  expect(callsTo(core, "preview_rename_folder")[0][1]).toEqual({
+    libraryFolderId: 1,
+    relPath: "Trips",
+    name: "Trips",
+  });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "New folder name" }), {
+    target: { value: "Journeys" },
+  });
+  await waitFor(() =>
+    expect(within(dialog).getByRole("button", { name: "Rename" })).toBeEnabled(),
+  );
+  fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+  await waitFor(() => expect(callsTo(core, "commit_rename_folder")).toHaveLength(1));
+  expect(callsTo(core, "commit_rename_folder")[0][1]).toEqual({
+    libraryFolderId: 1,
+    relPath: "Trips",
+    name: "Journeys",
+  });
+  await waitFor(() => {
+    const saved = callsTo(core, "remember_setting").filter(
+      ([, args]) => (args as { name: string }).name === "closedFolders",
+    );
+    const last = saved.at(-1)?.[1] as { value: string };
+    expect(JSON.parse(last.value)).toEqual(["1/Journeys"]);
+  });
+});
+
+test("a folder that cannot be renamed says so and is left as it is", async () => {
+  const core = fakeCore(library);
+  core.folderRenameBlocked = '"Family" is online only, so nothing was renamed and nothing was downloaded.';
+  render(<App />);
+  const list = await folderList();
+  fireEvent.contextMenu(within(list).getByRole("button", { name: /^Family/ }), {
+    button: 2,
+    clientX: 40,
+    clientY: 80,
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+  const dialog = await screen.findByRole("dialog", { name: "Rename folder?" });
+  await waitFor(() => expect(dialog).toHaveTextContent("nothing was downloaded"));
+  expect(within(dialog).getByRole("button", { name: "Rename" })).toBeDisabled();
+  expect(callsTo(core, "commit_rename_folder")).toHaveLength(0);
+});

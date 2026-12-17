@@ -11,6 +11,7 @@ pub mod delete;
 pub mod disk;
 pub mod duplicates;
 pub mod export;
+pub mod folder_rename;
 pub mod index;
 pub mod library;
 pub mod listing;

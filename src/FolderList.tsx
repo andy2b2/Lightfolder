@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -16,16 +17,20 @@ import {
   showFolderAt,
   type Folder,
   type FolderDeleteTarget,
+  type FolderRenameDone,
+  type FolderRenameTarget,
   type LibraryFolder,
   type View,
 } from "./core";
 import FolderDeleteDialog from "./FolderDeleteDialog";
+import FolderRenameDialog from "./FolderRenameDialog";
 import TileMenu, { type TileMenuItem } from "./TileMenu";
 import {
   folderTree,
   foldersByDate,
   rowsInView,
   scrollTopToReveal,
+  retargetClosedKeys,
   treeAncestorKeys,
   treeRows,
   withoutHiddenFolders,
@@ -125,6 +130,11 @@ interface FolderListProps {
   onNotice: (message: string) => void;
   /** Photos were dropped on a folder. */
   onDropItems?: (folderId: number, ids: number[]) => void;
+  /**
+   * Hands back the function that moves closed tree rows after a rename,
+   * so a rename from Folder manager uses the same list.
+   */
+  onRetargetReady?: (retarget: (done: FolderRenameDone) => void) => void;
   /** One folder was dropped on another, to merge them. */
   onMergeFolder?: (sourceFolderId: number, destFolderId: number) => void;
 }
@@ -159,15 +169,42 @@ export default memo(function FolderList({
   onNotice,
   onDropItems,
   onMergeFolder,
+  onRetargetReady,
 }: FolderListProps) {
   const [menu, setMenu] = useState<FolderMenuState | null>(null);
   /** The folder waiting for a yes before it is deleted from disk. */
   const [deleting, setDeleting] = useState<FolderDeleteTarget | null>(null);
+  /** The folder waiting for a new name. Nothing is renamed until Rename. */
+  const [renaming, setRenaming] = useState<{
+    target: FolderRenameTarget;
+    name: string;
+  } | null>(null);
   // Rows of the tree that have been closed. Everything starts open, the
   // first time.
   const [closed, setClosed] = useState<ReadonlySet<string>>(
     () => new Set(startClosed),
   );
+  const retargetClosed = useCallback(
+    (done: FolderRenameDone) => {
+      if (
+        !done.renamed ||
+        done.libraryFolderId == null ||
+        done.oldRel === "" ||
+        done.oldRel === done.newRel
+      ) {
+        return;
+      }
+      const next = new Set(
+        retargetClosedKeys([...closed], done.libraryFolderId, done.oldRel, done.newRel),
+      );
+      setClosed(next);
+      storeClosed(next, libraryFolders);
+    },
+    [closed, libraryFolders],
+  );
+  useEffect(() => {
+    onRetargetReady?.(retargetClosed);
+  }, [onRetargetReady, retargetClosed]);
 
   // Opening runs when the chosen photo changes, not when a branch is closed.
   // Closing the branch of the photo you are on has to stay closed.
@@ -253,8 +290,37 @@ export default memo(function FolderList({
     y: number,
   ) => setMenu({ folder: null, name, x, y, libraryFolderId, relPath });
 
+  const askRename = (target: FolderRenameTarget, name: string) => {
+    setRenaming({ target, name });
+  };
+  const onListKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key !== "F2" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const row = target.closest<HTMLElement>("[data-folder-name]");
+    if (!row) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const name = row.dataset.folderName ?? "";
+    if (row.dataset.folderId) {
+      askRename({ folderId: Number(row.dataset.folderId) }, name);
+      return;
+    }
+    if (row.dataset.libraryFolder) {
+      askRename(
+        {
+          libraryFolderId: Number(row.dataset.libraryFolder),
+          relPath: row.dataset.relPath ?? "",
+        },
+        name,
+      );
+    }
+  };
+
   return (
-    <nav className="folder-list" aria-label="Folders">
+    <nav className="folder-list" aria-label="Folders" onKeyDown={onListKeyDown}>
       <button
         type="button"
         className="folder all-photos"
@@ -327,9 +393,24 @@ export default memo(function FolderList({
               onHideFolder,
               onUnhide: (id) => onHideFolder(id, false),
               onDelete: setDeleting,
+              onRename: askRename,
             })}
             unavailable={null}
             onClose={() => setMenu(null)}
+          />,
+          document.body,
+        )}
+      {renaming &&
+        createPortal(
+          <FolderRenameDialog
+            target={renaming.target}
+            currentName={renaming.name}
+            onCancel={() => setRenaming(null)}
+            onDone={(done) => {
+              setRenaming(null);
+              retargetClosed(done);
+              onNotice(done.sentence);
+            }}
           />,
           document.body,
         )}
@@ -350,9 +431,9 @@ export default memo(function FolderList({
 });
 
 /**
- * Show, then Hide or Unhide, then Delete folder from disk. Delete is last
- * so it is not the first thing a click lands on. A folder that only holds
- * other folders has no hide of its own.
+ * Show, then Rename, then Hide or Unhide, then Delete folder from disk.
+ * Delete is last so it is not the first thing a click lands on. A folder
+ * that only holds other folders has no hide of its own.
  */
 function folderMenuItems(
   menu: FolderMenuState,
@@ -361,6 +442,7 @@ function folderMenuItems(
     onHideFolder: (folderId: number, hidden: boolean) => void;
     onUnhide: (folderId: number) => void;
     onDelete: (target: FolderDeleteTarget) => void;
+    onRename: (target: FolderRenameTarget, name: string) => void;
   },
 ): TileMenuItem[] {
   const folder = menu.folder;
@@ -373,6 +455,17 @@ function folderMenuItems(
       shown.catch((error: unknown) => actions.onNotice(String(error)));
     },
   };
+  const rename: TileMenuItem = {
+    label: "Rename",
+    onChoose: () => {
+      actions.onRename(
+        folder
+          ? { folderId: folder.id }
+          : { libraryFolderId: menu.libraryFolderId, relPath: menu.relPath },
+        menu.name,
+      );
+    },
+  };
   const remove: TileMenuItem = {
     label: "Delete folder from disk",
     onChoose: () => {
@@ -383,10 +476,11 @@ function folderMenuItems(
       );
     },
   };
-  if (folder === null) return [show, remove];
+  if (folder === null) return [show, rename, remove];
   if (folder.hidden === true) {
     return [
       show,
+      rename,
       {
         label: "Unhide",
         onChoose: () => actions.onUnhide(folder.id),
@@ -396,6 +490,7 @@ function folderMenuItems(
   }
   return [
     show,
+    rename,
     {
       label: "Hide",
       onChoose: () => actions.onHideFolder(folder.id, true),
@@ -594,6 +689,9 @@ function TreeRowContent({
         className="tree-row tree-branch"
         style={indent}
         title={node.path}
+        data-library-folder={libraryFolderId}
+        data-rel-path={relFromKey(libraryFolderId, node.key)}
+        data-folder-name={node.name}
         aria-expanded={expanded}
         onClick={() => onToggle(node.key)}
         onContextMenu={(event) => {
@@ -886,6 +984,8 @@ function FolderButton({
         draggable
         data-drag="folder"
         aria-current={open ? "true" : undefined}
+        data-folder-id={listed.folder.id}
+        data-folder-name={listed.name}
         data-changed={changed ? "true" : undefined}
         aria-description={
           changed

@@ -56,6 +56,8 @@ export interface FakeCore {
   copyProblem: string | null;
   /** Set so deleting a folder from disk is refused, with a sentence. */
   folderDeleteBlocked: string | null;
+  /** Set so renaming a folder is refused, with a sentence. */
+  folderRenameBlocked: string | null;
   /**
    * The items `commit_delete` says it removed. Null means every item that
    * was asked for. A shorter list is a delete that left some as they were.
@@ -410,6 +412,7 @@ export function fakeCore(library: Library): FakeCore {
     showInFolderProblem: null,
     copyProblem: null,
     folderDeleteBlocked: null,
+    folderRenameBlocked: null,
     deleteRemoved: null,
     settings: {},
     settingsProblem: null,
@@ -873,6 +876,85 @@ export function fakeCore(library: Library): FakeCore {
               'Deleted the folder "Family". It is in the Recycle Bin or Trash. Restore it from there to get it back. Undo will not bring it back.',
             removed: [],
           };
+        case "preview_rename_folder": {
+          const asked = args as { name?: string; folderId?: number; relPath?: string };
+          const typed = (asked.name ?? "").trim();
+          const current =
+            asked.folderId === 14
+              ? "Family"
+              : asked.relPath
+                ? (asked.relPath.split("/").pop() ?? "Pictures")
+                : "Pictures";
+          const path = `/Users/me/Pictures/${current}`;
+          if (core.folderRenameBlocked !== null) {
+            return {
+              sentence: core.folderRenameBlocked,
+              name: current,
+              path,
+              blocked: core.folderRenameBlocked,
+            };
+          }
+          if (typed === "") {
+            return {
+              sentence: "The name is empty.",
+              name: current,
+              path,
+              blocked: "The name is empty.",
+            };
+          }
+          if (typed.includes("/") || typed.includes("\\")) {
+            return {
+              sentence: "That name cannot be used.",
+              name: current,
+              path,
+              blocked: "That name cannot be used.",
+            };
+          }
+          if (typed === current) {
+            return {
+              sentence: "That is already its name.",
+              name: current,
+              path,
+              blocked: "That is already its name.",
+            };
+          }
+          return {
+            sentence: `Rename "${current}" to "${typed}".`,
+            name: typed,
+            path: path.replace(/[^/]+$/, typed),
+            blocked: null,
+          };
+        }
+        case "commit_rename_folder": {
+          const asked = args as {
+            name?: string;
+            folderId?: number;
+            libraryFolderId?: number;
+            relPath?: string;
+          };
+          if (core.folderRenameBlocked !== null) {
+            return {
+              sentence: core.folderRenameBlocked,
+              renamed: false,
+              libraryFolderId: null,
+              oldRel: "",
+              newRel: "",
+            };
+          }
+          const typed = (asked.name ?? "").trim();
+          const oldRel =
+            asked.folderId === 14 ? "Family" : (asked.relPath ?? "");
+          const leaf = oldRel === "" ? "Pictures" : (oldRel.split("/").pop() ?? typed);
+          const parent = oldRel.includes("/") ? oldRel.slice(0, oldRel.lastIndexOf("/")) : "";
+          const newRel = oldRel === "" ? "" : parent === "" ? typed : `${parent}/${typed}`;
+          return {
+            sentence: `Renamed "${leaf}" to "${typed}".`,
+            renamed: true,
+            libraryFolderId: asked.libraryFolderId ?? 1,
+            oldRel,
+            newRel,
+          };
+        }
         case "show_in_folder":
           if (core.showInFolderProblem !== null) throw core.showInFolderProblem;
           return null;

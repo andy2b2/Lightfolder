@@ -368,6 +368,73 @@ test("a folder that still has something left out inside is mixed", async () => {
   );
 });
 
+test("right-clicking a folder in the manager renames it, and Escape leaves the manager open", async () => {
+  const core = fakeCore(library);
+  core.childFolders["1:"] = [{ name: "Lisbon", relPath: "Lisbon" }];
+  render(<App />);
+  await screen.findByText("40 items");
+  const manager = openManager();
+  const pictures = within(manager).getByRole("listitem", {
+    name: "Pictures, Watching live",
+  });
+  fireEvent.contextMenu(pictures, { clientX: 24, clientY: 40 });
+  const menu = screen.getByRole("menu", { name: "For this folder" });
+  expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+    "Rename",
+  ]);
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "Rename" }));
+  await screen.findByRole("dialog", { name: "Rename folder?" });
+  fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Rename folder?" })).toBeNull(),
+  );
+  expect(screen.getByRole("dialog", { name: "Folder manager" })).toBeInTheDocument();
+  expect(callsTo(core, "commit_rename_folder")).toHaveLength(0);
+
+  const tree = await within(manager).findByRole("tree", {
+    name: "Folders inside Pictures",
+  });
+  fireEvent.contextMenu(within(tree).getByText("Lisbon"), { clientX: 30, clientY: 80 });
+  fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+  const child = await screen.findByRole("dialog", { name: "Rename folder?" });
+  fireEvent.change(within(child).getByRole("textbox", { name: "New folder name" }), {
+    target: { value: "Porto" },
+  });
+  await waitFor(() => expect(within(child).getByRole("button", { name: "Rename" })).toBeEnabled());
+  fireEvent.click(within(child).getByRole("button", { name: "Rename" }));
+  await waitFor(() => expect(callsTo(core, "commit_rename_folder")).toHaveLength(1));
+  expect(callsTo(core, "commit_rename_folder")[0][1]).toEqual({
+    libraryFolderId: 1,
+    relPath: "Lisbon",
+    name: "Porto",
+  });
+  expect(screen.getByRole("dialog", { name: "Folder manager" })).toBeInTheDocument();
+});
+
+test("F2 in the manager renames the added folder", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  await screen.findByText("40 items");
+  const manager = openManager();
+  const pictures = within(manager).getByRole("listitem", {
+    name: "Pictures, Watching live",
+  });
+  fireEvent.keyDown(pictures, { key: "F2" });
+  const dialog = await screen.findByRole("dialog", { name: "Rename folder?" });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "New folder name" }), {
+    target: { value: "Photos" },
+  });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Rename" })).toBeEnabled());
+  fireEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+  await waitFor(() => expect(callsTo(core, "commit_rename_folder")).toHaveLength(1));
+  expect(callsTo(core, "commit_rename_folder")[0][1]).toEqual({
+    libraryFolderId: 1,
+    relPath: "",
+    name: "Photos",
+  });
+  expect(dialog).not.toBeInTheDocument();
+});
+
 test("the manager stays closed when the index cannot be opened", async () => {
   mockIPC((command) => {
     if (command === "get_library") throw new Error("the index is damaged");

@@ -112,6 +112,8 @@ pub fn run() {
             commands::undo_move,
             commands::preview_rename,
             commands::commit_rename,
+            commands::preview_rename_folder,
+            commands::commit_rename_folder,
             commands::preview_delete,
             commands::commit_delete,
             commands::preview_delete_folder,

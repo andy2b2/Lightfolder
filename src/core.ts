@@ -530,6 +530,46 @@ export function commitDeleteFolder(target: FolderDeleteTarget): Promise<DeleteDo
   return invoke<DeleteDone>("commit_delete_folder", target);
 }
 
+/** What the dialog shows before a folder is renamed. Nothing is renamed. */
+export interface FolderRenamePreview {
+  sentence: string;
+  name: string;
+  path: string;
+  blocked: string | null;
+}
+
+/** What a folder rename did. `renamed` is false when nothing changed. */
+export interface FolderRenameDone {
+  sentence: string;
+  renamed: boolean;
+  libraryFolderId: number | null;
+  oldRel: string;
+  newRel: string;
+}
+
+/**
+ * A folder to rename. A folder number is one the library lists.
+ * A library folder plus the path below it is a folder that only holds
+ * other folders.
+ */
+export type FolderRenameTarget = FolderDeleteTarget;
+
+/** The sentence for renaming one folder. Nothing is renamed. */
+export function previewRenameFolder(
+  target: FolderRenameTarget,
+  name: string,
+): Promise<FolderRenamePreview> {
+  return invoke<FolderRenamePreview>("preview_rename_folder", { ...target, name });
+}
+
+/** Renames one folder in its parent. Photos in it keep their marks. */
+export function commitRenameFolder(
+  target: FolderRenameTarget,
+  name: string,
+): Promise<FolderRenameDone> {
+  return invoke<FolderRenameDone>("commit_rename_folder", { ...target, name });
+}
+
 /** Makes the app forget a library folder. Nothing on disk is touched. */
 export function removeLibraryFolder(libraryFolderId: number): Promise<void> {
   return invoke<void>("remove_library_folder", { libraryFolderId });
