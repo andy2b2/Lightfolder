@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { ChildFolder, LibraryFolder } from "./core";
+import { createPortal } from "react-dom";
+import type { ChildFolder, FolderRenameDone, LibraryFolder } from "./core";
+import FolderRenameDialog from "./FolderRenameDialog";
 import { countOf, formatCount } from "./format";
+import TileMenu from "./TileMenu";
 
 interface FolderManagerProps {
   folders: LibraryFolder[];
@@ -23,6 +26,8 @@ interface FolderManagerProps {
     relPath: string,
     included: boolean,
   ) => Promise<void>;
+  /** A folder was renamed, or the rename was refused. */
+  onRenamed: (done: FolderRenameDone) => void;
 }
 
 /**
@@ -199,11 +204,24 @@ export default function FolderManager({
   onDismissNotice,
   onListChildren,
   onSetIncluded,
+  onRenamed,
 }: FolderManagerProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const focused = useRef(false);
   // `relPath` is empty when the added folder itself is the selected row.
   const [picked, setPicked] = useState<{ id: number; relPath: string } | null>(null);
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    name: string;
+    libraryFolderId: number;
+    relPath: string;
+  } | null>(null);
+  const [renaming, setRenaming] = useState<{
+    name: string;
+    libraryFolderId: number;
+    relPath: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!focused.current) {
@@ -211,11 +229,11 @@ export default function FolderManager({
       closeButton.current?.focus();
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && escapeCloses) onClose();
+      if (event.key === "Escape" && escapeCloses && renaming === null) onClose();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose, escapeCloses]);
+  }, [onClose, escapeCloses, renaming]);
 
   const watching = folders.filter(watched).length;
   const addedOnce = folders.length - watching;
@@ -274,9 +292,29 @@ export default function FolderManager({
                       aria-label={`${folder.name}, ${GLANCE_LABEL[glance]}`}
                       aria-current={rootChosen ? "true" : undefined}
                       tabIndex={0}
+                      data-folder-name={folder.name}
                       onClick={() => setPicked({ id: folder.id, relPath: "" })}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        setMenu({
+                          x: event.clientX,
+                          y: event.clientY,
+                          name: folder.name,
+                          libraryFolderId: folder.id,
+                          relPath: "",
+                        });
+                      }}
                       onKeyDown={(event) => {
                         if (event.target !== event.currentTarget) return;
+                        if (event.key === "F2") {
+                          event.preventDefault();
+                          setRenaming({
+                            name: folder.name,
+                            libraryFolderId: folder.id,
+                            relPath: "",
+                          });
+                          return;
+                        }
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
                           setPicked({ id: folder.id, relPath: "" });
@@ -311,6 +349,22 @@ export default function FolderManager({
                           onSelect={(relPath) => setPicked({ id: folder.id, relPath })}
                           onListChildren={onListChildren}
                           onSetIncluded={onSetIncluded}
+                          onAskRename={(relPath, name, x, y) =>
+                            setMenu({
+                              x,
+                              y,
+                              name,
+                              libraryFolderId: folder.id,
+                              relPath,
+                            })
+                          }
+                          onRenameKey={(relPath, name) =>
+                            setRenaming({
+                              name,
+                              libraryFolderId: folder.id,
+                              relPath,
+                            })
+                          }
                         />
                       )}
                     </li>
@@ -336,6 +390,44 @@ export default function FolderManager({
             )}
           </div>
         )}
+        {menu &&
+          createPortal(
+            <TileMenu
+              x={menu.x}
+              y={menu.y}
+              label="For this folder"
+              items={[
+                {
+                  label: "Rename",
+                  onChoose: () =>
+                    setRenaming({
+                      name: menu.name,
+                      libraryFolderId: menu.libraryFolderId,
+                      relPath: menu.relPath,
+                    }),
+                },
+              ]}
+              unavailable={null}
+              onClose={() => setMenu(null)}
+            />,
+            document.body,
+          )}
+        {renaming &&
+          createPortal(
+            <FolderRenameDialog
+              target={{
+                libraryFolderId: renaming.libraryFolderId,
+                relPath: renaming.relPath,
+              }}
+              currentName={renaming.name}
+              onCancel={() => setRenaming(null)}
+              onDone={(done) => {
+                setRenaming(null);
+                onRenamed(done);
+              }}
+            />,
+            document.body,
+          )}
         <div className="dialog-buttons">
           <button type="button" ref={closeButton} onClick={onClose}>
             Close
@@ -499,6 +591,8 @@ function InclusionTree({
   onSelect,
   onListChildren,
   onSetIncluded,
+  onAskRename,
+  onRenameKey,
 }: {
   folder: LibraryFolder;
   /** Which folder inside this one is selected. Empty when none is. */
@@ -510,6 +604,8 @@ function InclusionTree({
     relPath: string,
     included: boolean,
   ) => Promise<void>;
+  onAskRename: (relPath: string, name: string, x: number, y: number) => void;
+  onRenameKey: (relPath: string, name: string) => void;
 }) {
   const [nodes, setNodes] = useState<Record<string, ChildFolder[] | "error">>({});
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -585,6 +681,8 @@ function InclusionTree({
         onExpand={(relPath) => void onExpand(relPath)}
         onToggle={(relPath, included) => void onToggle(relPath, included)}
         onSelect={onSelect}
+        onAskRename={onAskRename}
+        onRenameKey={onRenameKey}
       />
     </div>
   );
@@ -599,6 +697,8 @@ function InclusionLevel({
   onExpand,
   onToggle,
   onSelect,
+  onAskRename,
+  onRenameKey,
 }: {
   relPath: string;
   level: number;
@@ -608,6 +708,8 @@ function InclusionLevel({
   onExpand: (relPath: string) => void;
   onToggle: (relPath: string, included: boolean) => void;
   onSelect: (relPath: string) => void;
+  onAskRename: (relPath: string, name: string, x: number, y: number) => void;
+  onRenameKey: (relPath: string, name: string) => void;
 }) {
   const children = nodes[relPath];
   if (!children || children === "error") return null;
@@ -635,8 +737,19 @@ function InclusionLevel({
                 if (target.closest(".include-box")) return;
                 onSelect(child.relPath);
               }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                onAskRename(child.relPath, child.name, event.clientX, event.clientY);
+              }}
               onKeyDown={(event) => {
                 if (event.target !== event.currentTarget) return;
+                if (event.key === "F2") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onRenameKey(child.relPath, child.name);
+                  return;
+                }
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
                   event.stopPropagation();
@@ -683,6 +796,8 @@ function InclusionLevel({
                 onExpand={onExpand}
                 onToggle={onToggle}
                 onSelect={onSelect}
+                onAskRename={onAskRename}
+                onRenameKey={onRenameKey}
               />
             )}
           </div>

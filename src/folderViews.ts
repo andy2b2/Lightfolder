@@ -198,6 +198,26 @@ export function folderTree(libraryFolder: LibraryFolder): TreeNode[] {
 }
 
 /**
+ * Closed tree rows under a renamed folder follow its new path. A rename of
+ * the added folder itself leaves these keys alone: they are paths below it.
+ */
+export function retargetClosedKeys(
+  keys: readonly string[],
+  libraryFolderId: number,
+  oldRel: string,
+  newRel: string,
+): string[] {
+  if (oldRel === "" || oldRel === newRel) return [...keys];
+  const from = `${libraryFolderId}/${oldRel}`;
+  const to = `${libraryFolderId}/${newRel}`;
+  return keys.map((key) => {
+    if (key === from) return to;
+    const prefix = `${from}/`;
+    return key.startsWith(prefix) ? `${to}${key.slice(from.length)}` : key;
+  });
+}
+
+/**
  * The keys of the tree rows that contain `relPath`, not including the
  * folder itself. A folder at the top of a library folder has none. The
  * keys match `folderTree`: the library folder's number, a slash, then the

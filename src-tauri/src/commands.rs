@@ -10,6 +10,7 @@ use lightfolder_core::copy::{self, CopyJob, SaveError};
 use lightfolder_core::delete::{DeleteDone, DeletePreview, FolderDeletePreview};
 use lightfolder_core::disk::{Disk, RealDisk};
 use lightfolder_core::export::{self};
+use lightfolder_core::folder_rename::{FolderRenameDone, FolderRenamePreview};
 use lightfolder_core::library::{AddOutcome, ChildFolder, Library, LibrarySnapshot};
 use lightfolder_core::media::MediaKind;
 use lightfolder_core::metadata::ItemProperties;
@@ -286,6 +287,35 @@ pub fn preview_rename(
 ) -> Result<MovePreview, String> {
     library(&state)?
         .preview_rename(i64::from(id), &name)
+        .map_err(|error| error.to_string())
+}
+
+/// The sentence shown before one folder is renamed. Nothing is changed.
+/// The folder is not opened, so an online-only folder is not downloaded.
+#[tauri::command]
+pub fn preview_rename_folder(
+    state: State<'_, AppState>,
+    folder_id: Option<i64>,
+    library_folder_id: Option<i64>,
+    rel_path: Option<String>,
+    name: String,
+) -> Result<FolderRenamePreview, String> {
+    library(&state)?
+        .preview_rename_folder(folder_id, library_folder_id, rel_path.as_deref(), &name)
+        .map_err(|error| error.to_string())
+}
+
+/// Renames the folder in its parent, then points the index at the new name.
+#[tauri::command(async)]
+pub fn commit_rename_folder(
+    state: State<'_, AppState>,
+    folder_id: Option<i64>,
+    library_folder_id: Option<i64>,
+    rel_path: Option<String>,
+    name: String,
+) -> Result<FolderRenameDone, String> {
+    library(&state)?
+        .commit_rename_folder(folder_id, library_folder_id, rel_path.as_deref(), &name)
         .map_err(|error| error.to_string())
 }
 

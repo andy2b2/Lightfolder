@@ -40,6 +40,7 @@ import {
   type Turn,
   type FilterFacts,
   type NameHit,
+  type FolderRenameDone,
   getFilterFacts,
   OPEN_FILTER,
 } from "./core";
@@ -212,6 +213,8 @@ function Window({ saved }: { saved: Settings }) {
   /** The folder a search asked the list to show. */
   const [folderFocus, setFolderFocus] = useState<FolderFocus | null>(null);
   const focusToken = useRef(0);
+  /** Moves closed tree rows after a folder is renamed, from either place. */
+  const retargetClosed = useRef<(done: FolderRenameDone) => void>(() => {});
   /** A search pick that is waiting for the grid's list to include it. */
   const pendingNav = useRef<NameHit | null>(null);
   const [sortKey, setSortKey] = useState(() =>
@@ -777,6 +780,9 @@ function Window({ saved }: { saved: Settings }) {
             onDropItems={(folderId, ids) =>
               setPendingMove({ kind: "intoFolder", ids, folderId })
             }
+            onRetargetReady={(retarget) => {
+              retargetClosed.current = retarget;
+            }}
             onMergeFolder={(sourceFolderId, destFolderId) =>
               setPendingMove({ kind: "merge", sourceFolderId, destFolderId })
             }
@@ -1128,6 +1134,10 @@ function Window({ saved }: { saved: Settings }) {
           onDismissNotice={onDismissNotice}
           onListChildren={onListChildren}
           onSetIncluded={onSetIncluded}
+          onRenamed={(done) => {
+            retargetClosed.current(done);
+            tell(done.sentence);
+          }}
         />
       )}
       {removing && (

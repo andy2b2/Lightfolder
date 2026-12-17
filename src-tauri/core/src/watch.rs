@@ -39,6 +39,21 @@ pub(super) enum Command {
         id: i64,
         ack: Sender<()>,
     },
+    /// A folder is about to be renamed by Lightfolder. Notices are not a
+    /// change until `Release`, so the rename is not treated as a removal
+    /// and an addition.
+    Hold {
+        id: i64,
+        old_path: PathBuf,
+        new_path: PathBuf,
+        ack: Sender<()>,
+    },
+    /// The rename has been recorded. `path` is the added folder's path now.
+    Release {
+        id: i64,
+        path: PathBuf,
+        ack: Sender<()>,
+    },
     Shutdown,
 }
 
@@ -69,6 +84,13 @@ struct Watched {
     last_network: Instant,
     last_look: Instant,
     watcher_on: bool,
+    /// While set, this folder is not checked and none of its notices count.
+    held: bool,
+    /// The folder being renamed, and the name it is getting, while notices
+    /// of that rename are ignored.
+    rename_paths: Option<(PathBuf, PathBuf)>,
+    /// Notices under `rename_paths` are ignored until this moment.
+    suppress_until: Option<Instant>,
 }
 
 fn run(
@@ -122,6 +144,13 @@ fn service(
     id: i64,
     now: Instant,
 ) {
+    if folder.held {
+        return;
+    }
+    if folder.suppress_until.is_some_and(|until| now >= until) {
+        folder.suppress_until = None;
+        folder.rename_paths = None;
+    }
     if !folder.path.is_dir() {
         folder.was_missing = true;
         folder.paths.clear();
@@ -197,6 +226,9 @@ fn apply(watcher: &mut RecommendedWatcher, watched: &mut HashMap<i64, Watched>, 
                     last_network: now,
                     last_look: now,
                     watcher_on,
+                    held: false,
+                    rename_paths: None,
+                    suppress_until: None,
                 },
             );
             let _ = ack.send(());
@@ -204,6 +236,47 @@ fn apply(watcher: &mut RecommendedWatcher, watched: &mut HashMap<i64, Watched>, 
         Command::Unwatch { id, ack } => {
             if let Some(folder) = watched.remove(&id) {
                 let _ = watcher.unwatch(&folder.path);
+            }
+            let _ = ack.send(());
+        }
+        Command::Hold {
+            id,
+            old_path,
+            new_path,
+            ack,
+        } => {
+            if let Some(folder) = watched.get_mut(&id) {
+                folder.held = true;
+                folder.rename_paths = Some((old_path, new_path));
+                folder.suppress_until = Some(Instant::now() + Duration::from_secs(2));
+            }
+            let _ = ack.send(());
+        }
+        Command::Release { id, path, ack } => {
+            if let Some(folder) = watched.get_mut(&id) {
+                let old_root = folder.path.clone();
+                let rename_paths = folder.rename_paths.clone();
+                if folder.path != path {
+                    let _ = watcher.unwatch(&folder.path);
+                    folder.path = path.clone();
+                    folder.was_missing = !path.is_dir();
+                    folder.watcher_on = !folder.was_missing
+                        && watcher
+                            .watch(&folder.path, RecursiveMode::Recursive)
+                            .is_ok();
+                    // The root itself moved. A full check here would list the
+                    // folder again; the index already has the new path.
+                    folder.full = false;
+                    folder.paths.clear();
+                } else if let Some((old, new)) = rename_paths {
+                    let old_rel = rel_under(&old_root, &old);
+                    let new_rel = rel_under(&old_root, &new);
+                    folder
+                        .paths
+                        .retain(|rel| !rename_rel(rel, old_rel.as_deref(), new_rel.as_deref()));
+                }
+                folder.held = false;
+                folder.suppress_until = Some(Instant::now() + Duration::from_secs(1));
             }
             let _ = ack.send(());
         }
@@ -215,6 +288,9 @@ fn note(watched: &mut HashMap<i64, Watched>, event: Result<Event, notify::Error>
     let Ok(event) = event else {
         let now = Instant::now();
         for folder in watched.values_mut() {
+            if folder.held {
+                continue;
+            }
             folder.full = true;
             folder.last_event = now - QUIET;
         }
@@ -222,6 +298,9 @@ fn note(watched: &mut HashMap<i64, Watched>, event: Result<Event, notify::Error>
     };
     let now = Instant::now();
     for folder in watched.values_mut() {
+        if folder.held || notice_is_the_rename(folder, &event, now) {
+            continue;
+        }
         let mut names = Vec::new();
         let mut lost = event.need_rescan() && event.paths.is_empty();
         for path in &event.paths {
@@ -246,6 +325,64 @@ fn note(watched: &mut HashMap<i64, Watched>, event: Result<Event, notify::Error>
             folder.last_check = now;
         }
     }
+}
+
+fn notice_is_the_rename(folder: &Watched, event: &Event, now: Instant) -> bool {
+    let Some(until) = folder.suppress_until else {
+        return false;
+    };
+    if now >= until {
+        return false;
+    }
+    let Some((old, new)) = &folder.rename_paths else {
+        return false;
+    };
+    event
+        .paths
+        .iter()
+        .any(|path| path_is_the_rename(path, old, new))
+}
+
+/// The renamed folder, the name it is getting, or the parent directory that
+/// is told about that rename. The filesystem root is not treated as that
+/// parent, or every notice would be ignored.
+fn path_is_the_rename(path: &Path, old: &Path, new: &Path) -> bool {
+    let under = |root: &Path| path == root || path.starts_with(root);
+    if under(old) || under(new) {
+        return true;
+    }
+    let parent = |root: &Path| {
+        root.parent().is_some_and(|parent| {
+            !parent.as_os_str().is_empty() && parent.components().count() > 1 && path == parent
+        })
+    };
+    parent(old) || parent(new)
+}
+
+fn rel_under(root: &Path, path: &Path) -> Option<String> {
+    path.strip_prefix(root).ok().map(|rel| {
+        let text = rel.to_string_lossy().replace('\\', "/");
+        if text == "." { String::new() } else { text }
+    })
+}
+
+/// A stored notice of the folder that was renamed, of a folder inside it,
+/// or of its parent. An empty prefix is the added folder itself, so every
+/// notice under it belongs to the rename.
+fn rename_rel(rel: &str, old_rel: Option<&str>, new_rel: Option<&str>) -> bool {
+    let hit = |prefix: &str| {
+        if prefix.is_empty() {
+            return true;
+        }
+        if rel == prefix || rel.starts_with(&format!("{prefix}/")) {
+            return true;
+        }
+        match prefix.rfind('/') {
+            Some(index) => rel == &prefix[..index],
+            None => rel.is_empty(),
+        }
+    };
+    old_rel.is_some_and(hit) || new_rel.is_some_and(hit)
 }
 
 /// The folder a notice is about, and its parent, as paths below the root
@@ -380,6 +517,82 @@ fn windows_network(path: &Path) -> bool {
     unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
 }
 
+/// A USB stick, a card, or a disc. Renaming there is refused: the drive
+/// can go away in the middle, and the index would no longer match the disk.
+pub(super) fn is_removable(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        return windows_removable(path);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return mac_removable(path);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// `2` is a removable disk and `5` is a disc, the values Windows reports.
+/// Used on Windows. Kept on every system so the rule can be tested.
+#[allow(dead_code)]
+pub(super) fn drive_kind_is_removable(kind: u32) -> bool {
+    kind == 2 || kind == 5
+}
+
+/// A volume mounted under `/Volumes` is a drive that can be unplugged.
+/// The startup disk is not mounted there. Used on a Mac, and tested everywhere.
+#[allow(dead_code)]
+pub(super) fn mount_point_is_removable(mount: &str) -> bool {
+    let mount = mount.trim_end_matches('/');
+    mount.starts_with("/Volumes/")
+}
+
+#[cfg(windows)]
+fn windows_removable(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    let root = drive_root(path);
+    let mut wide: Vec<u16> = root.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let kind = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr()) };
+    drive_kind_is_removable(kind)
+}
+
+#[cfg(windows)]
+fn drive_root(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    let bytes = text.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' {
+        let letter = text.chars().next().unwrap_or('C');
+        return PathBuf::from(format!("{letter}:\\"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\") {
+        let mut parts = rest.split('\\');
+        if let (Some(server), Some(share)) = (parts.next(), parts.next()) {
+            return PathBuf::from(format!(r"\\{server}\{share}\"));
+        }
+    }
+    path.to_path_buf()
+}
+
+#[cfg(target_os = "macos")]
+fn mac_removable(path: &Path) -> bool {
+    use std::ffi::{CStr, CString};
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat = unsafe { std::mem::zeroed::<libc::statfs>() };
+    let rc = unsafe { libc::statfs(path.as_ptr(), &mut stat) };
+    if rc != 0 {
+        return false;
+    }
+    let mount = unsafe { CStr::from_ptr(stat.f_mntonname.as_ptr()) };
+    mount_point_is_removable(&mount.to_string_lossy())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,6 +608,47 @@ server:/share /mnt/photos nfs4 rw 0 0
         assert!(network_mount(mounts, Path::new("/mnt/photos/2019")));
         assert!(network_mount(mounts, Path::new("/mnt/archive")));
         assert!(!network_mount(mounts, Path::new("/mnt/photo")));
+    }
+
+    #[test]
+    fn a_removable_drive_is_told_from_a_fixed_disk() {
+        assert!(drive_kind_is_removable(2));
+        assert!(drive_kind_is_removable(5));
+        assert!(!drive_kind_is_removable(3));
+        assert!(!drive_kind_is_removable(4));
+        assert!(mount_point_is_removable("/Volumes/Camera"));
+        assert!(!mount_point_is_removable("/"));
+        assert!(!mount_point_is_removable("/System/Volumes/Data"));
+        assert!(!mount_point_is_removable("/Volumes"));
+    }
+
+    #[test]
+    fn a_rename_notice_is_not_a_separate_folder() {
+        let old = Path::new("/Photos/Family");
+        let new = Path::new("/Photos/Kin");
+        assert!(path_is_the_rename(Path::new("/Photos/Family"), old, new));
+        assert!(path_is_the_rename(
+            Path::new("/Photos/Family/a.jpg"),
+            old,
+            new
+        ));
+        assert!(path_is_the_rename(
+            Path::new("/Photos/Kin/nested"),
+            old,
+            new
+        ));
+        assert!(path_is_the_rename(Path::new("/Photos"), old, new));
+        assert!(!path_is_the_rename(
+            Path::new("/Photos/Other/a.jpg"),
+            old,
+            new
+        ));
+        assert!(!path_is_the_rename(Path::new("/"), old, new));
+        assert!(rename_rel("Family", Some("Family"), Some("Kin")));
+        assert!(rename_rel("Family/nested", Some("Family"), Some("Kin")));
+        assert!(rename_rel("", Some("Family"), Some("Kin")));
+        assert!(!rename_rel("Other", Some("Family"), Some("Kin")));
+        assert!(rename_rel("Other", Some(""), Some("")));
     }
 
     #[test]

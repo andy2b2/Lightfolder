@@ -199,6 +199,37 @@ pub(crate) fn drive_keeps_a_bin(path: &Path) -> bool {
     !watch::is_network(path)
 }
 
+fn rename_ask(
+    folder_id: Option<i64>,
+    library_folder_id: Option<i64>,
+    rel_path: Option<&str>,
+) -> crate::folder_rename::FolderAsk {
+    crate::folder_rename::FolderAsk {
+        folder_id,
+        library_folder_id,
+        rel_path: rel_path.map(str::to_owned),
+    }
+}
+
+fn rename_checks(disk: &dyn crate::disk::Disk, scanning: bool) -> crate::folder_rename::Checks<'_> {
+    crate::folder_rename::Checks {
+        disk,
+        removable: &watch::is_removable,
+        rules: crate::folder_rename::rules_here(),
+        scanning,
+    }
+}
+
+fn rename_stopped(sentence: &str) -> crate::folder_rename::FolderRenameDone {
+    crate::folder_rename::FolderRenameDone {
+        sentence: sentence.to_owned(),
+        renamed: false,
+        library_folder_id: None,
+        old_rel: String::new(),
+        new_rel: String::new(),
+    }
+}
+
 fn folder_ask(
     folder_id: Option<i64>,
     library_folder_id: Option<i64>,
@@ -578,6 +609,60 @@ impl Library {
             .unwrap()
             .as_ref()
             .is_some_and(|sender| sender.send(watch::Command::Watch { id, path, ack }).is_ok());
+        if sent {
+            let _ = done.recv_timeout(Duration::from_secs(5));
+        }
+    }
+
+    /// Stops the watcher treating a rename as a removal and an addition.
+    /// Waits until the watcher has paused. A missing watcher has nothing
+    /// to pause, which is fine.
+    fn hold_watch(&self, id: i64, old: &Path, new: &Path) -> bool {
+        let (ack, done) = mpsc::channel();
+        let old_path = old.to_path_buf();
+        let new_path = new.to_path_buf();
+        let sent = self
+            .watch_tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sender| {
+                sender
+                    .send(watch::Command::Hold {
+                        id,
+                        old_path,
+                        new_path,
+                        ack,
+                    })
+                    .is_ok()
+            });
+        if !sent {
+            return true;
+        }
+        done.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+
+    /// Lets the watcher look again, at the added folder's path as it is now.
+    fn release_watch(&self, id: i64) {
+        let Ok(path) = self.folder_path(id) else {
+            self.disarm_watch(id);
+            return;
+        };
+        let (ack, done) = mpsc::channel();
+        let sent = self
+            .watch_tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sender| {
+                sender
+                    .send(watch::Command::Release {
+                        id,
+                        path: PathBuf::from(path),
+                        ack,
+                    })
+                    .is_ok()
+            });
         if sent {
             let _ = done.recv_timeout(Duration::from_secs(5));
         }
@@ -1119,6 +1204,142 @@ impl Library {
             (self.on_change)();
         }
         Ok(done)
+    }
+
+    /// The sentence for renaming one folder, before anything changes.
+    /// The folder is not opened, so an online-only folder is not downloaded.
+    pub fn preview_rename_folder(
+        &self,
+        folder_id: Option<i64>,
+        library_folder_id: Option<i64>,
+        rel_path: Option<&str>,
+        name: &str,
+    ) -> Result<crate::folder_rename::FolderRenamePreview> {
+        let scanning = self.folder_rename_is_scanning(folder_id, library_folder_id)?;
+        let disk = crate::disk::RealDisk;
+        crate::folder_rename::preview(
+            &self.index,
+            &rename_ask(folder_id, library_folder_id, rel_path),
+            name,
+            &rename_checks(&disk, scanning),
+        )
+    }
+
+    /// Renames one folder in its parent, then points the index at the new
+    /// name. Photos keep their numbers, so stars, hidden marks, and
+    /// thumbnails stay. The watcher is held across the rename so it is not
+    /// seen as a removal and an addition.
+    pub fn commit_rename_folder(
+        &self,
+        folder_id: Option<i64>,
+        library_folder_id: Option<i64>,
+        rel_path: Option<&str>,
+        name: &str,
+    ) -> Result<crate::folder_rename::FolderRenameDone> {
+        let scanning = self.folder_rename_is_scanning(folder_id, library_folder_id)?;
+        let disk = crate::disk::RealDisk;
+        let checks = rename_checks(&disk, scanning);
+        let plan = crate::folder_rename::plan(
+            &self.index,
+            &rename_ask(folder_id, library_folder_id, rel_path),
+            name,
+            &checks,
+        )?;
+        if let Some(reason) = &plan.blocked {
+            return Ok(rename_stopped(reason));
+        }
+        let ids = self.library_ids_for_rename(&plan)?;
+        for id in &ids {
+            if self.scan_is_running(*id) {
+                return Ok(rename_stopped(
+                    "This folder is being scanned, so it was not renamed.",
+                ));
+            }
+        }
+        let mut held = Vec::new();
+        for id in &ids {
+            if !self.hold_watch(*id, &plan.old_abs, &plan.new_abs) {
+                for id in &held {
+                    self.release_watch(*id);
+                }
+                return Ok(rename_stopped(
+                    "This folder is being checked, so it was not renamed.",
+                ));
+            }
+            held.push(*id);
+        }
+        let done = crate::folder_rename::commit_planned(&self.index, &plan, &checks, |_| {});
+        if done.renamed
+            && let Some(id) = done.library_folder_id
+        {
+            let _ = self.refresh_exclusions(id);
+        }
+        for id in &held {
+            self.release_watch(*id);
+        }
+        if done.renamed {
+            (self.on_change)();
+        }
+        Ok(done)
+    }
+
+    fn folder_rename_is_scanning(
+        &self,
+        folder_id: Option<i64>,
+        library_folder_id: Option<i64>,
+    ) -> Result<bool> {
+        let library_id = if let Some(id) = library_folder_id {
+            Some(id)
+        } else if let Some(folder_id) = folder_id {
+            self.index.read(move |connection| {
+                connection
+                    .query_row(
+                        "SELECT library_folder_id FROM folders WHERE id = ?1",
+                        [folder_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+            })?
+        } else {
+            None
+        };
+        Ok(library_id.is_some_and(|id| self.scan_is_running(id)))
+    }
+
+    fn library_ids_for_rename(&self, plan: &crate::folder_rename::Plan) -> Result<Vec<i64>> {
+        let old_abs = plan.old_abs.clone();
+        let mut ids = vec![plan.library_folder_id];
+        let extra: Vec<(i64, String)> = self.index.read(|connection| {
+            let mut query = connection.prepare("SELECT id, path FROM library_folders")?;
+            let rows = query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(rows)
+        })?;
+        for (id, path) in extra {
+            if Path::new(&path).starts_with(&old_abs) {
+                ids.push(id);
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    fn refresh_exclusions(&self, library_folder_id: i64) -> Result<()> {
+        let paths = self.index.read(move |connection| {
+            let mut query = connection
+                .prepare("SELECT rel_path FROM folder_exclusions WHERE library_folder_id = ?1")?;
+            let rows = query
+                .query_map([library_folder_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(rows)
+        })?;
+        self.exclusions
+            .lock()
+            .unwrap()
+            .insert(library_folder_id, paths);
+        Ok(())
     }
 
     /// The sentence for deleting files, before anything changes.

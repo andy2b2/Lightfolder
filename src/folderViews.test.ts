@@ -6,6 +6,7 @@ import {
   foldersInOrder,
   rowsInView,
   scrollTopToReveal,
+  retargetClosedKeys,
   treeAncestorKeys,
   treeRows,
   type TreeNode,
@@ -254,6 +255,20 @@ test("the continuous scroll follows the list, including a closed branch", () => 
     "Skiing",
     "Lisbon",
   ]);
+});
+
+test("closed tree rows follow a renamed folder", () => {
+  expect(retargetClosedKeys(["1/Family", "1/Trips", "1/Trips/2019 Lisbon"], 1, "Trips", "Journeys")).toEqual([
+    "1/Family",
+    "1/Journeys",
+    "1/Journeys/2019 Lisbon",
+  ]);
+  expect(retargetClosedKeys(["1/Trips", "2/Trips"], 1, "Trips", "Journeys")).toEqual([
+    "1/Journeys",
+    "2/Trips",
+  ]);
+  expect(retargetClosedKeys(["1/Family"], 1, "", "")).toEqual(["1/Family"]);
+  expect(retargetClosedKeys(["1/Trip"], 1, "Trips", "Journeys")).toEqual(["1/Trip"]);
 });
 
 test("a folder's tree ancestors are the rows that contain it", () => {
