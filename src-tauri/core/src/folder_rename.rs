@@ -116,7 +116,12 @@ pub(crate) fn commit_planned(
         return not_renamed(reason);
     }
     if let Err(error) = fs::rename(&plan.old_abs, &plan.new_abs) {
-        return not_renamed(rename_failure(&plan.old_name, &error));
+        let name = if error.kind() == ErrorKind::AlreadyExists {
+            &plan.new_name
+        } else {
+            &plan.old_name
+        };
+        return not_renamed(rename_failure(name, &error));
     }
     before_write(index);
     match write_index(index, plan) {
@@ -646,19 +651,31 @@ fn path_text(style_from: &str, path: &Path) -> String {
 }
 
 fn same_entry(left: &Path, right: &Path) -> bool {
-    let (Ok(left), Ok(right)) = (fs::symlink_metadata(left), fs::symlink_metadata(right)) else {
-        return false;
-    };
     #[cfg(unix)]
     {
+        let (Ok(left_meta), Ok(right_meta)) =
+            (fs::symlink_metadata(left), fs::symlink_metadata(right))
+        else {
+            return false;
+        };
         use std::os::unix::fs::MetadataExt;
-        left.dev() == right.dev() && left.ino() == right.ino()
+        left_meta.dev() == right_meta.dev() && left_meta.ino() == right_meta.ino()
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::MetadataExt;
-        left.volume_serial_number() == right.volume_serial_number()
-            && left.file_index() == right.file_index()
+        // A case-only change is the same folder on a Windows disk. Comparing
+        // the names avoids opening the folder, which could download one that
+        // is online only. A genuinely different folder is still refused when
+        // the rename itself fails.
+        let (Some(left_name), Some(right_name)) = (left.file_name(), right.file_name()) else {
+            return false;
+        };
+        left.parent() == right.parent() && left_name.eq_ignore_ascii_case(right_name)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (left, right);
+        false
     }
 }
 
@@ -1361,29 +1378,22 @@ mod tests {
     #[test]
     fn a_folder_the_computer_will_not_rename_is_left_unchanged() {
         let sample = sample();
-        let parent = sample.root.clone();
-        let mut perms = fs::metadata(&parent).unwrap().permissions();
+        #[cfg(unix)]
         let mode = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = perms.mode();
-                perms.set_mode(0o555);
-                fs::set_permissions(&parent, perms).unwrap();
-                mode
-            }
-            #[cfg(not(unix))]
-            {
-                0
-            }
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&sample.root).unwrap().permissions();
+            let mode = perms.mode();
+            perms.set_mode(0o555);
+            fs::set_permissions(&sample.root, perms).unwrap();
+            mode
         };
         let done = commit_name(&sample, "Kin", &PlainDisk, &|_| false);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut restore = fs::metadata(&parent).unwrap().permissions();
+            let mut restore = fs::metadata(&sample.root).unwrap().permissions();
             restore.set_mode(mode);
-            fs::set_permissions(&parent, restore).unwrap();
+            fs::set_permissions(&sample.root, restore).unwrap();
         }
         if done.renamed {
             // This user may rename inside a directory marked read-only.
