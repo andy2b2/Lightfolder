@@ -3,9 +3,12 @@
 //! section 8).
 //!
 //! Work is done in this order: tiles on screen now, tiles just off screen,
-//! the folder being looked at, then every other folder, newest first. Each
-//! time the window says what it is showing, the first two lists are
-//! replaced, so tiles that have scrolled away stop being worked on.
+//! the rest of the folder being looked at, then every other folder, newest
+//! first. Each time the window says what it is showing, the first two lists
+//! are replaced, and a tile that has scrolled away is dropped before a file
+//! is opened for it. Background work runs behind the window and gives way
+//! when a tile on screen, or the open photo, is waiting. The backlog does
+//! not hold the lock the window needs while it reads the index.
 //!
 //! Videos are worked through in the same order but in a line of their own,
 //! two at a time, so that slow ones never hold up the photos (see `video`).
@@ -28,7 +31,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params_from_iter};
 use serde::Serialize;
 
 use crate::Result;
@@ -36,14 +39,14 @@ use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
 use crate::media::{MediaKind, needs_helper};
 use crate::metadata::{Reader, Zone};
-use crate::pace::Pace;
+use crate::pace::{self, Pace};
 use cache::{CacheLag, Made, ThumbCache};
-use picture::{LargePictures, MakeError, make_thumbnail_shown};
+use picture::{LargePictures, MakeError, make_thumbnail_shown, urgent_work_pending, with_urgent};
 use video::{VideoError, VideoHelper};
 
 /// The window is told about finished thumbnails in batches, this often at
 /// most, while there are more on the way.
-const SEND_INTERVAL: Duration = Duration::from_millis(30);
+const SEND_INTERVAL: Duration = Duration::from_millis(150);
 /// How often the count of thumbnails made is passed on.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 /// The most tiles one request may name. A full screen of the smallest tiles
@@ -440,6 +443,9 @@ struct State {
     videos: Queue,
     /// What the window was last told about each tile it is showing.
     shown: HashMap<u32, ThumbInfo>,
+    /// Tiles from the latest request: on screen, just off it, and the toast.
+    /// A job already taken that is no longer here is dropped before it opens a file.
+    foreground: HashSet<u32>,
     /// The `seq` of the last thing the window was told.
     told: u64,
     current_folder: Option<i64>,
@@ -593,6 +599,7 @@ impl Thumbnailer {
                 photos: Queue::default(),
                 videos: Queue::default(),
                 shown: HashMap::new(),
+                foreground: HashSet::new(),
                 told: 0,
                 current_folder: None,
                 waiting: HashSet::new(),
@@ -672,25 +679,11 @@ impl Thumbnailer {
             .collect();
 
         // Held throughout, so that a thumbnail finishing meanwhile is either
-        // in this answer or announced after it.
+        // in this answer or announced after it. The reads are one query
+        // each, not one per tile: a screenful must not keep the workers,
+        // or the next scroll, waiting on the index.
         let mut state = self.lock();
-        let names = self.library.index.read(|connection| {
-            let mut find = connection
-                .prepare_cached("SELECT name, size, modified_ns, kind FROM items WHERE id = ?1")?;
-            ids.iter()
-                .map(|id| {
-                    find.query_row([id], |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, i64>(2)?,
-                            MediaKind::from_index_value(row.get(3)?),
-                        ))
-                    })
-                    .optional()
-                })
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })?;
+        let names = item_facts(&self.library, &ids)?;
         let made = self.cache.lookup(&ids)?;
 
         let State { photos, videos, .. } = &mut *state;
@@ -730,7 +723,7 @@ impl Thumbnailer {
         let seq = state.told;
         let mut answer = Vec::with_capacity(ids.len());
         for (position, &id) in ids.iter().enumerate() {
-            let Some((name, size, modified_ns, kind)) = &names[position] else {
+            let Some((name, size, modified_ns, kind)) = names.get(&id) else {
                 continue;
             };
             if state.shown.contains_key(&id) {
@@ -811,6 +804,7 @@ impl Thumbnailer {
                 }
             }
         }
+        note_foreground(&mut state);
         drop(state);
         self.work.notify_all();
         Ok(answer)
@@ -890,6 +884,7 @@ impl Thumbnailer {
                 &mut state.photos
             };
             queue.preview.push_back(id);
+            state.foreground.insert(id);
         }
         state.told += 1;
         let info = ThumbInfo {
@@ -915,6 +910,11 @@ impl Thumbnailer {
     /// A file that is online only is never opened: that would download it.
     /// A video is not opened either; the window shows its thumbnail.
     pub fn for_the_window(&self, id: u32, side: u32) -> Result<WindowView> {
+        // Ahead of the backlog, including a picture that is already open.
+        with_urgent(|| self.open_for_the_window(id, side))
+    }
+
+    fn open_for_the_window(&self, id: u32, side: u32) -> Result<WindowView> {
         let Some(item) = self.item_file(id)? else {
             return Ok(WindowView::Unavailable);
         };
@@ -1239,11 +1239,16 @@ impl Thumbnailer {
                 .options
                 .pace
                 .as_ref()
-                .is_some_and(|pace| index >= pace.processors())
+                .is_some_and(|pace| !pace.unlimited() && index >= pace.processors())
     }
 
     fn run_worker(&self, index: usize, role: Role) {
         disk::forbid_downloads_on_this_thread();
+        // The thread kept for tiles on screen stays beside the window.
+        // The others stay behind it, except while they help with a tile.
+        if role != Role::PhotoTiles && self.options.pace.is_some() {
+            pace::prefer_background();
+        }
         let mut state = self.lock();
         loop {
             if state.stop {
@@ -1259,7 +1264,43 @@ impl Thumbnailer {
             }
             match self.next_job(&mut state, role) {
                 Next::Item { id, background } => {
+                    // A scroll or an opened photo can land between taking
+                    // this job and starting it. Drop it, or put a backlog
+                    // item back, so the window is not stuck behind it.
                     drop(state);
+                    state = self.lock();
+                    let preempted = if background {
+                        urgent_work_pending()
+                            || state.photos.has_tiles()
+                            || state.videos.has_tiles()
+                    } else {
+                        !state.foreground.contains(&id)
+                    };
+                    if preempted {
+                        state.in_progress.remove(&id);
+                        state.busy = state.busy.saturating_sub(1);
+                        if background {
+                            defer_background(&mut state, id, role);
+                            // Tiles already queued are taken on the next pass.
+                            // A pause only when the window is opening a photo
+                            // and nothing is queued yet, so this thread does
+                            // not sit in a tight loop while that runs.
+                            let tiles_waiting =
+                                state.photos.has_tiles() || state.videos.has_tiles();
+                            if !tiles_waiting {
+                                state = self
+                                    .work
+                                    .wait_timeout(state, Duration::from_millis(5))
+                                    .unwrap()
+                                    .0;
+                            }
+                        }
+                        continue;
+                    }
+                    drop(state);
+                    if !background && role != Role::PhotoTiles && self.options.pace.is_some() {
+                        pace::prefer_foreground();
+                    }
                     // Tiles on screen do not take a place: the one thread
                     // kept for them is how the grid stays quick. Background
                     // thumbnails share the allowance with scans and details.
@@ -1268,8 +1309,17 @@ impl Thumbnailer {
                     } else {
                         None
                     };
-                    let outcome = self.make(id);
+                    let outcome = if background {
+                        self.make(id)
+                    } else {
+                        with_urgent(|| self.make(id))
+                    };
                     drop(_permit);
+                    if background {
+                        pace::yield_background(self.options.pace.as_deref());
+                    } else if role != Role::PhotoTiles && self.options.pace.is_some() {
+                        pace::prefer_background();
+                    }
                     state = self.lock();
                     let events = self.finished(&mut state, id, outcome);
                     if !events.is_empty() {
@@ -1764,6 +1814,77 @@ fn length_in_notes(file: &std::fs::File, name: &str) -> Option<u64> {
         .ok()?
         .duration_ms
         .filter(|length_ms| *length_ms > 0)
+}
+
+/// The tiles the window just asked for, so a job taken a moment earlier
+/// can be dropped if the window has moved on.
+fn note_foreground(state: &mut State) {
+    let mut foreground = HashSet::new();
+    for queue in [&state.photos, &state.videos] {
+        foreground.extend(queue.visible.iter().copied());
+        foreground.extend(queue.nearby.iter().copied());
+        foreground.extend(queue.preview.iter().copied());
+    }
+    state.foreground = foreground;
+}
+
+/// Puts a backlog item back at the front of its line. It was taken, then
+/// the window asked for something else before any file was opened.
+fn defer_background(state: &mut State, id: u32, role: Role) {
+    let queue = if role == Role::Videos {
+        &mut state.videos
+    } else {
+        &mut state.photos
+    };
+    if let Some(folder) = queue.background.front_mut() {
+        folder.ids.push_front(id);
+    } else {
+        queue.background.push_front(FolderJobs {
+            folder_id: state.current_folder.unwrap_or(0),
+            ids: VecDeque::from([id]),
+        });
+    }
+}
+
+/// Name, size, modified time, and kind for each id, in one query per few
+/// hundred. Missing ids are left out.
+fn item_facts(
+    library: &Library,
+    ids: &[u32],
+) -> Result<HashMap<u32, (String, i64, i64, MediaKind)>> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    library.index.read(|connection| {
+        let mut found = HashMap::new();
+        for chunk in ids.chunks(400) {
+            let marks = (1..=chunk.len())
+                .map(|number| format!("?{number}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT id, name, size, modified_ns, kind FROM items WHERE id IN ({marks})"
+            );
+            let mut statement = connection.prepare(&sql)?;
+            let mut rows =
+                statement.query(params_from_iter(chunk.iter().map(|id| i64::from(*id))))?;
+            while let Some(row) = rows.next()? {
+                let Ok(id) = u32::try_from(row.get::<_, i64>(0)?) else {
+                    continue;
+                };
+                found.insert(
+                    id,
+                    (
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        MediaKind::from_index_value(row.get(4)?),
+                    ),
+                );
+            }
+        }
+        Ok(found)
+    })
 }
 
 fn progress(state: &State) -> Progress {

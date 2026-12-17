@@ -566,7 +566,7 @@ fn a_cloud_only_file_is_never_opened_and_is_read_once_downloaded() {
     reader.wait_until_idle();
 
     // In the background, on screen, and when asked about: never opened.
-    reader.look_at(&[camera], None).unwrap();
+    reader.look_at(&[camera], &[], None).unwrap();
     reader.wait_until_idle();
     let properties = reader.properties(camera).unwrap().unwrap();
     assert_eq!(fixture.disk.opened(), ["plain.jpg"]);
@@ -591,7 +591,7 @@ fn a_cloud_only_file_is_never_opened_and_is_read_once_downloaded() {
     // The file arrives on this computer. It is read the next time it is
     // on screen.
     fixture.disk.download("camera.jpg");
-    reader.look_at(&[camera], None).unwrap();
+    reader.look_at(&[camera], &[], None).unwrap();
     reader.wait_until_idle();
     assert!(fixture.is_read("camera.jpg"));
     let properties = reader.properties(camera).unwrap().unwrap();
@@ -751,7 +751,11 @@ fn tiles_on_screen_go_first_then_the_open_folder_then_newest_folders() {
     }
     // The window opens the old folder, showing its third photo.
     reader
-        .look_at(&[fixture.id("old3.jpg")], Some(fixture.folder_id("old")))
+        .look_at(
+            &[fixture.id("old3.jpg")],
+            &[],
+            Some(fixture.folder_id("old")),
+        )
         .unwrap();
     fixture.disk.release();
     reader.wait_until_idle();

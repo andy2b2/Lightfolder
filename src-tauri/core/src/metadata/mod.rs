@@ -2,9 +2,12 @@
 //! video, in the background, and keeps them in the index so that no file is
 //! read twice (v1 plan, sections 6 and 15).
 //!
-//! Work is done in this order: tiles on screen, the folder being looked
-//! at, then every other folder, newest first. The item whose properties
-//! are asked for is read there and then.
+//! Work is done in this order: tiles on screen, tiles just off screen, the
+//! folder being looked at, then every other folder, newest first. A new
+//! look replaces the on-screen list, and a background batch stops at the
+//! next file so the window is not stuck behind it. Background threads run
+//! behind the window. The item whose properties are asked for is read
+//! there and then.
 //!
 //! Every file is opened through `disk`, so a file whose contents are
 //! online only is never opened and never downloaded. Its details are read
@@ -26,7 +29,7 @@ use crate::Result;
 use crate::disk::{self, Disk, Opened, RealDisk};
 use crate::library::Library;
 use crate::media::MediaKind;
-use crate::pace::Pace;
+use crate::pace::{self, Pace};
 pub use read::{DateSource, FileDetails, Reader, Zone};
 
 /// How often the count of files read is passed on.
@@ -260,6 +263,9 @@ struct Outcome {
     cloud: Vec<u32>,
     unreadable: Vec<u32>,
     read: Vec<u32>,
+    /// Taken from the backlog and put back because the window asked for
+    /// something else first.
+    deferred: Vec<u32>,
 }
 
 const ROW_COLUMNS: &str = "items.id, items.name, items.kind, items.size, items.modified_ns,
@@ -318,14 +324,17 @@ impl MetadataReader {
         Ok(reader)
     }
 
-    /// Says which tiles the window is showing and which folder is open, if
-    /// one is. Their files are read ahead of the rest of the library.
-    pub fn look_at(&self, visible: &[u32], folder: Option<i64>) -> Result<()> {
+    /// Says which tiles the window is showing (`visible`), which are just
+    /// off screen (`nearby`), and which folder is open, if one is. Those
+    /// files are read ahead of the rest of the library, the visible ones
+    /// first. A later call replaces that list, so tiles that scrolled away
+    /// are not read first.
+    pub fn look_at(&self, visible: &[u32], nearby: &[u32], folder: Option<i64>) -> Result<()> {
         let not_read: VecDeque<u32> = self.library.index.read(|connection| {
             let mut find = connection
                 .prepare_cached("SELECT 1 FROM items WHERE id = ?1 AND meta_state = 0")?;
             let mut not_read = VecDeque::new();
-            for &id in visible.iter().take(MOST_LOOKED_AT) {
+            for &id in visible.iter().chain(nearby).take(MOST_LOOKED_AT) {
                 if find.exists([id])? {
                     not_read.push_back(id);
                 }
@@ -498,6 +507,9 @@ impl MetadataReader {
 
     fn run_worker(&self, index: usize) {
         disk::forbid_downloads_on_this_thread();
+        if self.options.pace.is_some() {
+            pace::prefer_background();
+        }
         let mut files = Reader::default();
         let mut state = self.lock();
         loop {
@@ -508,7 +520,7 @@ impl MetadataReader {
                 .options
                 .pace
                 .as_ref()
-                .is_some_and(|pace| index >= pace.processors())
+                .is_some_and(|pace| !pace.unlimited() && index >= pace.processors())
             {
                 drop(state);
                 if let Some(pace) = &self.options.pace {
@@ -528,12 +540,30 @@ impl MetadataReader {
                     } else {
                         None
                     };
-                    let outcome = self.read_items(&ids, &mut files);
+                    if !background && self.options.pace.is_some() {
+                        pace::prefer_foreground();
+                    }
+                    let outcome = self.read_items(&ids, &mut files, background);
                     drop(_permit);
+                    if self.options.pace.is_some() {
+                        if background {
+                            pace::yield_background(self.options.pace.as_deref());
+                        }
+                        pace::prefer_background();
+                    }
                     state = self.lock();
                     state.busy -= 1;
                     if background {
                         state.in_flight = state.in_flight.saturating_sub(ids.len() as u64);
+                    }
+                    if !outcome.deferred.is_empty() {
+                        let count = outcome.deferred.len() as u64;
+                        let folder_id = state.current_folder.unwrap_or(0);
+                        state.queued += count;
+                        state.background.push_front(FolderJobs {
+                            folder_id,
+                            ids: outcome.deferred.iter().copied().collect(),
+                        });
                     }
                     let any_read = !outcome.read.is_empty();
                     for id in outcome.read {
@@ -661,16 +691,28 @@ impl MetadataReader {
         }
     }
 
+    fn screen_waiting(&self) -> bool {
+        !self.lock().on_screen.is_empty()
+    }
+
     /// Reads the files of the given items that have not been read, and
-    /// writes what was found to the index in one step.
-    fn read_items(&self, ids: &[u32], files: &mut Reader) -> Outcome {
+    /// writes what was found to the index in one step. A backlog batch
+    /// stops at the first file once the window has tiles waiting, and
+    /// those files are returned in `deferred` to be put back.
+    fn read_items(&self, ids: &[u32], files: &mut Reader, background: bool) -> Outcome {
         let mut outcome = Outcome::default();
         let Ok(rows) = self.rows(ids) else {
             outcome.unreadable.extend(ids);
             return outcome;
         };
         let mut found = Vec::with_capacity(rows.len());
-        for row in rows.iter().filter(|row| !row.read) {
+        let mut rest = rows.iter().filter(|row| !row.read).peekable();
+        while let Some(row) = rest.next() {
+            if background && self.screen_waiting() {
+                outcome.deferred.push(row.id);
+                outcome.deferred.extend(rest.map(|row| row.id));
+                break;
+            }
             match self.attempt(row, files) {
                 Attempt::Read(details) => found.push(self.found(row, *details)),
                 Attempt::Cloud => outcome.cloud.push(row.id),

@@ -4,8 +4,10 @@
 //! at the same time. The window remembers the choice; a pool that is
 //! already running reads it before the next job. Nothing here opens a photo.
 
+use std::cell::Cell;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -62,6 +64,10 @@ impl Drop for Permit<'_> {
 struct Inner {
     processors: usize,
     memory_bytes: u64,
+    /// When set, background jobs are not counted against `processors`.
+    /// The memory slider is kept, and one picture may use the computer's
+    /// own ceiling. The work order does not change.
+    unlimited: bool,
     running: usize,
 }
 
@@ -86,6 +92,7 @@ impl Pace {
             inner: Mutex::new(Inner {
                 processors: gentle_processors(max_processors),
                 memory_bytes,
+                unlimited: false,
                 running: 0,
             }),
             room: Condvar::new(),
@@ -100,12 +107,24 @@ impl Pace {
         self.lock().processors
     }
 
+    /// How much memory one picture may take right now. With no limits,
+    /// that is the computer's own ceiling. The number Settings shows is
+    /// `memory_mb`, which stays put so it is there when limits return.
     pub fn memory_bytes(&self) -> u64 {
-        self.lock().memory_bytes
+        let inner = self.lock();
+        if inner.unlimited {
+            picture_ceiling()
+        } else {
+            inner.memory_bytes
+        }
     }
 
     pub fn memory_mb(&self) -> u64 {
-        self.memory_bytes() / MB
+        self.lock().memory_bytes / MB
+    }
+
+    pub fn unlimited(&self) -> bool {
+        self.lock().unlimited
     }
 
     pub fn min_memory_mb(&self) -> u64 {
@@ -124,7 +143,15 @@ impl Pace {
             max_processors: self.max_processors as u32,
             min_memory_mb: self.min_memory_mb() as u32,
             max_memory_mb: self.max_memory_mb() as u32,
+            unlimited: self.unlimited(),
         }
+    }
+
+    /// Turns the processor and memory caps off, or back on. The slider
+    /// numbers are kept either way. Jobs already running finish.
+    pub fn set_unlimited(&self, unlimited: bool) {
+        self.lock().unlimited = unlimited;
+        self.room.notify_all();
     }
 
     /// Raises or lowers how many background jobs may run at once. A number
@@ -153,6 +180,9 @@ impl Pace {
         if let Some(value) = saved.get("workMemoryMb") {
             self.apply_memory(value);
         }
+        if let Some(value) = saved.get("workUnlimited") {
+            self.apply_unlimited(value);
+        }
     }
 
     /// Applies one setting the window just wrote, when it is one of these two.
@@ -160,6 +190,7 @@ impl Pace {
         match name {
             "workProcessors" => self.apply_processors(value),
             "workMemoryMb" => self.apply_memory(value),
+            "workUnlimited" => self.apply_unlimited(value),
             _ => {}
         }
     }
@@ -169,7 +200,7 @@ impl Pace {
     /// checked out and waiting.
     pub fn wait_until_allowed(&self, index: usize) {
         let mut inner = self.lock();
-        while index >= inner.processors {
+        while !inner.unlimited && index >= inner.processors {
             inner = self
                 .room
                 .wait(inner)
@@ -181,7 +212,7 @@ impl Pace {
     /// takes one place. Holds it until the returned permit is dropped.
     pub fn enter(&self) -> Permit<'_> {
         let mut inner = self.lock();
-        while inner.running >= inner.processors {
+        while !inner.unlimited && inner.running >= inner.processors {
             inner = self
                 .room
                 .wait(inner)
@@ -210,6 +241,14 @@ impl Pace {
         }
     }
 
+    fn apply_unlimited(&self, value: &str) {
+        match value.trim() {
+            "true" => self.set_unlimited(true),
+            "false" => self.set_unlimited(false),
+            _ => {}
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner
             .lock()
@@ -226,6 +265,100 @@ pub struct BackgroundLimits {
     pub max_processors: u32,
     pub min_memory_mb: u32,
     pub max_memory_mb: u32,
+    /// The processor and memory caps are off. The sliders still say what
+    /// they will go back to.
+    pub unlimited: bool,
+}
+
+thread_local! {
+    /// Whether this thread has asked to stay behind the window.
+    static AT_BACKGROUND: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Asks the system to run this thread behind the window. Background
+/// thumbnail, detail, and scan work calls this. A second call does nothing.
+pub fn prefer_background() {
+    AT_BACKGROUND.with(|flag| {
+        if flag.replace(true) {
+            return;
+        }
+        set_thread_background(true);
+    });
+}
+
+/// Puts this thread back beside the window. Used while a background
+/// thread is making a tile that is on screen.
+pub fn prefer_foreground() {
+    AT_BACKGROUND.with(|flag| {
+        if !flag.replace(false) {
+            return;
+        }
+        set_thread_background(false);
+    });
+}
+
+/// Gives the window a turn between background items. A limited pool also
+/// pauses a moment. With no limits, or with no pool (the speed checks),
+/// this only yields.
+pub fn yield_background(pace: Option<&Pace>) {
+    thread::yield_now();
+    if pace.is_some_and(|pace| !pace.unlimited()) {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn set_thread_background(background: bool) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+            THREAD_MODE_BACKGROUND_END, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+        };
+        let thread = GetCurrentThread();
+        if background {
+            // Background mode also lowers disk priority, so a scan does not
+            // stall the window's own reads. A lower thread priority covers
+            // a thread that is already in that mode.
+            if SetThreadPriority(thread, THREAD_MODE_BACKGROUND_BEGIN) == 0 {
+                let _ = SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+            }
+        } else {
+            let _ = SetThreadPriority(thread, THREAD_MODE_BACKGROUND_END);
+            let _ = SetThreadPriority(thread, THREAD_PRIORITY_NORMAL);
+        }
+    }
+    #[cfg(unix)]
+    unsafe {
+        let nice = if background { 10 } else { 0 };
+        set_unix_priority(nice);
+    }
+}
+
+#[cfg(target_os = "linux")]
+unsafe fn set_unix_priority(nice: libc::c_int) {
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_PROCESS, thread_id(), nice);
+    }
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn set_unix_priority(nice: libc::c_int) {
+    // PRIO_DARWIN_THREAD with who = 0 is this thread, not the process.
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_DARWIN_THREAD, 0, nice);
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
+unsafe fn set_unix_priority(nice: libc::c_int) {
+    unsafe {
+        let _ = libc::setpriority(libc::PRIO_PROCESS as _, 0, nice);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn thread_id() -> libc::id_t {
+    unsafe { libc::syscall(libc::SYS_gettid) as libc::id_t }
 }
 
 /// A whole number, as the window stores one: `4`, not a sentence.
@@ -243,6 +376,7 @@ fn settle() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
@@ -287,6 +421,67 @@ mod tests {
         assert_eq!(pace.processors(), 4.min(pace.max_processors()));
         pace.apply_one("sort", "1");
         assert_eq!(pace.processors(), 4.min(pace.max_processors()));
+        assert!(!pace.unlimited());
+        pace.apply_one("workUnlimited", "true");
+        assert!(pace.unlimited());
+        pace.apply_one("workUnlimited", "no");
+        assert!(pace.unlimited());
+        pace.apply_one("workUnlimited", "false");
+        assert!(!pace.unlimited());
+    }
+
+    #[test]
+    fn no_limits_runs_every_job_and_keeps_the_slider_numbers() {
+        let pace = Pace::gentle();
+        pace.set_processors(1);
+        let chosen = pace.memory_mb();
+        pace.set_unlimited(true);
+        assert!(pace.unlimited());
+        assert_eq!(pace.processors(), 1);
+        assert_eq!(pace.memory_mb(), chosen);
+        assert_eq!(pace.memory_bytes(), picture_ceiling());
+
+        let running = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let workers = pace.max_processors().clamp(2, 4);
+        thread::scope(|scope| {
+            for _ in 0..workers {
+                let pace = &pace;
+                let running = &running;
+                let peak = &peak;
+                scope.spawn(|| {
+                    let _permit = pace.enter();
+                    let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    settle();
+                    running.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        assert_eq!(peak.load(Ordering::SeqCst), workers);
+
+        pace.set_unlimited(false);
+        assert_eq!(pace.processors(), 1);
+        assert_eq!(pace.memory_bytes(), chosen * MB);
+    }
+
+    #[test]
+    fn no_limits_does_not_park_a_worker_past_the_slider() {
+        let pace = Pace::gentle();
+        if pace.max_processors() < 2 {
+            return;
+        }
+        pace.set_processors(1);
+        pace.set_unlimited(true);
+        let started = Arc::new(AtomicUsize::new(0));
+        let started_for_the_thread = Arc::clone(&started);
+        let pace_for_the_thread = Arc::clone(&pace);
+        let waiting = thread::spawn(move || {
+            pace_for_the_thread.wait_until_allowed(pace_for_the_thread.max_processors() - 1);
+            started_for_the_thread.fetch_add(1, Ordering::SeqCst);
+        });
+        waiting.join().unwrap();
+        assert_eq!(started.load(Ordering::SeqCst), 1);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -240,6 +241,116 @@ test("background work starts gentle and the choice is remembered", async () => {
   expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
 });
 
+test("no limits is off until chosen, and the choice is what Settings opens on", async () => {
+  const { core } = await openApp();
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const dialog = await screen.findByRole("dialog", { name: "Settings" });
+  const box = within(dialog).getByRole("checkbox", { name: "No limits" });
+  const processors = within(dialog).getByRole("slider", { name: "Processors" });
+  expect(box).not.toBeChecked();
+  expect(processors).toBeEnabled();
+  expect(dialog).toHaveTextContent("Photos on screen still go first.");
+
+  fireEvent.click(box);
+  expect(box).toBeChecked();
+  expect(processors).toBeDisabled();
+  expect(dialog).toHaveTextContent(
+    "Indexing and thumbnails use the whole computer.",
+  );
+  await waitFor(() => expect(remembered(core, "workUnlimited")).toBe(true));
+
+  fireEvent.click(box);
+  expect(box).not.toBeChecked();
+  expect(processors).toBeEnabled();
+  await waitFor(() => expect(remembered(core, "workUnlimited")).toBe(false));
+});
+
+test("every setting is still there after the window is opened again", async () => {
+  const { core, list } = await openApp();
+
+  fireEvent.change(sortBox(), { target: { value: "name-a-z" } });
+  fireEvent.change(sizeSlider(), { target: { value: "240" } });
+  fireEvent.click(propertiesButton());
+  fireEvent.click(listing(list, "Tree"));
+  fireEvent.click(
+    within(list).getByRole("button", { name: "Folders inside 2019 Lisbon" }),
+  );
+  fireEvent.click(screen.getByRole("checkbox", { name: "Show hidden" }));
+  fireEvent.click(screen.getByRole("button", { name: "Photos" }));
+  fireEvent.click(screen.getByRole("button", { name: "Starred" }));
+  fireEvent.click(screen.getByRole("button", { name: "Geotagged" }));
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const dialog = await screen.findByRole("dialog", { name: "Settings" });
+  fireEvent.change(within(dialog).getByRole("slider", { name: "Processors" }), {
+    target: { value: "4" },
+  });
+  fireEvent.change(within(dialog).getByRole("slider", { name: "Memory" }), {
+    target: { value: "1024" },
+  });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "No limits" }));
+
+  await waitFor(() => {
+    expect(remembered(core, "sort")).toBe("name-a-z");
+    expect(remembered(core, "tileSize")).toBe(240);
+    expect(remembered(core, "propertiesShown")).toBe(false);
+    expect(remembered(core, "folderList")).toBe("tree");
+    expect(remembered(core, "closedFolders")).toEqual(["1/Trips/2019 Lisbon"]);
+    expect(remembered(core, "showHidden")).toBe(true);
+    expect(remembered(core, "media")).toBe("photos");
+    expect(remembered(core, "starredOnly")).toBe(true);
+    expect(remembered(core, "geotaggedOnly")).toBe(true);
+    expect(remembered(core, "workProcessors")).toBe(4);
+    expect(remembered(core, "workMemoryMb")).toBe(1024);
+    expect(remembered(core, "workUnlimited")).toBe(true);
+    expect(remembered(core, "seenFolders")).toEqual({
+      "11": "6:0",
+      "12": "6:0",
+      "13": "4:0",
+    });
+  });
+
+  const saved = { ...core.settings };
+  cleanup();
+  const next = fakeCore(library);
+  next.settings = saved;
+  render(<App />);
+  const nextList = await screen.findByRole("navigation", { name: "Folders" });
+  // Starred and geotagged together match nothing in this library, which is
+  // how those two choices show that they were kept.
+  expect(await screen.findByRole("heading", { name: "Nothing matches" })).toBeInTheDocument();
+
+  expect(sortBox()).toHaveValue("name-a-z");
+  expect(sizeSlider()).toHaveValue("240");
+  expect(propertiesButton()).toHaveAttribute("aria-pressed", "false");
+  expect(propertiesPanel()).toBeNull();
+  expect(listing(nextList, "Tree")).toHaveAttribute("aria-pressed", "true");
+  expect(treeRows(nextList)).toEqual(["▾Trips", "2018 Skiing6", "▸2019 Lisbon6"]);
+  expect(screen.getByRole("checkbox", { name: "Show hidden" })).toBeChecked();
+  expect(screen.getByRole("button", { name: "Photos" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.getByRole("button", { name: "Starred" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  expect(screen.getByRole("button", { name: "Geotagged" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  const again = await screen.findByRole("dialog", { name: "Settings" });
+  expect(within(again).getByRole("slider", { name: "Processors" })).toHaveValue(
+    "4",
+  );
+  expect(within(again).getByRole("slider", { name: "Memory" })).toHaveValue(
+    "1024",
+  );
+  expect(within(again).getByRole("checkbox", { name: "No limits" })).toBeChecked();
+  expect(within(again).getByRole("slider", { name: "Processors" })).toBeDisabled();
+});
+
 test("a remembered background allowance is what Settings opens on", async () => {
   await openApp({ workProcessors: 6, workMemoryMb: 768 });
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
@@ -276,6 +387,7 @@ test("what the core kept is read leniently", () => {
     seenFolders: null,
     workProcessors: null,
     workMemoryMb: null,
+    workUnlimited: false,
   });
   // Text that is not what it should be.
   expect(

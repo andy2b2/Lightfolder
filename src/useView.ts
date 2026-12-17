@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   getContinuousItems,
   type FolderRun,
@@ -53,6 +53,19 @@ function sameRuns(a: readonly FolderRun[], b: readonly FolderRun[]): boolean {
 /** How many continuous lists have been asked for. A later ask has a higher number. */
 let viewRequests = 0;
 
+/**
+ * While the grid is moving, a new list waits. Dates arriving in the
+ * background would otherwise jump the scroll. A pause this long means the
+ * scroll has settled.
+ */
+const SCROLL_SETTLE_MS = 150;
+let lastScrollAt = 0;
+
+/** The grid moved. A list that is on its way waits until the scroll settles. */
+export function noteGridScroll() {
+  lastScrollAt = Date.now();
+}
+
 /** The count of continuous lists asked for so far. */
 export function viewRequestsSoFar(): number {
   return viewRequests;
@@ -100,28 +113,41 @@ export function useView(
 ): ViewState {
   const [state, setState] = useState<ViewState>({ loaded: null, error: null });
   const key = continuousKey(sort, showHidden, filter);
+  const shown = useRef(false);
 
   useEffect(() => {
     if (libraryChanges === null) return;
     let stale = false;
     const askedAt = ++viewRequests;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deliver = (ids: Uint32Array, runs: FolderRun[]) => {
+      if (stale) return;
+      // The first list has to appear at once. A later one, arriving while
+      // the grid is still moving, waits so the scroll does not jump.
+      const wait = shown.current ? SCROLL_SETTLE_MS - (Date.now() - lastScrollAt) : 0;
+      if (wait > 0) {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => deliver(ids, runs), wait);
+        return;
+      }
+      shown.current = true;
+      setState((previous) =>
+        previous.loaded?.key === key &&
+        sameItems(previous.loaded.ids, ids) &&
+        sameRuns(previous.loaded.runs, runs)
+          ? previous
+          : { loaded: { key, ids, runs }, error: null },
+      );
+      noteSettled(askedAt);
+    };
     getContinuousItems(sort, showHidden, filter)
-      .then(({ ids, runs }) => {
-        if (stale) return;
-        setState((previous) =>
-          previous.loaded?.key === key &&
-          sameItems(previous.loaded.ids, ids) &&
-          sameRuns(previous.loaded.runs, runs)
-            ? previous
-            : { loaded: { key, ids, runs }, error: null },
-        );
-        noteSettled(askedAt);
-      })
+      .then(({ ids, runs }) => deliver(ids, runs))
       .catch((error: unknown) => {
         if (!stale) setState({ loaded: null, error: String(error) });
       });
     return () => {
       stale = true;
+      if (timer !== undefined) clearTimeout(timer);
     };
     // `key` stands in for `sort` and `filter`, which are new objects each time.
     // eslint-disable-next-line react-hooks/exhaustive-deps

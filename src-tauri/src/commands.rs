@@ -833,8 +833,8 @@ pub fn get_item_details(
 /// started, the visible ones first, and announced as they finish. Tiles
 /// asked for last time and not this time are dropped from the queue.
 ///
-/// The files of the visible tiles also have their details read ahead of
-/// the rest of the library.
+/// The files of the visible tiles, then the ones just off screen, also
+/// have their details read ahead of the rest of the library.
 #[tauri::command(async)]
 pub fn request_thumbnails(
     state: State<'_, AppState>,
@@ -845,7 +845,7 @@ pub fn request_thumbnails(
     if let Ok(metadata) = &state.metadata {
         // If this fails the tiles still get their thumbnails; the details
         // are read with the rest of the library.
-        let _ = metadata.look_at(&visible, folder_id);
+        let _ = metadata.look_at(&visible, &nearby, folder_id);
     }
     state
         .thumbnailer

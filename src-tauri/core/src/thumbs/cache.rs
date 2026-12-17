@@ -18,7 +18,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 
 use crate::Result;
 use crate::index::Index;
@@ -356,28 +356,52 @@ impl ThumbCache {
                 .map(|id| state.thumbs.get(id).map(|thumb| thumb.made))
                 .collect()
         };
-        if found.iter().all(Option::is_some) {
+        let missing: Vec<(usize, u32)> = found
+            .iter()
+            .enumerate()
+            .filter_map(|(index, made)| made.is_none().then_some((index, ids[index])))
+            .collect();
+        if missing.is_empty() {
             return Ok(found);
         }
+        // One query for the whole screenful. A query per tile, while the
+        // window is waiting, is what made scrolling stall on a large library.
         self.store.read(|connection| {
-            let mut find = connection.prepare_cached(
-                "SELECT size, modified_ns, made_at_ms, ok, too_large_bytes, animated
-                 FROM thumbs WHERE item_id = ?1",
-            )?;
-            for (id, found) in ids.iter().zip(&mut found) {
-                if found.is_none() {
-                    *found = find
-                        .query_row([id], |row| {
-                            Ok(Made {
-                                size: row.get(0)?,
-                                modified_ns: row.get(1)?,
-                                made_at_ms: row.get(2)?,
-                                ok: row.get(3)?,
-                                too_large_bytes: row.get(4)?,
-                                animated: row.get(5)?,
-                            })
-                        })
-                        .optional()?;
+            for chunk in missing.chunks(400) {
+                let marks = (1..=chunk.len())
+                    .map(|n| format!("?{n}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!(
+                    "SELECT item_id, size, modified_ns, made_at_ms, ok, too_large_bytes, animated
+                     FROM thumbs WHERE item_id IN ({marks})"
+                );
+                let mut statement = connection.prepare(&sql)?;
+                let mut rows = statement
+                    .query(params_from_iter(chunk.iter().map(|(_, id)| i64::from(*id))))?;
+                let mut by_id = HashMap::new();
+                while let Some(row) = rows.next()? {
+                    let Ok(id) = u32::try_from(row.get::<_, i64>(0)?) else {
+                        continue;
+                    };
+                    by_id.insert(
+                        id,
+                        Made {
+                            size: row.get(1)?,
+                            modified_ns: row.get(2)?,
+                            made_at_ms: row.get(3)?,
+                            ok: row.get(4)?,
+                            too_large_bytes: row.get(5)?,
+                            animated: row.get(6)?,
+                        },
+                    );
+                }
+                drop(rows);
+                drop(statement);
+                for (index, id) in chunk {
+                    if let Some(made) = by_id.get(id) {
+                        found[*index] = Some(*made);
+                    }
                 }
             }
             Ok(())

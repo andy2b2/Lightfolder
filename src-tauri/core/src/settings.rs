@@ -159,4 +159,38 @@ mod tests {
         assert_eq!(library.pace().processors(), raised);
         assert_eq!(library.pace().memory_mb().to_string(), memory);
     }
+
+    #[test]
+    fn no_limits_is_off_until_chosen_and_is_still_there_next_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("index.db");
+        let processors;
+        let memory;
+        {
+            let library = library_at(&path);
+            assert!(!library.pace().unlimited());
+            assert!(library.remember_setting("workUnlimited", "true").unwrap());
+            assert!(library.pace().unlimited());
+            processors = library.pace().processors();
+            memory = library.pace().memory_mb();
+            // A value that is not true or false is kept, and does not change it.
+            assert!(
+                library
+                    .remember_setting("workUnlimited", "\"yes\"")
+                    .unwrap()
+            );
+            assert!(library.pace().unlimited());
+            assert!(library.remember_setting("workUnlimited", "true").unwrap());
+        }
+        let library = library_at(&path);
+        assert!(library.pace().unlimited());
+        assert_eq!(library.pace().processors(), processors);
+        assert_eq!(library.pace().memory_mb(), memory);
+        assert!(library.remember_setting("workUnlimited", "false").unwrap());
+        drop(library);
+        let library = library_at(&path);
+        assert!(!library.pace().unlimited());
+        assert_eq!(library.pace().processors(), processors);
+        assert_eq!(library.pace().memory_mb(), memory);
+    }
 }

@@ -18,10 +18,13 @@
 //!   helper program that also opens videos, which is handed the open
 //!   file and is never told where it is.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::{self, FilterType};
@@ -94,6 +97,43 @@ thread_local! {
     /// Asking the system for several megabytes of fresh memory for every
     /// photo costs more than might be thought, on a Mac above all.
     static ROOM: RefCell<Room> = RefCell::default();
+    /// This thread is opening a photo the window asked for. It does not
+    /// wait behind other work of the same kind.
+    static URGENT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How many photos the window asked for are open right now, on any thread.
+static URGENT_WORK: AtomicUsize = AtomicUsize::new(0);
+
+/// True while a tile on screen, or the full-window photo, is being opened.
+/// Background work waits for that instead of taking the same memory.
+pub fn urgent_work_pending() -> bool {
+    URGENT_WORK.load(Ordering::Relaxed) > 0
+}
+
+/// Runs `work` ahead of the library backlog. Overlapping calls, from the
+/// grid and from the full-window view, all stay ahead together.
+pub fn with_urgent<T>(work: impl FnOnce() -> T) -> T {
+    URGENT_WORK.fetch_add(1, Ordering::Relaxed);
+    let previous = URGENT.with(|flag| flag.replace(true));
+    let result = work();
+    URGENT.with(|flag| flag.set(previous));
+    URGENT_WORK.fetch_sub(1, Ordering::Relaxed);
+    result
+}
+
+fn this_thread_is_urgent() -> bool {
+    URGENT.with(|flag| flag.get())
+}
+
+/// Background picture work stops here while the window is opening a photo.
+fn wait_while_the_window_wants_a_photo() {
+    if this_thread_is_urgent() {
+        return;
+    }
+    while urgent_work_pending() {
+        thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// Gives back the working room this thread has kept. For a thread that has
@@ -203,11 +243,20 @@ impl LargePictures {
     /// other runs. `None` is for a picture of unknown size, which runs
     /// alone. So does one that needs more than the room there is.
     fn with_helper_room<T>(&self, needed: Option<u64>, work: impl FnOnce() -> T) -> T {
+        wait_while_the_window_wants_a_photo();
         let budget = self.helper_budget();
         let needed = needed.unwrap_or(budget).max(1);
         let relock = |poisoned: std::sync::PoisonError<_>| poisoned.into_inner();
         let mut in_use = self.helper_in_use.lock().unwrap_or_else(relock);
-        while *in_use > 0 && in_use.saturating_add(needed) > budget {
+        while (!this_thread_is_urgent() && urgent_work_pending())
+            || (*in_use > 0 && in_use.saturating_add(needed) > budget)
+        {
+            if !this_thread_is_urgent() && urgent_work_pending() {
+                drop(in_use);
+                thread::sleep(Duration::from_millis(2));
+                in_use = self.helper_in_use.lock().unwrap_or_else(relock);
+                continue;
+            }
             in_use = self.helper_freed.wait(in_use).unwrap_or_else(relock);
         }
         *in_use = in_use.saturating_add(needed);
@@ -231,6 +280,7 @@ impl LargePictures {
     }
 
     fn one_at_a_time<T>(&self, needed: u64, work: impl FnOnce() -> T) -> T {
+        wait_while_the_window_wants_a_photo();
         if needed > LARGE.min(self.giant) {
             let _turn = self
                 .turn

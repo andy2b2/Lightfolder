@@ -462,7 +462,7 @@ fn cloud_only_files_of_the_newer_kinds_are_never_opened_for_their_details() {
     reader.wait_until_idle();
 
     // In the background, on screen, and when asked about: never opened.
-    reader.look_at(&ids, None).unwrap();
+    reader.look_at(&ids, &[], None).unwrap();
     reader.wait_until_idle();
     for id in &ids {
         let properties = reader.properties(*id).unwrap().unwrap();
@@ -478,7 +478,7 @@ fn cloud_only_files_of_the_newer_kinds_are_never_opened_for_their_details() {
     for name in &names {
         fixture.disk.download(name);
     }
-    reader.look_at(&ids, None).unwrap();
+    reader.look_at(&ids, &[], None).unwrap();
     reader.wait_until_idle();
     for (name, id) in names.iter().zip(&ids) {
         let properties = reader.properties(*id).unwrap().unwrap();

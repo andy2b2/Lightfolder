@@ -701,12 +701,17 @@ export function fakeCore(library: Library): FakeCore {
             "workMemoryMb" in core.settings
               ? (JSON.parse(core.settings.workMemoryMb) as number)
               : 512;
+          const unlimited =
+            "workUnlimited" in core.settings
+              ? (JSON.parse(core.settings.workUnlimited) as boolean)
+              : false;
           return {
             processors,
             memoryMb,
             maxProcessors: 8,
             minMemoryMb: 256,
             maxMemoryMb: 2048,
+            unlimited,
           };
         }
         case "remember_setting": {
