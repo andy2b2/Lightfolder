@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
   type DragEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type ReactNode,
 } from "react";
@@ -59,6 +58,51 @@ const LISTINGS: { listing: FolderListing; label: string; title: string }[] = [
 
 /** How far each level of the tree is set in from the one above, in pixels. */
 const TREE_INDENT = 14;
+
+/**
+ * F2. A Mac sometimes reports the physical key (`code`, or the old number
+ * 113) rather than the name "F2".
+ */
+function isPlainF2(event: KeyboardEvent): boolean {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  return event.key === "F2" || event.code === "F2" || event.keyCode === 113;
+}
+
+/** The rename the folder's own menu would start from this row. */
+function renameAskedBy(row: HTMLElement): { target: FolderRenameTarget; name: string } | null {
+  const name = row.dataset.folderName ?? "";
+  if (row.dataset.folderId) {
+    const folderId = Number(row.dataset.folderId);
+    if (!Number.isFinite(folderId)) return null;
+    return { target: { folderId }, name };
+  }
+  if (row.dataset.libraryFolder) {
+    const libraryFolderId = Number(row.dataset.libraryFolder);
+    if (!Number.isFinite(libraryFolderId)) return null;
+    return {
+      target: { libraryFolderId, relPath: row.dataset.relPath ?? "" },
+      name,
+    };
+  }
+  return null;
+}
+
+/** The name the list shows for the folder the grid is resting on. */
+function openFolderAsk(
+  libraryFolders: LibraryFolder[],
+  folderId: number,
+): { target: FolderRenameTarget; name: string } | null {
+  for (const libraryFolder of libraryFolders) {
+    const folder = libraryFolder.folders.find((item) => item.id === folderId);
+    if (!folder) continue;
+    const name =
+      folder.relPath === ""
+        ? libraryFolder.name
+        : folder.relPath.slice(folder.relPath.lastIndexOf("/") + 1);
+    return { target: { folderId }, name };
+  }
+  return null;
+}
 
 /** How tall every row of the list is, in pixels. `App.css` sets the same. */
 const ROW_HEIGHT = 27;
@@ -252,6 +296,42 @@ export default memo(function FolderList({
   }, [focus, libraryFolders, closed]);
 
   const listed = showHidden ? libraryFolders : withoutHiddenFolders(libraryFolders);
+  // The highlighted folder is the one the grid is resting on. That mark is
+  // not keyboard focus: after a click, the key often lands on the grid, or
+  // on the window, and the row's own handler never sees it. F2 still opens
+  // the same Rename box as the menu. A key that does land on a row renames
+  // that row, so it can be a different folder from the one on screen. A
+  // chosen photo keeps F2 when the grid took the key: the grid cancels it
+  // first, and this listener then leaves it alone.
+  const onF2 = useRef<(event: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    onF2.current = (event) => {
+      if (listed.length === 0 || !isPlainF2(event) || event.defaultPrevented) return;
+      if (document.querySelector("[role='dialog'], [role='menu']")) return;
+      const target = event.target;
+      if (target instanceof Element) {
+        if (target.closest("input, textarea, select, [contenteditable='true']")) return;
+        const row = target.closest<HTMLElement>(".folder-list [data-folder-name]");
+        if (row) {
+          const asked = renameAskedBy(row);
+          if (!asked) return;
+          event.preventDefault();
+          setRenaming(asked);
+          return;
+        }
+      }
+      if (view.kind !== "folder") return;
+      const asked = openFolderAsk(libraryFolders, view.folderId);
+      if (!asked) return;
+      event.preventDefault();
+      setRenaming(asked);
+    };
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => onF2.current(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   if (listed.length === 0) return null;
 
   const openFolderId = view.kind === "folder" ? view.folderId : null;
@@ -293,34 +373,9 @@ export default memo(function FolderList({
   const askRename = (target: FolderRenameTarget, name: string) => {
     setRenaming({ target, name });
   };
-  const onListKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== "F2" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-      return;
-    }
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    const row = target.closest<HTMLElement>("[data-folder-name]");
-    if (!row) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const name = row.dataset.folderName ?? "";
-    if (row.dataset.folderId) {
-      askRename({ folderId: Number(row.dataset.folderId) }, name);
-      return;
-    }
-    if (row.dataset.libraryFolder) {
-      askRename(
-        {
-          libraryFolderId: Number(row.dataset.libraryFolder),
-          relPath: row.dataset.relPath ?? "",
-        },
-        name,
-      );
-    }
-  };
 
   return (
-    <nav className="folder-list" aria-label="Folders" onKeyDown={onListKeyDown}>
+    <nav className="folder-list" aria-label="Folders">
       <button
         type="button"
         className="folder all-photos"

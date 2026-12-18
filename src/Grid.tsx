@@ -173,6 +173,11 @@ type OpenMenu =
 
 const ONE_AT_A_TIME = "Open, rename, and show in folder work on one item at a time.";
 
+/** F2. A Mac sometimes reports the physical key (`code`) rather than the name. */
+function isF2(event: { key: string; code: string; keyCode: number }): boolean {
+  return event.key === "F2" || event.code === "F2" || event.keyCode === 113;
+}
+
 /** A small label carried with the pointer, so a group reads as one move. */
 function showDragCount(data: DataTransfer, count: number) {
   if (typeof data.setDragImage !== "function") return;
@@ -541,7 +546,7 @@ export default function Grid({
       onDelete([...selection.ids]);
       return;
     }
-    if (event.key === "F2" && menu === null && selection.ids.size === 1 && selection.cursor !== null) {
+    if (isF2(event) && menu === null && selection.ids.size === 1 && selection.cursor !== null) {
       event.preventDefault();
       onRename(selection.cursor, detailsOf(selection.cursor)?.name ?? "");
       return;
