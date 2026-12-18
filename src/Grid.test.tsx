@@ -2226,6 +2226,7 @@ test("F2 asks before renaming and the ending is not edited", async () => {
   fireEvent.keyDown(screen.getByRole("listbox"), { key: "F2" });
 
   const dialog = await screen.findByRole("dialog", { name: "Rename?" });
+  expect(screen.queryByRole("dialog", { name: "Rename folder?" })).toBeNull();
   expect(await within(dialog).findByText(/Rename IMG_0009.jpg to trip.jpg/)).toBeInTheDocument();
   expect(dialog).toHaveTextContent("Nothing is changed until you choose Rename.");
   const field = within(dialog).getByLabelText("New file name");

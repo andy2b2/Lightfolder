@@ -862,6 +862,38 @@ test("F2 on a folder row opens rename, and Escape closes it without renaming", a
   expect(dialog).not.toBeInTheDocument();
 });
 
+test("F2 opens rename for the selected folder when the key lands on the grid", async () => {
+  const core = fakeCore(library);
+  render(<App />);
+  const list = await folderList();
+  const family = within(list).getByRole("button", { name: /^Family/ });
+  fireEvent.click(family);
+  expect(family).toHaveAttribute("aria-current", "true");
+
+  const grid = await photoGrid();
+  grid.focus();
+  // The row is highlighted. The keyboard is on the grid, and no photo is
+  // chosen. That press used to do nothing, on a Mac and on Windows.
+  fireEvent.keyDown(grid, { key: "F2", code: "F2" });
+
+  const dialog = await screen.findByRole("dialog", { name: "Rename folder?" });
+  expect(within(dialog).getByRole("textbox", { name: "New folder name" })).toHaveValue(
+    "Family",
+  );
+  expect(screen.queryByRole("dialog", { name: "Rename?" })).toBeNull();
+  expect(callsTo(core, "commit_rename_folder")).toHaveLength(0);
+
+  fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // A Mac can report the physical key and deliver it to the window, not the row.
+  fireEvent.keyDown(document.body, { key: "Unidentified", code: "F2" });
+  const again = await screen.findByRole("dialog", { name: "Rename folder?" });
+  expect(within(again).getByRole("textbox", { name: "New folder name" })).toHaveValue(
+    "Family",
+  );
+  expect(callsTo(core, "commit_rename_folder")).toHaveLength(0);
+});
+
 test("a folder that only holds other folders can be renamed, and a closed row follows it", async () => {
   const core = fakeCore(library);
   render(<App />);
